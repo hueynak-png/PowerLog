@@ -98,6 +98,12 @@ const findBySyncId = async (env: Env, syncId: string): Promise<InboxRow | null> 
 const isUniqueIdempotencyError = (error: unknown): boolean =>
   error instanceof Error && /UNIQUE constraint failed: chatgpt_plan_inbox\.idempotency_key/i.test(error.message);
 
+export const hasIdempotencyPayloadConflict = (
+  existing: Pick<InboxRow, 'payload_hash' | 'payload_json'>,
+  payloadHash: string,
+  payloadJson: string,
+): boolean => existing.payload_hash !== payloadHash || existing.payload_json !== payloadJson;
+
 chatgptPlanInboxRoutes.post('/lookup', async (c) => {
   if (!await authorized(c.env, c.req.header('Authorization'))) return c.json({ error: 'Invalid recovery key' }, 401);
   const parsed = lookupSchema.safeParse(await c.req.json().catch(() => null));
@@ -138,6 +144,9 @@ chatgptPlanInboxRoutes.post('/', async (c) => {
     try {
       const existing = await findByKey(c.env, parsed.data.idempotencyKey);
       if (!existing) return inboxError('recover_unique_conflict', error, parsed.data.syncId);
+      if (hasIdempotencyPayloadConflict(existing, parsed.data.payloadHash, payloadJson)) {
+        return c.json({ error: 'Idempotency key is already associated with a different payload' }, 409);
+      }
       return c.json({ success: true, data: { record: rowToRecord(existing), created: false } });
     } catch (lookupError) { return inboxError('recover_unique_conflict', lookupError, parsed.data.syncId); }
   }
