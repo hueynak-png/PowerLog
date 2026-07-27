@@ -14,6 +14,21 @@ database_id = "6588916a-e6eb-43ec-812e-4036df7e9d83"
 binding = "SYNC_SNAPSHOTS"
 bucket_name = "powerlog-sync-snapshots"
 
+[env.preview]
+name = "powerlog-backend-preview"
+
+[env.preview.vars]
+ENVIRONMENT = "preview"
+
+[[env.preview.d1_databases]]
+binding = "SYNC_DB"
+database_name = "powerlog-sync-chatgpt-preview"
+database_id = "9c469939-fc85-4a70-935f-65ec3aec3b42"
+
+[[env.preview.r2_buckets]]
+binding = "SYNC_SNAPSHOTS"
+bucket_name = "powerlog-sync-snapshots-preview"
+
 # Secrets (set via `wrangler secret put`):
 # DEEPSEEK_API_KEY
 # GPT_API_KEY
