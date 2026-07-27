@@ -36,6 +36,11 @@ import {
 } from '@/src/repositories';
 import { requestPlanGeneration, requestPlanParse, isAIConfigured } from '@/src/services/aiService';
 import type { PlanGenerationResponse } from '@/src/services/aiService';
+import { adaptChatGPTPlanToImportedPlan } from '@/src/services/chatgptPlanAdapter';
+import { ackImportedChatGPTPlan, listPendingChatGPTPlans } from '@/src/services/chatgptPlanSyncClient';
+import { getChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
+import type { PendingChatGPTPlan } from '@/src/services/chatgptPlanSyncTypes';
+import { activeCycleId, chatGPTSyncMarker, isChatGPTSyncImport, saveImportedPlan, verifyImportedPlan, type ImportedPlanData } from '@/src/services/importedPlanService';
 import { instantiateAndActivate } from '@/src/services/programInstantiation';
 import { getCurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
@@ -81,6 +86,53 @@ const progressionOptions: Array<{ label: string; value: ProgressionStyle }> = [
 const weakPointOptions = ['programOpts.weakBenchLockout', 'programOpts.weakBenchOffChest', 'programOpts.weakSquatDepth', 'programOpts.weakSquatStrength', 'programOpts.weakDeadliftLockout', 'programOpts.weakDeadliftOffFloor', 'programOpts.weakQuads', 'programOpts.weakGlutes', 'programOpts.weakUpperBack', 'programOpts.weakShoulders', 'programOpts.weakArms'];
 const equipmentOptions = ['programOpts.equipBarbell', 'programOpts.equipDumbbells', 'programOpts.equipCable', 'programOpts.equipMachines', 'programOpts.equipBodyweight', 'programOpts.equipBands', 'programOpts.equipFullGym', 'programOpts.equipHomeGym'];
 const limitationOptions = ['programOpts.limitNoOHP', 'programOpts.limitNoLowBar', 'programOpts.limitNoSumo', 'programOpts.limitKnee', 'programOpts.limitShoulder', 'programOpts.limitLowerBack', 'programOpts.limitTime', 'programOpts.limitHighImpact'];
+
+const parsedPlanToImportedPlan = (result: PlanGenerationResponse): ImportedPlanData => ({
+  ...result.data,
+  weeks: result.data.weeks.map((week) => ({
+    ...week,
+    phase: week.phase as CyclePhase,
+    days: week.days.map((day) => ({
+      ...day,
+      exercises: day.exercises.map((exercise) => ({
+        ...exercise,
+        targetRpe: exercise.targetRpe ?? undefined,
+        targetPercent: exercise.targetPercent ?? undefined,
+        sets: Array.from({ length: Math.max(1, exercise.targetSets) }, (_, index) => ({
+          setNumber: index + 1,
+          targetReps: exercise.targetReps,
+          targetRpe: exercise.targetRpe ?? undefined,
+          targetPercent: exercise.targetPercent ?? undefined,
+        })),
+      })),
+    })),
+  })),
+});
+
+function ImportedPlanPreview({ plan }: { plan: ImportedPlanData }) {
+  return (
+    <Card variant="elevated" style={styles.card}>
+      <Text style={styles.programName}>{plan.name}</Text>
+      <Text style={styles.programMeta}>{plan.type} • {plan.weeks.length} 周</Text>
+      {plan.description ? <Text style={styles.programDesc}>{plan.description}</Text> : null}
+      {plan.weeks.map((week) => (
+        <View key={week.weekNumber} style={{ marginTop: spacing.sm }}>
+          <Text style={{ ...typography.footnote, color: colors.primary, fontWeight: '800' }}>第 {week.weekNumber} 周：{week.focus ?? week.phase}</Text>
+          {week.days.map((day) => (
+            <View key={day.dayNumber} style={{ marginLeft: spacing.sm, marginTop: spacing.xs }}>
+              <Text style={{ ...typography.caption, color: colors.textSecondary }}>第 {day.dayNumber} 天：{day.title}{day.estimatedDuration ? `（${day.estimatedDuration} 分钟）` : ''}</Text>
+              {day.exercises.map((exercise) => (
+                <Text key={`${day.dayNumber}-${exercise.exerciseNameEn}`} style={{ ...typography.caption, color: colors.textTertiary, marginLeft: spacing.sm }}>
+                  {exercise.exerciseNameEn} · {exercise.sets.map((set) => `${set.setLabel ? `${set.setLabel} ` : ''}${set.targetReps ?? '-'} reps${set.targetRpe ? ` @RPE ${set.targetRpe}` : ''}${set.targetPercent ? ` ${set.targetPercent}%` : ''}${set.targetLoad ? ` ${set.targetLoad}kg` : ''}`).join('；')}
+                </Text>
+              ))}
+            </View>
+          ))}
+        </View>
+      ))}
+    </Card>
+  );
+}
 
 function SelectChips<T extends string>({ label, value, options, onChange, t }: { label: string; value: T; options: Array<{ label: string; value: T }>; onChange: (value: T) => void; t: (key: string) => string }) {
   return (
@@ -170,6 +222,12 @@ export function ProgramScreen() {
   const [importParsing, setImportParsing] = useState(false);
   const [importParsedPlan, setImportParsedPlan] = useState<PlanGenerationResponse | null>(null);
   const [importSaving, setImportSaving] = useState(false);
+  const [showChatGPTPlans, setShowChatGPTPlans] = useState(false);
+  const [chatGPTPlans, setChatGPTPlans] = useState<PendingChatGPTPlan[]>([]);
+  const [chatGPTChecking, setChatGPTChecking] = useState(false);
+  const [selectedChatGPTPlan, setSelectedChatGPTPlan] = useState<PendingChatGPTPlan | null>(null);
+  const [chatGPTSaving, setChatGPTSaving] = useState(false);
+  const [chatGPTConfigured, setChatGPTConfigured] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!db) return;
@@ -184,6 +242,22 @@ export function ProgramScreen() {
   }, [db]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    let mounted = true;
+    void getChatGPTSyncCode().then(async (code) => {
+      if (!mounted) return;
+      setChatGPTConfigured(Boolean(code.trim()));
+      if (!code.trim()) return;
+      try {
+        const items = await listPendingChatGPTPlans(code);
+        if (mounted) setChatGPTPlans(items);
+      } catch {
+        // Initial detection is intentionally quiet; manual checks show safe diagnostics.
+      }
+    });
+    return () => { mounted = false; };
+  }, []);
 
   const handleGenerate = async () => {
     if (!db) return;
@@ -325,63 +399,9 @@ export function ProgramScreen() {
     if (!db || !importParsedPlan) return;
     setImportSaving(true);
     try {
-      const { data } = importParsedPlan;
-      const includesDeload = data.weeks.some(w => w.phase === 'deload');
-
-      const program = await createProgram(db, {
-        name: data.name,
-        type: data.type,
-        goal: 'strength',
-        source: 'imported_text',
-        durationWeeks: data.weeks.length,
-        includesDeload,
-        description: data.description,
-        createdAt: new Date().toISOString(),
-      });
-
-      const exercises = await getAllExercises(db);
-
-      for (const week of data.weeks) {
-        const savedWeek = await createProgramWeek(db, {
-          programId: program.id,
-          weekNumber: week.weekNumber,
-          phase: week.phase as CyclePhase,
-          focus: week.focus,
-        });
-
-        for (const day of week.days) {
-          const savedDay = await createProgramDay(db, {
-            programWeekId: savedWeek.id,
-            dayNumber: day.dayNumber,
-            title: day.title,
-            mainFocus: day.mainFocus,
-            estimatedDuration: day.estimatedDuration,
-          });
-
-          for (let i = 0; i < day.exercises.length; i++) {
-            const ex = day.exercises[i];
-            let match2 = exercises.find(
-              (e) => e.nameEn.toLowerCase() === ex.exerciseNameEn.toLowerCase(),
-            );
-            if (!match2) {
-              match2 = await insertCustomExercise(db, ex.exerciseNameEn);
-              exercises.push(match2);
-            }
-            const exerciseId = match2.id;
-
-            await createPlannedExercise(db, {
-              programDayId: savedDay.id,
-              exerciseId,
-              orderIndex: i,
-              targetSets: ex.targetSets,
-              targetReps: ex.targetReps,
-              targetRpe: ex.targetRpe ?? undefined,
-              targetPercent: ex.targetPercent ?? undefined,
-              notes: ex.notes,
-            });
-          }
-        }
-      }
+      const data = parsedPlanToImportedPlan(importParsedPlan);
+      const program = await saveImportedPlan(db, data);
+      await verifyImportedPlan(db, program.id, data);
 
       setShowImportModal(false);
       setImportParsedPlan(null);
@@ -393,6 +413,60 @@ export function ProgramScreen() {
       showAlert(t('program.importFailed'), msg);
     } finally {
       setImportSaving(false);
+    }
+  };
+
+  const checkChatGPTPlans = async (openModal = true) => {
+    const syncCode = await getChatGPTSyncCode();
+    setChatGPTConfigured(Boolean(syncCode.trim()));
+    if (!syncCode.trim()) {
+      showAlert('尚未配置同步码', '请先在设置中保存 ChatGPT 同步码。');
+      router.push('/settings');
+      return;
+    }
+    setChatGPTChecking(true);
+    try {
+      const items = await listPendingChatGPTPlans(syncCode);
+      setChatGPTPlans(items);
+      if (openModal) setShowChatGPTPlans(true);
+    } catch (error) {
+      showAlert('无法检查 ChatGPT 计划', error instanceof Error ? error.message : '请稍后重试。');
+    } finally {
+      setChatGPTChecking(false);
+    }
+  };
+
+  const handleSaveChatGPTPlan = async () => {
+    if (!db || !selectedChatGPTPlan) return;
+    const data = adaptChatGPTPlanToImportedPlan({ schemaVersion: 1, source: 'chatgpt_project', sourcePlanId: selectedChatGPTPlan.sourcePlanId, plan: selectedChatGPTPlan.plan });
+    const syncCode = await getChatGPTSyncCode();
+    if (!syncCode.trim()) {
+      showAlert('尚未配置同步码', '请先在设置中保存 ChatGPT 同步码。');
+      return;
+    }
+    setChatGPTSaving(true);
+    try {
+      const existing = programs.find((program) => isChatGPTSyncImport(program, selectedChatGPTPlan.syncId));
+      let localProgram: Program;
+      if (existing) {
+        localProgram = existing;
+        await verifyImportedPlan(db, existing.id, data);
+      } else {
+        const cycleBefore = await activeCycleId(db);
+        localProgram = await saveImportedPlan(db, data, { source: 'imported_text', descriptionSuffix: chatGPTSyncMarker(selectedChatGPTPlan.syncId) });
+        await verifyImportedPlan(db, localProgram.id, data);
+        const cycleAfter = await activeCycleId(db);
+        if (cycleBefore !== cycleAfter) throw new Error('当前周期状态发生变化，未发送同步确认。请检查后重试。');
+        await refresh();
+      }
+      await ackImportedChatGPTPlan(selectedChatGPTPlan.syncId, { status: 'imported', localPlanId: localProgram.id, savedWeekCount: data.weeks.length }, syncCode);
+      setChatGPTPlans((items) => items.filter((item) => item.syncId !== selectedChatGPTPlan.syncId));
+      setSelectedChatGPTPlan(null);
+      showAlert('导入完成', '计划已完整保存到计划库。未替换或激活当前周期。');
+    } catch (error) {
+      showAlert('导入未完全确认', error instanceof Error ? error.message : '本地计划可能已保存；请在此计划中重试确认。');
+    } finally {
+      setChatGPTSaving(false);
     }
   };
 
@@ -605,6 +679,18 @@ export function ProgramScreen() {
           <Button
             title={t('program.importExternalPlan')}
             onPress={() => setShowImportModal(true)}
+            variant="secondary"
+            fullWidth
+          />
+        </Card>
+
+        <SectionHeader title="ChatGPT 待导入计划" subtitle="检查、预览并明确确认后才会保存到计划库。" />
+        <Card variant="coach" style={styles.card}>
+          <Text style={styles.programDesc}>该计划将保存到计划库，不会自动替换或激活当前周期。</Text>
+          <Button
+            title={chatGPTConfigured ? (chatGPTPlans.length ? `查看 ${chatGPTPlans.length} 个 ChatGPT 待导入计划` : '检查 ChatGPT 待导入计划') : '前往设置同步码'}
+            onPress={() => chatGPTConfigured ? void checkChatGPTPlans() : router.push('/settings')}
+            loading={chatGPTChecking}
             variant="secondary"
             fullWidth
           />
@@ -897,49 +983,7 @@ export function ProgramScreen() {
                   title={t('program.parsedPreview')}
                   subtitle={importParsedPlan.data.name}
                 />
-                <Card variant="elevated" style={styles.card}>
-                  <Text style={styles.programName}>{importParsedPlan.data.name}</Text>
-                  <Text style={styles.programMeta}>
-                    {importParsedPlan.data.type}{' '}
-                    • {importParsedPlan.data.weeks.length} {t('programOpts.weeks')}
-                  </Text>
-                  {importParsedPlan.data.description ? (
-                    <Text style={styles.programDesc}>{importParsedPlan.data.description}</Text>
-                  ) : null}
-                  <View style={{ marginTop: spacing.sm }}>
-                    {importParsedPlan.data.weeks.slice(0, 3).map((week) => (
-                      <View key={week.weekNumber} style={{ marginBottom: spacing.xs }}>
-                        <Text style={{ ...typography.footnote, color: colors.primary, fontWeight: '800' }}>
-                          {t('programOpts.week')} {week.weekNumber}: {week.focus}
-                        </Text>
-                        {week.days.map((day) => (
-                          <Text
-                            key={day.dayNumber}
-                            style={{
-                              ...typography.caption,
-                              color: colors.textSecondary,
-                              marginLeft: spacing.sm,
-                            }}
-                          >
-                            Day {day.dayNumber}: {day.title}{' '}
-                            {day.estimatedDuration ? `(${day.estimatedDuration} min)` : ''}
-                          </Text>
-                        ))}
-                      </View>
-                    ))}
-                    {importParsedPlan.data.weeks.length > 3 && (
-                      <Text
-                        style={{
-                          ...typography.caption,
-                          color: colors.textTertiary,
-                          marginTop: spacing.xs,
-                        }}
-                      >
-                        + {importParsedPlan.data.weeks.length - 3} more weeks…
-                      </Text>
-                    )}
-                  </View>
-                </Card>
+                <ImportedPlanPreview plan={parsedPlanToImportedPlan(importParsedPlan)} />
                 <Button
                   title={importSaving ? 'Saving…' : t('program.saveToLibrary')}
                   onPress={() => void handleSaveImported()}
@@ -947,6 +991,44 @@ export function ProgramScreen() {
                   disabled={importSaving}
                   fullWidth
                 />
+              </>
+            )}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      <Modal visible={showChatGPTPlans} animationType="slide" presentationStyle="pageSheet">
+        <SafeAreaView style={styles.safeArea}>
+          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalKicker}>ChatGPT 计划同步</Text>
+                <Text style={styles.modalTitle}>{selectedChatGPTPlan ? selectedChatGPTPlan.plan.name : '待导入计划'}</Text>
+              </View>
+              <Pressable onPress={() => { setShowChatGPTPlans(false); setSelectedChatGPTPlan(null); }} accessibilityRole="button">
+                <Text style={styles.cancelText}>{t('common.cancel')}</Text>
+              </Pressable>
+            </View>
+
+            {selectedChatGPTPlan ? (
+              <>
+                <Text style={styles.pickDayHint}>请检查完整计划结构。该计划将保存到计划库，不会自动替换或激活当前周期。</Text>
+                <ImportedPlanPreview plan={adaptChatGPTPlanToImportedPlan({ schemaVersion: 1, source: 'chatgpt_project', sourcePlanId: selectedChatGPTPlan.sourcePlanId, plan: selectedChatGPTPlan.plan })} />
+                <Button title={chatGPTSaving ? '正在保存并确认…' : '确认保存到计划库'} onPress={() => void handleSaveChatGPTPlan()} loading={chatGPTSaving} disabled={chatGPTSaving} fullWidth />
+                <Button title="返回待导入列表" onPress={() => setSelectedChatGPTPlan(null)} variant="ghost" fullWidth />
+              </>
+            ) : (
+              <>
+                <Text style={styles.pickDayHint}>共 {chatGPTPlans.length} 个待导入计划。选择一项后可查看所有周次、训练日、动作与组次处方。</Text>
+                <Button title="重新检查" onPress={() => void checkChatGPTPlans(false)} loading={chatGPTChecking} disabled={chatGPTChecking} variant="secondary" fullWidth />
+                {chatGPTPlans.map((plan) => (
+                  <Card key={plan.syncId} variant="outlined" style={styles.card}>
+                    <Text style={styles.programName}>{plan.plan.name}</Text>
+                    <Text style={styles.programMeta}>{plan.plan.durationWeeks} 周 · {new Date(plan.createdAt).toLocaleString()}</Text>
+                    <Button title="查看完整计划并确认" onPress={() => setSelectedChatGPTPlan(plan)} variant="secondary" size="sm" />
+                  </Card>
+                ))}
+                {!chatGPTPlans.length ? <Card variant="tonal" style={styles.card}><Text style={styles.emptyText}>暂无待导入计划。</Text></Card> : null}
               </>
             )}
           </ScrollView>

@@ -9,6 +9,8 @@ import type { BodyweightEntry, LiftType } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { addBodyweightEntry, getLatestBodyweight, getPrograms, updateBodyweightEntry } from '@/src/repositories';
 import { configureAI, getAIConfig, isAIConfigured, testAIConnection } from '@/src/services/aiService';
+import { listPendingChatGPTPlans } from '@/src/services/chatgptPlanSyncClient';
+import { clearChatGPTSyncCode, getChatGPTSyncCode, saveChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
 import {
   configureSync,
   createRecoveryKey,
@@ -64,6 +66,10 @@ export function SettingsScreen() {
   const [aiTestError, setAiTestError] = useState<string | null>(null);
   const [webLocking, setWebLocking] = useState(false);
   const [webLockError, setWebLockError] = useState<string | null>(null);
+  const [chatGPTSyncCode, setChatGPTSyncCode] = useState('');
+  const [chatGPTSyncBusy, setChatGPTSyncBusy] = useState(false);
+  const [chatGPTSyncMessage, setChatGPTSyncMessage] = useState<string | null>(null);
+  const [chatGPTSyncError, setChatGPTSyncError] = useState<string | null>(null);
 
   const savedSyncConfig = getSyncConfig();
   const [syncBaseUrl, setSyncBaseUrl] = useState(savedSyncConfig.baseUrl || (isWeb ? '' : savedAIConfig.baseUrl));
@@ -106,6 +112,12 @@ export function SettingsScreen() {
   }, [db]);
 
   useEffect(() => subscribeToPwaUpdates(() => setUpdateAvailable(true)), []);
+
+  useEffect(() => {
+    let mounted = true;
+    void getChatGPTSyncCode().then((value) => { if (mounted) setChatGPTSyncCode(value); });
+    return () => { mounted = false; };
+  }, []);
 
   useEffect(() => {
     if (!isWeb) return;
@@ -198,6 +210,49 @@ export function SettingsScreen() {
       setAiTestError(error instanceof Error ? error.message : 'Unknown error');
     } finally {
       setAiTestBusy(false);
+    }
+  };
+
+  const handleSaveChatGPTSyncCode = async () => {
+    setChatGPTSyncBusy(true);
+    setChatGPTSyncMessage(null);
+    setChatGPTSyncError(null);
+    try {
+      await saveChatGPTSyncCode(chatGPTSyncCode);
+      setChatGPTSyncMessage('同步码已保存在此设备；不会写入训练数据或云端备份。');
+    } catch (error) {
+      setChatGPTSyncError(error instanceof Error ? error.message : '同步码保存失败。');
+    } finally {
+      setChatGPTSyncBusy(false);
+    }
+  };
+
+  const handleCheckChatGPTPlans = async () => {
+    setChatGPTSyncBusy(true);
+    setChatGPTSyncMessage(null);
+    setChatGPTSyncError(null);
+    try {
+      const items = await listPendingChatGPTPlans(chatGPTSyncCode);
+      setChatGPTSyncMessage(`连接成功：发现 ${items.length} 个待导入计划。`);
+    } catch (error) {
+      setChatGPTSyncError(error instanceof Error ? error.message : '无法检查待导入计划。');
+    } finally {
+      setChatGPTSyncBusy(false);
+    }
+  };
+
+  const handleClearChatGPTSyncCode = async () => {
+    setChatGPTSyncBusy(true);
+    setChatGPTSyncMessage(null);
+    setChatGPTSyncError(null);
+    try {
+      await clearChatGPTSyncCode();
+      setChatGPTSyncCode('');
+      setChatGPTSyncMessage('已清除本设备中的 ChatGPT 同步码。');
+    } catch (error) {
+      setChatGPTSyncError(error instanceof Error ? error.message : '同步码清除失败。');
+    } finally {
+      setChatGPTSyncBusy(false);
     }
   };
 
@@ -476,6 +531,29 @@ export function SettingsScreen() {
             )}
           </Card>
         )}
+
+        {isWeb ? (
+          <>
+            <SectionHeader title="ChatGPT 计划同步" subtitle="仅检查并导入你确认的待导入计划。" />
+            <Card variant="elevated" style={styles.card}>
+              <Text style={styles.cardText}>同步码仅保存在本设备，用于请求受保护的计划收件箱；不会显示、记录或发送到训练数据中。</Text>
+              <TextField
+                label="ChatGPT 同步码"
+                value={chatGPTSyncCode}
+                onChangeText={setChatGPTSyncCode}
+                placeholder="粘贴你的同步码"
+                secureTextEntry
+              />
+              <View style={styles.buttonRow}>
+                <Button title="保存同步码" onPress={() => void handleSaveChatGPTSyncCode()} loading={chatGPTSyncBusy} size="sm" style={styles.rowButton} />
+                <Button title="检查待导入计划" onPress={() => void handleCheckChatGPTPlans()} loading={chatGPTSyncBusy} disabled={!chatGPTSyncCode.trim()} variant="secondary" size="sm" style={styles.rowButton} />
+              </View>
+              <Button title="清除同步码" onPress={() => void handleClearChatGPTSyncCode()} loading={chatGPTSyncBusy} variant="ghost" size="sm" />
+              {chatGPTSyncMessage ? <Text style={styles.savedText}>{chatGPTSyncMessage}</Text> : null}
+              {chatGPTSyncError ? <Text style={styles.errorText}>{chatGPTSyncError}</Text> : null}
+            </Card>
+          </>
+        ) : null}
 
         {isWeb ? (
           <>
