@@ -13,7 +13,7 @@ const uploadHeadersSchema = z.object({
   clientId: z.string().max(128).optional(),
 });
 
-interface SyncKeyRow {
+export interface SyncKeyRow {
   id: string;
   key_hash: string;
   created_at: string;
@@ -67,7 +67,7 @@ const readRecoveryKey = (authHeader: string | undefined): string | null => {
   return key.length > 0 ? key : null;
 };
 
-const getAuthorizedSyncKey = async (env: Env, authHeader: string | undefined): Promise<SyncKeyRow | null> => {
+export const getAuthorizedSyncKey = async (env: Env, authHeader: string | undefined): Promise<SyncKeyRow | null> => {
   const recoveryKey = readRecoveryKey(authHeader);
   if (!recoveryKey) return null;
 

@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 
-import { DurableStorageUnavailableError, type ChatGPTPlanStorage, unavailableChatGPTPlanStorage } from './storage';
+import {
+  chatGPTPlanStorageFromEnvironment,
+  DurableStorageAckConflictError,
+  DurableStorageRecordNotFoundError,
+  DurableStorageUnavailableError,
+  type ChatGPTPlanStorage,
+} from './storage';
 import type { ChatGPTPlanAckRequest, ChatGPTPlanSyncRequest, PendingChatGPTPlanRecord } from './types';
 import { InvalidPlanError, validateChatGPTPlanSyncRequest } from './validate';
 
@@ -58,7 +64,7 @@ const validateAck = (input: unknown): ChatGPTPlanAckRequest => {
 export const createChatGPTPlanSyncService = (
   options: ChatGPTPlanSyncServiceOptions = {},
 ): ChatGPTPlanSyncService => {
-  const storage = options.storage ?? unavailableChatGPTPlanStorage;
+  const storage = options.storage ?? chatGPTPlanStorageFromEnvironment();
   const createSyncId = options.createSyncId ?? (() => `sync_${crypto.randomUUID()}`);
   const now = options.now ?? (() => new Date().toISOString());
 
@@ -120,7 +126,13 @@ export const createChatGPTPlanSyncService = (
         localPlanId: ack.localPlanId,
         savedWeekCount: ack.savedWeekCount,
       };
-      await storage.update(imported);
+      try {
+        await storage.update(imported);
+      } catch (error) {
+        if (error instanceof DurableStorageRecordNotFoundError) throw new SyncPlanNotFoundError();
+        if (error instanceof DurableStorageAckConflictError) throw new AckConflictError();
+        throw error;
+      }
       return { record: imported, idempotent: false };
     },
   };

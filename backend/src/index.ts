@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 
 import { authMiddleware } from './middleware/auth';
 import { aiRoutes } from './routes/ai';
+import { chatgptPlanInboxRoutes } from './routes/chatgptPlanInbox';
 import { syncRoutes } from './routes/sync';
 
 export interface Env {
@@ -46,6 +47,7 @@ app.use('/ai/*', authMiddleware);
 app.route('/ai', aiRoutes);
 
 app.route('/sync', syncRoutes);
+app.route('/sync/chatgpt/plans', chatgptPlanInboxRoutes);
 
 // Health check
 app.get('/', (c) => c.json({ status: 'ok', service: 'powerlog-backend' }));
