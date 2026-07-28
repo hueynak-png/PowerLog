@@ -39,11 +39,13 @@ paths:
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '503': { $ref: '#/components/responses/Unavailable' }
-  /api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekSlot}:
+  /api/actions/chatgpt/plan-uploads/{uploadId}/week-json/{weekSlot}:
     put:
-      operationId: uploadTrainingPlanWeekToIronBasePreview
-      summary: Upload exactly one confirmed training week to a Preview staging session
-      description: Stores one complete week only. It does not create, activate, replace, or save a user-visible plan.
+      operationId: uploadTrainingPlanWeekJsonToIronBasePreview
+      summary: Upload one complete JSON-serialized training week to a Preview staging session
+      description: >-
+        Stores one complete week only after parsing and validating weekJson. It does not create,
+        activate, replace, or save a user-visible plan.
       security:
         - bearerAuth: []
       parameters:
@@ -59,7 +61,7 @@ paths:
           required: true
           description: >
             One-based week position in the upload. This value must exactly
-            equal the weekNumber property in the request body.
+            equal the weekNumber property inside weekJson.
           schema:
             type: integer
             minimum: 1
@@ -69,20 +71,30 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TrainingWeek'
+              type: object
+              additionalProperties: false
+              required: [weekJson]
+              properties:
+                weekJson:
+                  type: string
+                  minLength: 2
+                  maxLength: 131072
+                  description: >
+                    A complete JSON-serialized TrainingWeek object for exactly one week. Copy every
+                    day, exercise, set prescription and note. Do not summarize or omit arrays.
       responses:
         '201':
           description: The week was staged.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WeekUploadResponse'
+                $ref: '#/components/schemas/WeekJsonUploadResponse'
         '200':
           description: The exact same week was already staged.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WeekUploadResponse'
+                $ref: '#/components/schemas/WeekJsonUploadResponse'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/UploadNotFound' }
@@ -278,6 +290,29 @@ components:
           type: array
           items: { type: integer, minimum: 1, maximum: 52 }
         idempotent: { type: boolean }
+    AcceptedWeekSummary:
+      type: object
+      required: [weekNumber, dayCount, exerciseCount, setPrescriptionCount]
+      properties:
+        weekNumber: { type: integer, minimum: 1, maximum: 52 }
+        dayCount: { type: integer, minimum: 1 }
+        exerciseCount: { type: integer, minimum: 1 }
+        setPrescriptionCount: { type: integer, minimum: 1 }
+    WeekJsonUploadResponse:
+      type: object
+      required: [success, uploadId, weekNumber, receivedWeeks, remainingWeeks, idempotent, acceptedSummary]
+      properties:
+        success: { type: boolean, const: true }
+        uploadId: { type: string }
+        weekNumber: { type: integer, minimum: 1, maximum: 52 }
+        receivedWeeks:
+          type: array
+          items: { type: integer, minimum: 1, maximum: 52 }
+        remainingWeeks:
+          type: array
+          items: { type: integer, minimum: 1, maximum: 52 }
+        idempotent: { type: boolean }
+        acceptedSummary: { $ref: '#/components/schemas/AcceptedWeekSummary' }
     FinalizeSuccessResponse:
       type: object
       required: [success, syncId, status, planName, weekCount, created, idempotent]

@@ -4,25 +4,28 @@ import { join } from 'node:path';
 const yaml = require('js-yaml') as { load: (text: string) => Record<string, unknown> };
 const OPENAPI_PATH = join(process.cwd(), 'docs/chatgpt-action/ironbase-preview-openapi.yaml');
 
+type Schema = {
+  $ref?: string;
+  type?: string;
+  required?: string[];
+  properties?: Record<string, Schema>;
+  minLength?: number;
+  maxLength?: number;
+  additionalProperties?: boolean;
+};
+
 type Parameter = {
   name?: string;
   in?: string;
   required?: boolean;
-  description?: string;
-  schema?: Record<string, unknown>;
+  schema?: Schema;
   $ref?: string;
 };
 
 type Operation = {
   operationId?: string;
   parameters?: Parameter[];
-  requestBody?: {
-    content?: {
-      'application/json'?: {
-        schema?: { $ref?: string };
-      };
-    };
-  };
+  requestBody?: { content?: { 'application/json'?: { schema?: Schema } } };
 };
 
 const operationAt = (spec: Record<string, unknown>, path: string, method: string): Operation =>
@@ -40,59 +43,53 @@ const expectInlinePathParameters = (path: string, operation: Operation, expected
 
 describe('GPT Builder Preview OpenAPI contract', () => {
   const spec = yaml.load(readFileSync(OPENAPI_PATH, 'utf8'));
-  const uploadPath = '/api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekSlot}';
+  const uploadPath = '/api/actions/chatgpt/plan-uploads/{uploadId}/week-json/{weekSlot}';
+  const oldStructuredUploadPath = '/api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekSlot}';
   const finalizePath = '/api/actions/chatgpt/plan-uploads/{uploadId}/finalize';
 
-  it('parses with the Preview Worker server and exactly three unique operations', () => {
+  it('parses with the Preview Worker server and exactly three unique GPT operations', () => {
     expect(spec.openapi).toBe('3.1.0');
     expect(spec.servers).toEqual([{ url: 'https://powerlog-backend-preview.powerlog-api.workers.dev', description: 'Isolated PowerLog Preview Cloudflare Worker' }]);
     const paths = spec.paths as Record<string, Record<string, Operation>>;
     const operationIds = Object.values(paths).flatMap((pathItem) => Object.values(pathItem).map((operation) => operation.operationId));
     expect(operationIds).toEqual(expect.arrayContaining([
       'beginTrainingPlanUploadToIronBasePreview',
-      'uploadTrainingPlanWeekToIronBasePreview',
+      'uploadTrainingPlanWeekJsonToIronBasePreview',
       'finalizeTrainingPlanUploadToIronBasePreview',
     ]));
+    expect(operationIds).not.toContain('uploadTrainingPlanWeekToIronBasePreview');
     expect(new Set(operationIds).size).toBe(3);
+    expect(paths[oldStructuredUploadPath]).toBeUndefined();
   });
 
-  it('inlines GPT Builder-compatible path parameters whose names exactly match the templates', () => {
+  it('exposes only a simple JSON-string week upload body with non-conflicting inline path parameters', () => {
     const upload = operationAt(spec, uploadPath, 'put');
     const finalize = operationAt(spec, finalizePath, 'post');
     expectInlinePathParameters(uploadPath, upload, ['uploadId', 'weekSlot']);
-    expect(upload.parameters?.map((parameter) => parameter.name)).not.toContain('weekNumber');
     expectInlinePathParameters(finalizePath, finalize, ['uploadId']);
-    expect(upload.parameters?.[0]).toMatchObject({
-      name: 'uploadId', in: 'path', required: true,
-      description: 'Upload session identifier returned by the begin operation.',
-      schema: { type: 'string', minLength: 1 },
+    expect(upload.parameters?.map((parameter) => parameter.name)).not.toContain('weekNumber');
+    expect(upload.parameters?.[0]?.schema).toMatchObject({ type: 'string', minLength: 1 });
+    expect(upload.parameters?.[1]?.schema).toMatchObject({ type: 'integer', minimum: 1, maximum: 52 });
+
+    const bodySchema = upload.requestBody?.content?.['application/json']?.schema;
+    expect(bodySchema).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      required: ['weekJson'],
+      properties: { weekJson: { type: 'string', minLength: 2, maxLength: 131072 } },
     });
-    expect(upload.parameters?.[1]).toMatchObject({
-      name: 'weekSlot', in: 'path', required: true,
-      description: 'One-based week position in the upload. This value must exactly equal the weekNumber property in the request body.\n',
-      schema: { type: 'integer', minimum: 1, maximum: 52 },
-    });
-    expect(finalize.parameters?.[0]).toMatchObject({
-      name: 'uploadId', in: 'path', required: true,
-      description: 'Upload session identifier returned by the begin operation.',
-      schema: { type: 'string', minLength: 1 },
-    });
-    expect((spec.components as Record<string, unknown>).parameters).toBeUndefined();
+    expect(bodySchema?.$ref).toBeUndefined();
+    expect(Object.keys(bodySchema?.properties ?? {})).toEqual(['weekJson']);
+    expect(Object.values(bodySchema?.properties ?? {}).every((property) => property.$ref === undefined)).toBe(true);
+    expect((upload.parameters ?? []).some((parameter) => Object.hasOwn(bodySchema?.properties ?? {}, parameter.name ?? ''))).toBe(false);
   });
 
-  it('keeps the staged backend payload schemas unchanged', () => {
-    const schemas = ((spec.components as Record<string, Record<string, Record<string, unknown>>>).schemas);
-    const upload = operationAt(spec, uploadPath, 'put');
-    const trainingWeek = schemas.TrainingWeek;
-    const bodyPropertyNames = Object.keys(trainingWeek.properties as Record<string, unknown>);
-    expect(upload.requestBody?.content?.['application/json']?.schema?.$ref).toBe('#/components/schemas/TrainingWeek');
-    expect(bodyPropertyNames).toContain('weekNumber');
-    expect((upload.parameters ?? []).some((parameter) => bodyPropertyNames.includes(parameter.name ?? ''))).toBe(false);
-    expect(trainingWeek).toMatchObject({
+  it('keeps the declared TrainingWeek validation constraints intact outside the GPT request body', () => {
+    const schemas = (spec.components as Record<string, Record<string, Record<string, unknown>>>).schemas;
+    expect(schemas.TrainingWeek).toMatchObject({
       type: 'object', required: ['weekNumber', 'days'],
       properties: {
         weekNumber: { type: 'integer', minimum: 1 },
-        name: { type: 'string' }, notes: { type: 'string' },
         days: { type: 'array', minItems: 1, items: { $ref: '#/components/schemas/TrainingDay' } },
       },
     });

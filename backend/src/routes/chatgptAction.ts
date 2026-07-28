@@ -21,11 +21,14 @@ import {
   D1InboxIdempotencyConflictError,
 } from '../services/chatgptPlanInboxStorage';
 import { R2ChatGPTPlanStagingStorage } from '../services/chatgptPlanStagingStorage';
+import type { ChatGPTTrainingWeek } from '../../../src/services/chatgptPlanSyncTypes';
 
 const MAX_ACTION_BODY_BYTES = 256 * 1024;
+const MAX_WEEK_JSON_BYTES = 128 * 1024;
 const LEGACY_ACTION_ROUTE = 'POST /api/actions/chatgpt/plans';
 const BEGIN_UPLOAD_ROUTE = 'POST /api/actions/chatgpt/plan-uploads';
 const UPLOAD_WEEK_ROUTE = 'PUT /api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekNumber}';
+const UPLOAD_WEEK_JSON_ROUTE = 'PUT /api/actions/chatgpt/plan-uploads/{uploadId}/week-json/{weekSlot}';
 const FINALIZE_UPLOAD_ROUTE = 'POST /api/actions/chatgpt/plan-uploads/{uploadId}/finalize';
 
 interface ActionLogEvent {
@@ -141,6 +144,20 @@ const validUploadId = (uploadId: string): boolean => /^upload_[a-f0-9]{32}$/.tes
 const parseWeekNumber = (value: string): number | null =>
   /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+  && Object.getPrototypeOf(value) === Object.prototype;
+
+const acceptedSummary = (week: ChatGPTTrainingWeek) => ({
+  weekNumber: week.weekNumber,
+  dayCount: week.days.length,
+  exerciseCount: week.days.reduce((count, day) => count + day.exercises.length, 0),
+  setPrescriptionCount: week.days.reduce(
+    (count, day) => count + day.exercises.reduce((dayCount, exercise) => dayCount + exercise.sets.length, 0),
+    0,
+  ),
+});
+
 export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {}) => {
   const routes = new Hono<{ Bindings: Env }>();
   const createStorage = options.createStorage ?? ((env: Env) => new D1ChatGPTPlanInboxStorage(env.SYNC_DB));
@@ -238,6 +255,90 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
       }
       const errorCode = error instanceof Error ? error.name : 'UnknownError';
       logResult({ route: UPLOAD_WEEK_ROUTE, result: 'unavailable', status: 503, errorCode });
+      return requestError(c, 503, 'ACTION_UNAVAILABLE', 'GPT action ingress is unavailable');
+    }
+  });
+
+  routes.put('/chatgpt/plan-uploads/:uploadId/week-json/:weekSlot', async (c) => {
+    const startedAt = Date.now();
+    const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
+    const authorizationError = await requirePreviewActionAuthorization(c, UPLOAD_WEEK_JSON_ROUTE, logResult);
+    if (authorizationError) return authorizationError;
+    const body = await parseJsonActionBody(c, UPLOAD_WEEK_JSON_ROUTE, logResult);
+    if (body instanceof Response) return body;
+
+    const uploadId = c.req.param('uploadId');
+    const weekSlot = parseWeekNumber(c.req.param('weekSlot'));
+    if (!validUploadId(uploadId) || weekSlot === null) {
+      logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_REQUEST' });
+      return requestError(c, 400, 'INVALID_REQUEST', 'uploadId and weekSlot must be valid', 'path');
+    }
+    if (!isPlainObject(body.payload) || typeof body.payload.weekJson !== 'string' || body.payload.weekJson.trim().length === 0) {
+      logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_REQUEST' });
+      return requestError(c, 400, 'INVALID_REQUEST', 'weekJson must be a non-empty string', 'weekJson');
+    }
+    if (new TextEncoder().encode(body.payload.weekJson).byteLength > MAX_WEEK_JSON_BYTES) {
+      logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 413, errorCode: 'PAYLOAD_TOO_LARGE' });
+      return requestError(c, 413, 'PAYLOAD_TOO_LARGE', 'weekJson exceeds 128 KB', 'weekJson');
+    }
+
+    let weekPayload: unknown;
+    try {
+      weekPayload = JSON.parse(body.payload.weekJson);
+    } catch {
+      logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_WEEK_JSON' });
+      return requestError(c, 400, 'INVALID_WEEK_JSON', 'weekJson must contain one valid JSON TrainingWeek object', 'weekJson');
+    }
+    if (!isPlainObject(weekPayload)) {
+      logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_WEEK_JSON' });
+      return requestError(c, 400, 'INVALID_WEEK_JSON', 'weekJson must contain one valid JSON TrainingWeek object', 'weekJson');
+    }
+    if (Object.hasOwn(weekPayload, 'weeks')) {
+      logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_WEEK_JSON' });
+      return requestError(c, 400, 'INVALID_WEEK_JSON', 'weekJson must contain one valid JSON TrainingWeek object', 'weekJson');
+    }
+
+    try {
+      const service = createChatGPTPlanStagingService({ storage: createStagingStorage(c.env), now: options.now });
+      const result = await service.uploadWeek(uploadId, weekSlot, weekPayload);
+      const receivedWeeks = service.receivedWeekNumbers(result.manifest);
+      const remainingWeeks = Array.from(
+        { length: result.manifest.expectedWeeks },
+        (_, index) => index + 1,
+      ).filter((number) => !receivedWeeks.includes(number));
+      logResult({
+        route: UPLOAD_WEEK_JSON_ROUTE,
+        result: result.idempotent ? 'idempotent' : 'staged',
+        status: result.idempotent ? 200 : 201,
+      });
+      return json(c, {
+        success: true,
+        uploadId,
+        weekNumber: result.week.weekNumber,
+        receivedWeeks,
+        remainingWeeks,
+        idempotent: result.idempotent,
+        acceptedSummary: acceptedSummary(result.week),
+      }, result.idempotent ? 200 : 201);
+    } catch (error) {
+      if (error instanceof InvalidPlanError) {
+        logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 400, errorCode: error.code });
+        return requestError(c, 400, error.code, error.message, error.path);
+      }
+      if (error instanceof PlanUploadNotFoundError) {
+        logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 404, errorCode: 'UPLOAD_NOT_FOUND' });
+        return requestError(c, 404, 'UPLOAD_NOT_FOUND', 'Plan upload was not found');
+      }
+      if (error instanceof PlanUploadConflictError) {
+        logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 409, errorCode: 'WEEK_UPLOAD_CONFLICT' });
+        return requestError(c, 409, 'WEEK_UPLOAD_CONFLICT', 'This week was already uploaded with different content');
+      }
+      if (error instanceof PlanUploadFinalizedError) {
+        logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'rejected', status: 409, errorCode: 'UPLOAD_CONFLICT' });
+        return requestError(c, 409, 'UPLOAD_CONFLICT', 'Plan upload was already finalized');
+      }
+      const errorCode = error instanceof Error ? error.name : 'UnknownError';
+      logResult({ route: UPLOAD_WEEK_JSON_ROUTE, result: 'unavailable', status: 503, errorCode });
       return requestError(c, 503, 'ACTION_UNAVAILABLE', 'GPT action ingress is unavailable');
     }
   });

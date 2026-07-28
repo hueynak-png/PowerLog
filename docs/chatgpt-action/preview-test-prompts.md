@@ -2,9 +2,9 @@
 
 ## 完整计划分周同步
 
-请将当前已经确认的完整 5 周测试计划同步到 IronBase Preview。先按 Week 1 到 Week 5 分别上传，确认 receivedWeeks 完整后再 finalize。不要激活或替换当前周期。
+请将当前已经确认的完整 5 周测试计划同步到 IronBase Preview。先按 Week 1 到 Week 5 分别用 JSON-string week upload 上传完整周：每次把完整 TrainingWeek 序列化为 `weekJson`，并令 `weekSlot` 等于 JSON 内的 `weekNumber`。每次检查 acceptedSummary，确认 days、exercises 和 sets 没有遗漏；确认 receivedWeeks 完整后再 finalize。不要调用旧结构化 upload，不要激活或替换当前周期。
 
-预期：GPT 依次调用 begin、5 次单周 upload、finalize；finalize 返回 pending syncId。
+预期：GPT 依次调用 begin、5 次 JSON-string 单周 upload、finalize；finalize 返回 pending syncId。
 
 ## 未完成计划
 

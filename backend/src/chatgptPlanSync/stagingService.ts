@@ -63,12 +63,12 @@ export const createChatGPTPlanStagingService = (options: ChatGPTPlanStagingServi
       const manifest = await storage.getManifest(uploadId);
       if (!manifest) throw new PlanUploadNotFoundError();
       if (manifest.status === 'finalized') throw new PlanUploadFinalizedError();
-      if (!Number.isInteger(pathWeekNumber) || pathWeekNumber < 1 || pathWeekNumber > manifest.expectedWeeks) {
-        throw new PlanUploadConflictError('weekNumber is outside the expected upload range');
-      }
       const week = validateChatGPTTrainingWeek(input);
       if (week.weekNumber !== pathWeekNumber) {
         throw new PlanUploadConflictError('path weekNumber must equal body weekNumber');
+      }
+      if (!Number.isInteger(pathWeekNumber) || pathWeekNumber < 1 || pathWeekNumber > manifest.expectedWeeks) {
+        throw new PlanUploadConflictError('weekNumber is outside the expected upload range');
       }
 
       const payloadHash = await hashStableJson(week);

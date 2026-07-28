@@ -107,6 +107,15 @@ const begin = async (app: ReturnType<typeof createChatGPTActionRoutes>, env: Env
 const uploadWeek = (app: ReturnType<typeof createChatGPTActionRoutes>, env: Env, uploadId: string, week: ChatGPTTrainingWeek, pathWeekNumber = week.weekNumber) =>
   call(app, env, request(`/chatgpt/plan-uploads/${uploadId}/weeks/${pathWeekNumber}`, 'PUT', week));
 
+const uploadWeekJson = (
+  app: ReturnType<typeof createChatGPTActionRoutes>,
+  env: Env,
+  uploadId: string,
+  weekSlot: number,
+  weekJson: unknown,
+  authorization = `Bearer ${WRITE_SECRET}`,
+) => call(app, env, request(`/chatgpt/plan-uploads/${uploadId}/week-json/${weekSlot}`, 'PUT', { weekJson }, authorization));
+
 describe('Preview ChatGPT weekly staged plan uploads', () => {
   it('requires a Bearer secret before beginning an upload', async () => {
     const { app, env, staging, inbox } = createApp();
@@ -157,6 +166,104 @@ describe('Preview ChatGPT weekly staged plan uploads', () => {
     expect(repeat.status).toBe(200);
     await expect(repeat.json()).resolves.toMatchObject({ receivedWeeks: [1], idempotent: true });
     expect(inbox.count()).toBe(0);
+  });
+
+  it('enforces authentication, JSON-only input, bounded weekJson, and strict JSON object parsing', async () => {
+    const { app, env } = createApp();
+    const uploadId = `upload_${'a'.repeat(32)}`;
+    expect((await uploadWeekJson(app, env, uploadId, 1, '{}', '')).status).toBe(401);
+    expect((await uploadWeekJson(app, env, uploadId, 1, '{}', 'Bearer wrong-preview-secret')).status).toBe(401);
+
+    const textRequest = new Request(`https://preview-worker.test/chatgpt/plan-uploads/${uploadId}/week-json/1`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${WRITE_SECRET}`, 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ weekJson: '{}' }),
+    });
+    expect((await call(app, env, textRequest)).status).toBe(415);
+
+    const started = await begin(app, env);
+    expect((await uploadWeekJson(app, env, started.body.uploadId, 1, undefined)).status).toBe(400);
+    expect((await uploadWeekJson(app, env, started.body.uploadId, 1, { weekNumber: 1 })).status).toBe(400);
+    await expect((await uploadWeekJson(app, env, started.body.uploadId, 1, '{not json')).json()).resolves.toMatchObject({
+      error: { code: 'INVALID_WEEK_JSON' },
+    });
+    await expect((await uploadWeekJson(app, env, started.body.uploadId, 1, '[]')).json()).resolves.toMatchObject({
+      error: { code: 'INVALID_WEEK_JSON' },
+    });
+    await expect((await uploadWeekJson(app, env, started.body.uploadId, 1, 'null')).json()).resolves.toMatchObject({
+      error: { code: 'INVALID_WEEK_JSON' },
+    });
+    await expect((await uploadWeekJson(app, env, started.body.uploadId, 1, JSON.stringify({ ...fixture().plan.weeks[0], weeks: [fixture().plan.weeks[0]] }))).json()).resolves.toMatchObject({
+      error: { code: 'INVALID_WEEK_JSON' },
+    });
+    expect((await uploadWeekJson(app, env, started.body.uploadId, 1, 'x'.repeat((128 * 1024) + 1))).status).toBe(413);
+  });
+
+  it('stages a complete JSON week with full nested content and an accurate non-sensitive summary', async () => {
+    const { app, env, staging, inbox } = createApp();
+    const started = await begin(app, env);
+    const week = fixture().plan.weeks[0];
+    const response = await uploadWeekJson(app, env, started.body.uploadId, 1, JSON.stringify(week));
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      uploadId: started.body.uploadId,
+      weekNumber: 1,
+      receivedWeeks: [1],
+      remainingWeeks: [2, 3, 4, 5],
+      acceptedSummary: { weekNumber: 1, dayCount: 4, exerciseCount: 4, setPrescriptionCount: 6 },
+    });
+    expect(staging.weeks.get(`${started.body.uploadId}/1`)).toMatchObject({
+      days: expect.arrayContaining([
+        expect.objectContaining({ exercises: expect.arrayContaining([
+          expect.objectContaining({ variation: 'TEST paused', notes: 'TEST exercise note 1.', sets: expect.arrayContaining([
+            expect.objectContaining({ restSeconds: 240, notes: 'TEST top single note.' }),
+          ]) }),
+        ]) }),
+      ]),
+    });
+    expect(inbox.count()).toBe(0);
+  });
+
+  it('hashes parsed JSON for idempotency, rejects conflicts without overwrite, and requires the matching weekSlot', async () => {
+    const { app, env, staging, inbox } = createApp();
+    const started = await begin(app, env);
+    const week = fixture().plan.weeks[0];
+    const first = await uploadWeekJson(app, env, started.body.uploadId, 1, JSON.stringify(week));
+    const repeated = await uploadWeekJson(app, env, started.body.uploadId, 1, JSON.stringify(week, null, 2));
+    expect(first.status).toBe(201);
+    await expect(repeated.json()).resolves.toMatchObject({ idempotent: true, acceptedSummary: { exerciseCount: 4 } });
+
+    const changed = clone(week);
+    changed.days[0].exercises[0].sets[0].notes = 'different JSON conflict note';
+    await expect((await uploadWeekJson(app, env, started.body.uploadId, 1, JSON.stringify(changed))).json()).resolves.toMatchObject({
+      error: { code: 'WEEK_UPLOAD_CONFLICT' },
+    });
+    await expect((await uploadWeekJson(app, env, started.body.uploadId, 2, JSON.stringify(week))).json()).resolves.toMatchObject({
+      error: { code: 'WEEK_UPLOAD_CONFLICT' },
+    });
+    expect(staging.weeks.get(`${started.body.uploadId}/1`)?.days[0].exercises[0].sets[0].notes).toBe('TEST top single note.');
+    expect(inbox.count()).toBe(0);
+  });
+
+  it('finalizes five JSON-string weeks into one complete pending inbox record while retaining Deload metadata', async () => {
+    const { app, env, inbox, staging } = createApp();
+    const plan = fixture();
+    const started = await begin(app, env, plan);
+    for (const week of [plan.plan.weeks[0], plan.plan.weeks[1], plan.plan.weeks[2], plan.plan.weeks[4]]) {
+      expect((await uploadWeekJson(app, env, started.body.uploadId, week.weekNumber, JSON.stringify(week))).status).toBe(201);
+    }
+    expect((await call(app, env, request(`/chatgpt/plan-uploads/${started.body.uploadId}/finalize`, 'POST'))).status).toBe(409);
+    const weekFour = plan.plan.weeks[3];
+    expect((await uploadWeekJson(app, env, started.body.uploadId, weekFour.weekNumber, JSON.stringify(weekFour))).status).toBe(201);
+
+    const finalized = await call(app, env, request(`/chatgpt/plan-uploads/${started.body.uploadId}/finalize`, 'POST'));
+    expect(finalized.status).toBe(201);
+    expect(inbox.count()).toBe(1);
+    const pending = await inbox.findBySyncId('staged_sync_1');
+    expect(pending?.payload.plan.weeks).toHaveLength(5);
+    expect(pending?.payload.plan.weeks.every((week) => week.days.length === 4 && week.days.every((day) => day.exercises.length > 0))).toBe(true);
+    expect(pending?.payload.plan.weeks[4].days.flatMap((day) => day.exercises).flatMap((exercise) => exercise.sets).some((set) => set.setRole === 'deload')).toBe(true);
+    expect(staging.keys().filter((key) => key.includes('/weeks/') || /\/\d+\.json$/.test(key))).toHaveLength(5);
   });
 
   it('rejects different, mismatched, and out-of-range weeks without changing the staged week or inbox', async () => {
@@ -239,7 +346,7 @@ describe('Preview ChatGPT weekly staged plan uploads', () => {
   it('keeps staged logs free of secrets, idempotency keys, and weekly payload text', async () => {
     const { app, env, logs } = createApp();
     const started = await begin(app, env);
-    await uploadWeek(app, env, started.body.uploadId, fixture().plan.weeks[0]);
+    await uploadWeekJson(app, env, started.body.uploadId, 1, JSON.stringify(fixture().plan.weeks[0]));
     const rendered = JSON.stringify(logs);
     expect(rendered).toContain('durationMs');
     expect(rendered).not.toContain(WRITE_SECRET);
