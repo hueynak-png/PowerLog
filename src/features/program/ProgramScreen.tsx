@@ -41,6 +41,7 @@ import { ackImportedChatGPTPlan, listPendingChatGPTPlans } from '@/src/services/
 import { getChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
 import type { PendingChatGPTPlan } from '@/src/services/chatgptPlanSyncTypes';
 import { activeCycleId, chatGPTSyncMarker, isChatGPTSyncImport, saveImportedPlan, verifyImportedPlan, type ImportedPlanData } from '@/src/services/importedPlanService';
+import { mergePlanTextMetadata } from '@/src/services/planTextMetadata';
 import { instantiateAndActivate } from '@/src/services/programInstantiation';
 import { getCurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
@@ -507,7 +508,7 @@ export function ProgramScreen() {
     setChatGPTParsedPlan(null);
     try {
       const parsed = await requestPlanParse({ planText: selectedChatGPTPlan.planText });
-      const data = parsedPlanToImportedPlan(parsed);
+      const data = mergePlanTextMetadata(parsedPlanToImportedPlan(parsed), selectedChatGPTPlan.planText);
       assertParsedPlanMatchesInboxDuration(data, selectedChatGPTPlan.durationWeeks);
       setChatGPTParsedPlan(data);
     } catch (error) {
