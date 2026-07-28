@@ -13,7 +13,17 @@ type Parameter = {
   $ref?: string;
 };
 
-type Operation = { operationId?: string; parameters?: Parameter[] };
+type Operation = {
+  operationId?: string;
+  parameters?: Parameter[];
+  requestBody?: {
+    content?: {
+      'application/json'?: {
+        schema?: { $ref?: string };
+      };
+    };
+  };
+};
 
 const operationAt = (spec: Record<string, unknown>, path: string, method: string): Operation =>
   (((spec.paths as Record<string, Record<string, Operation>>)[path] ?? {})[method]);
@@ -30,7 +40,7 @@ const expectInlinePathParameters = (path: string, operation: Operation, expected
 
 describe('GPT Builder Preview OpenAPI contract', () => {
   const spec = yaml.load(readFileSync(OPENAPI_PATH, 'utf8'));
-  const uploadPath = '/api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekNumber}';
+  const uploadPath = '/api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekSlot}';
   const finalizePath = '/api/actions/chatgpt/plan-uploads/{uploadId}/finalize';
 
   it('parses with the Preview Worker server and exactly three unique operations', () => {
@@ -49,7 +59,8 @@ describe('GPT Builder Preview OpenAPI contract', () => {
   it('inlines GPT Builder-compatible path parameters whose names exactly match the templates', () => {
     const upload = operationAt(spec, uploadPath, 'put');
     const finalize = operationAt(spec, finalizePath, 'post');
-    expectInlinePathParameters(uploadPath, upload, ['uploadId', 'weekNumber']);
+    expectInlinePathParameters(uploadPath, upload, ['uploadId', 'weekSlot']);
+    expect(upload.parameters?.map((parameter) => parameter.name)).not.toContain('weekNumber');
     expectInlinePathParameters(finalizePath, finalize, ['uploadId']);
     expect(upload.parameters?.[0]).toMatchObject({
       name: 'uploadId', in: 'path', required: true,
@@ -57,8 +68,8 @@ describe('GPT Builder Preview OpenAPI contract', () => {
       schema: { type: 'string', minLength: 1 },
     });
     expect(upload.parameters?.[1]).toMatchObject({
-      name: 'weekNumber', in: 'path', required: true,
-      description: 'One-based training week number.',
+      name: 'weekSlot', in: 'path', required: true,
+      description: 'One-based week position in the upload. This value must exactly equal the weekNumber property in the request body.\n',
       schema: { type: 'integer', minimum: 1, maximum: 52 },
     });
     expect(finalize.parameters?.[0]).toMatchObject({
@@ -71,7 +82,13 @@ describe('GPT Builder Preview OpenAPI contract', () => {
 
   it('keeps the staged backend payload schemas unchanged', () => {
     const schemas = ((spec.components as Record<string, Record<string, Record<string, unknown>>>).schemas);
-    expect(schemas.TrainingWeek).toMatchObject({
+    const upload = operationAt(spec, uploadPath, 'put');
+    const trainingWeek = schemas.TrainingWeek;
+    const bodyPropertyNames = Object.keys(trainingWeek.properties as Record<string, unknown>);
+    expect(upload.requestBody?.content?.['application/json']?.schema?.$ref).toBe('#/components/schemas/TrainingWeek');
+    expect(bodyPropertyNames).toContain('weekNumber');
+    expect((upload.parameters ?? []).some((parameter) => bodyPropertyNames.includes(parameter.name ?? ''))).toBe(false);
+    expect(trainingWeek).toMatchObject({
       type: 'object', required: ['weekNumber', 'days'],
       properties: {
         weekNumber: { type: 'integer', minimum: 1 },

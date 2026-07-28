@@ -39,7 +39,7 @@ paths:
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
         '503': { $ref: '#/components/responses/Unavailable' }
-  /api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekNumber}:
+  /api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekSlot}:
     put:
       operationId: uploadTrainingPlanWeekToIronBasePreview
       summary: Upload exactly one confirmed training week to a Preview staging session
@@ -54,10 +54,12 @@ paths:
           schema:
             type: string
             minLength: 1
-        - name: weekNumber
+        - name: weekSlot
           in: path
           required: true
-          description: One-based training week number.
+          description: >
+            One-based week position in the upload. This value must exactly
+            equal the weekNumber property in the request body.
           schema:
             type: integer
             minimum: 1
