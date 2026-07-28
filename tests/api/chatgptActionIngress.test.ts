@@ -1,0 +1,254 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import type { ChatGPTPlanStorage, PendingChatGPTPlanRecord } from '../../backend/src/chatgptPlanSync/contract';
+import type { Env } from '../../backend/src/index';
+import { createChatGPTActionRoutes } from '../../backend/src/routes/chatgptAction';
+import type { ChatGPTPlanSyncRequest } from '../../src/services/chatgptPlanSyncTypes';
+
+const WRITE_SECRET = 'test-preview-action-write-secret';
+const FIXTURE_PATH = join(process.cwd(), 'tests/fixtures/chatgpt-action-preview-plan.json');
+
+const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const fixture = (): ChatGPTPlanSyncRequest => JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as ChatGPTPlanSyncRequest;
+
+class InMemoryActionStorage implements ChatGPTPlanStorage {
+  private readonly records = new Map<string, PendingChatGPTPlanRecord>();
+  private readonly idempotencyKeys = new Map<string, string>();
+
+  async findByIdempotencyKey(idempotencyKey: string) {
+    const syncId = this.idempotencyKeys.get(idempotencyKey);
+    return syncId ? this.records.get(syncId) ?? null : null;
+  }
+
+  async createIfAbsent(record: PendingChatGPTPlanRecord) {
+    const existing = await this.findByIdempotencyKey(record.idempotencyKey);
+    if (existing) return { record: existing, created: false };
+    this.records.set(record.syncId, clone(record));
+    this.idempotencyKeys.set(record.idempotencyKey, record.syncId);
+    return { record, created: true };
+  }
+
+  async findPending() { return Array.from(this.records.values()).filter((record) => record.status === 'pending'); }
+  async findBySyncId(syncId: string) { return this.records.get(syncId) ?? null; }
+  async update(record: PendingChatGPTPlanRecord) { this.records.set(record.syncId, clone(record)); }
+  count() { return this.records.size; }
+  all() { return Array.from(this.records.values()); }
+}
+
+const createApp = (
+  storage = new InMemoryActionStorage(),
+  secret: string | null = WRITE_SECRET,
+  logs: unknown[] = [],
+  environment = 'preview',
+) => {
+  let sequence = 0;
+  const app = createChatGPTActionRoutes({
+    createStorage: () => storage,
+    createSyncId: () => `action_sync_${++sequence}`,
+    now: () => '2026-07-28T00:00:00.000Z',
+    log: (event) => logs.push(event),
+  });
+  const env = {
+    ENVIRONMENT: environment,
+    ...(secret === null ? {} : { CHATGPT_SYNC_WRITE_SECRET: secret }),
+  } as Env;
+  return { app, env, storage, logs };
+};
+
+const actionRequest = (
+  payload: unknown,
+  {
+    authorization = `Bearer ${WRITE_SECRET}`,
+    contentType = 'application/json',
+    idempotencyKey = 'test-action-revision-v1',
+    method = 'POST',
+    rawBody,
+    extraHeaders = {},
+  }: {
+    authorization?: string;
+    contentType?: string;
+    idempotencyKey?: string | null;
+    method?: string;
+    rawBody?: string;
+    extraHeaders?: Record<string, string>;
+  } = {},
+): Request => new Request('https://preview-worker.test/chatgpt/plans', {
+  method,
+  headers: {
+    ...(authorization ? { Authorization: authorization } : {}),
+    ...(contentType ? { 'Content-Type': contentType } : {}),
+    ...(idempotencyKey === null ? {} : { 'Idempotency-Key': idempotencyKey }),
+    ...extraHeaders,
+  },
+  ...(method === 'GET' ? {} : { body: rawBody ?? JSON.stringify(payload) }),
+});
+
+const callAction = (app: ReturnType<typeof createChatGPTActionRoutes>, env: Env, request: Request) => app.request(request, undefined, env);
+
+describe('Preview-only ChatGPT Action ingress', () => {
+  it('fails closed for missing or incorrect bearer credentials without creating a record', async () => {
+    const { app, env, storage } = createApp();
+    for (const authorization of ['', 'Bearer incorrect-preview-secret']) {
+      const response = await callAction(app, env, actionRequest(fixture(), { authorization }));
+      await expect(response.json()).resolves.toEqual({
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'Invalid action credentials' },
+      });
+      expect(response.status).toBe(401);
+    }
+    expect(storage.count()).toBe(0);
+  });
+
+  it('fails closed when the Preview Worker has no action secret configured', async () => {
+    const { app, env, storage } = createApp(undefined, null);
+    const response = await callAction(app, env, actionRequest(fixture()));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: { code: 'ACTION_NOT_CONFIGURED', message: 'GPT action ingress is unavailable' },
+    });
+    expect(storage.count()).toBe(0);
+  });
+
+  it('fails closed outside the Preview environment even if an action secret is present', async () => {
+    const { app, env, storage } = createApp(undefined, WRITE_SECRET, [], 'production');
+    const response = await callAction(app, env, actionRequest(fixture()));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: { code: 'ACTION_NOT_CONFIGURED', message: 'GPT action ingress is unavailable' },
+    });
+    expect(storage.count()).toBe(0);
+  });
+
+  it('allows only POST at the public action route', async () => {
+    const { app, env, storage } = createApp();
+    const response = await callAction(app, env, actionRequest(undefined, { method: 'GET' }));
+    expect(response.status).toBe(405);
+    const pending = await app.request('https://preview-worker.test/chatgpt/plans/pending', undefined, env);
+    const ack = await app.request('https://preview-worker.test/chatgpt/plans/any-sync-id/ack', { method: 'POST' }, env);
+    expect(pending.status).toBe(404);
+    expect(ack.status).toBe(404);
+    expect(storage.count()).toBe(0);
+  });
+
+  it('requires JSON and a bounded idempotency header before decoding the plan', async () => {
+    const { app, env, storage } = createApp();
+    const textResponse = await callAction(app, env, actionRequest(fixture(), { contentType: 'text/plain' }));
+    expect(textResponse.status).toBe(415);
+    const missingKeyResponse = await callAction(app, env, actionRequest(fixture(), { idempotencyKey: null }));
+    expect(missingKeyResponse.status).toBe(400);
+    const tooLongKeyResponse = await callAction(app, env, actionRequest(fixture(), { idempotencyKey: 'x'.repeat(513) }));
+    expect(tooLongKeyResponse.status).toBe(400);
+    expect(storage.count()).toBe(0);
+  });
+
+  it('rejects malformed or invalid plans atomically, including inconsistent and overlong durations', async () => {
+    const { app, env, storage } = createApp();
+    const malformed = await callAction(app, env, actionRequest(undefined, { rawBody: '{' }));
+    expect(malformed.status).toBe(400);
+
+    const durationMismatch = fixture();
+    durationMismatch.plan.durationWeeks = 4;
+    const mismatch = await callAction(app, env, actionRequest(durationMismatch, { idempotencyKey: 'invalid-duration' }));
+    expect(mismatch.status).toBe(400);
+    await expect(mismatch.json()).resolves.toMatchObject({ error: { code: 'INVALID_PLAN', path: 'plan.durationWeeks' } });
+
+    const tooLong = fixture();
+    tooLong.plan.durationWeeks = 53;
+    tooLong.plan.weeks = Array.from({ length: 53 }, (_, index) => ({ ...clone(tooLong.plan.weeks[index % 5]), weekNumber: index + 1 }));
+    const overlong = await callAction(app, env, actionRequest(tooLong, { idempotencyKey: 'invalid-53-weeks' }));
+    expect(overlong.status).toBe(400);
+    expect(storage.count()).toBe(0);
+  });
+
+  it('creates exactly one pending five-week, twenty-day plan and preserves every required metadata field', async () => {
+    const { app, env, storage } = createApp();
+    const response = await callAction(app, env, actionRequest(fixture()));
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      syncId: 'action_sync_1',
+      status: 'pending',
+      planName: 'TEST GPT Action Preview Metadata Plan',
+      weekCount: 5,
+      created: true,
+      idempotent: false,
+    });
+
+    const [record] = storage.all();
+    expect(record.status).toBe('pending');
+    expect(record.localPlanId).toBeUndefined();
+    expect(record.payload.plan.weeks).toHaveLength(5);
+    expect(record.payload.plan.weeks.reduce((count, week) => count + week.days.length, 0)).toBe(20);
+    expect(record.payload.plan.weeks[4]).toMatchObject({ name: 'Week 5 Deload' });
+    const firstExercise = record.payload.plan.weeks[0].days[0].exercises[0];
+    expect(firstExercise).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note 1.' });
+    expect(firstExercise.sets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ setRole: 'top_single', targetRpe: 8, percentage: 88, weightKg: 180, restSeconds: 240 }),
+      expect.objectContaining({ setRole: 'top_set', targetRpe: 7.5, percentage: 78, weightKg: 155, restSeconds: 180 }),
+      expect.objectContaining({ setRole: 'backoff', targetRpe: 7, percentage: 70, weightKg: 140, restSeconds: 150 }),
+    ]));
+  });
+
+  it('returns the same pending sync record for a semantic duplicate and never creates a second record', async () => {
+    const { app, env, storage } = createApp();
+    const first = await callAction(app, env, actionRequest(fixture()));
+    const second = await callAction(app, env, actionRequest(clone(fixture())));
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(200);
+    await expect(second.json()).resolves.toMatchObject({
+      success: true, syncId: 'action_sync_1', status: 'pending', created: false, idempotent: true,
+    });
+    expect(storage.count()).toBe(1);
+  });
+
+  it('returns 409 for a changed payload under the same revision key and leaves the original and unrelated imported records untouched', async () => {
+    const { app, env, storage } = createApp();
+    const imported = fixture();
+    imported.sourcePlanId = 'preexisting-imported-test-only';
+    await storage.createIfAbsent({
+      syncId: 'preexisting_imported', sourcePlanId: imported.sourcePlanId, idempotencyKey: 'existing-imported',
+      payloadHash: 'a'.repeat(64), payload: imported, status: 'imported', createdAt: '2026-07-27T00:00:00.000Z',
+      importedAt: '2026-07-27T00:00:01.000Z', localPlanId: 'local_imported_fixture', savedWeekCount: 5,
+    });
+    const initial = fixture();
+    await callAction(app, env, actionRequest(initial));
+    const changed = clone(initial);
+    changed.plan.weeks[0].days[0].exercises[0].sets[0].notes = 'Changed TEST note must conflict.';
+    const conflict = await callAction(app, env, actionRequest(changed));
+    expect(conflict.status).toBe(409);
+    await expect(conflict.json()).resolves.toEqual({
+      success: false,
+      error: { code: 'IDEMPOTENCY_CONFLICT', message: 'This plan revision key was already used for different content' },
+    });
+    expect(storage.count()).toBe(2);
+    expect(await storage.findBySyncId('action_sync_1')).toMatchObject({ status: 'pending' });
+    expect(await storage.findBySyncId('preexisting_imported')).toMatchObject({ status: 'imported', localPlanId: 'local_imported_fixture' });
+  });
+
+  it('rejects bodies above 256 KiB before a pending record can be created', async () => {
+    const { app, env, storage } = createApp();
+    const response = await callAction(app, env, actionRequest(fixture(), {
+      rawBody: 'x'.repeat(256 * 1024 + 1),
+      extraHeaders: { 'Content-Length': String(256 * 1024 + 1) },
+    }));
+    expect(response.status).toBe(413);
+    expect(storage.count()).toBe(0);
+  });
+
+  it('emits only safe structured log fields and never exposes the secret, idempotency key, or payload notes', async () => {
+    const logs: unknown[] = [];
+    const { app, env } = createApp(undefined, WRITE_SECRET, logs);
+    await callAction(app, env, actionRequest(fixture(), { idempotencyKey: 'sensitive-revision-key' }));
+    expect(logs).toHaveLength(1);
+    const rendered = JSON.stringify(logs);
+    expect(rendered).toContain('action_sync_1');
+    expect(rendered).toContain('sourcePlanIdHash');
+    expect(rendered).toContain('durationMs');
+    expect(rendered).not.toContain(WRITE_SECRET);
+    expect(rendered).not.toContain('sensitive-revision-key');
+    expect(rendered).not.toContain('TEST top single note.');
+  });
+});

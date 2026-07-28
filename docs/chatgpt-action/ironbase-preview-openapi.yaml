@@ -1,0 +1,257 @@
+openapi: 3.1.0
+info:
+  title: IronBase Preview ChatGPT Plan Sync
+  version: 1.0.0
+  description: Preview-only pending-plan ingress for a private IronBase Custom GPT.
+servers:
+  - url: https://powerlog-backend-preview.powerlog-api.workers.dev
+    description: Isolated PowerLog Preview Cloudflare Worker
+paths:
+  /api/actions/chatgpt/plans:
+    post:
+      operationId: sendTrainingPlanToIronBasePreview
+      summary: Send a confirmed training plan to IronBase Preview
+      description: >-
+        Creates a pending Preview import only. It never activates a plan, never replaces
+        the current cycle, and must receive every week in the confirmed plan. Preview testing only.
+      x-openai-isConsequential: true
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Stable non-secret identifier for this exact plan revision; reuse it only for an unchanged payload.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 512
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatGPTPlanSyncRequest'
+      responses:
+        '201':
+          description: A new pending import was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '200':
+          description: The same revision and semantic payload already exist as a pending import.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessResponse'
+        '400':
+          description: Invalid JSON, missing idempotency key, or invalid complete plan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          description: Only POST is allowed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid Bearer credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The idempotency key is already associated with different content.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body exceeds 256 KiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '415':
+          description: Content-Type is not application/json.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Preview action ingress is not configured or temporarily unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API key
+      description: Preview-only CHATGPT_SYNC_WRITE_SECRET. Configure it in GPT Builder; never place it in this schema.
+  schemas:
+    ChatGPTPlanSyncRequest:
+      type: object
+      required: [schemaVersion, source, sourcePlanId, plan]
+      properties:
+        schemaVersion:
+          type: integer
+          const: 1
+        source:
+          type: string
+          const: chatgpt_project
+        sourcePlanId:
+          type: string
+          minLength: 1
+          description: Stable identifier that includes a revision suffix.
+        plan:
+          $ref: '#/components/schemas/TrainingPlan'
+    TrainingPlan:
+      type: object
+      required: [name, durationWeeks, weeks]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        durationWeeks:
+          type: integer
+          minimum: 1
+          maximum: 52
+          description: Must equal the number of items in weeks.
+        weeks:
+          type: array
+          minItems: 1
+          maxItems: 52
+          items:
+            $ref: '#/components/schemas/TrainingWeek'
+    TrainingWeek:
+      type: object
+      required: [weekNumber, days]
+      properties:
+        weekNumber:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        notes:
+          type: string
+        days:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TrainingDay'
+    TrainingDay:
+      type: object
+      required: [dayNumber, name, exercises]
+      properties:
+        dayNumber:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        notes:
+          type: string
+        exercises:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/Exercise'
+    Exercise:
+      type: object
+      required: [name, sets]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        liftFamily:
+          type: string
+          enum: [squat, bench, deadlift, upper, lower, accessory, other]
+        variation:
+          type: string
+        notes:
+          type: string
+        sets:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SetPrescription'
+    SetPrescription:
+      type: object
+      required: [setRole, sets, reps]
+      properties:
+        setRole:
+          type: string
+          enum: [warmup, top_single, top_set, backoff, volume, technique, speed, accessory, amrap, deload]
+        setLabel:
+          type: string
+        sets:
+          type: integer
+          minimum: 1
+          maximum: 20
+        reps:
+          type: integer
+          minimum: 1
+          maximum: 100
+        targetRpe:
+          type: number
+          minimum: 1
+          maximum: 10
+        percentage:
+          type: number
+          minimum: 0
+          maximum: 100
+        weightKg:
+          type: number
+          minimum: 0
+        restSeconds:
+          type: number
+          minimum: 0
+        notes:
+          type: string
+    SuccessResponse:
+      type: object
+      required: [success, syncId, status, planName, weekCount, created, idempotent]
+      properties:
+        success:
+          type: boolean
+          const: true
+        syncId:
+          type: string
+        status:
+          type: string
+          const: pending
+        planName:
+          type: string
+        weekCount:
+          type: integer
+          minimum: 1
+          maximum: 52
+        created:
+          type: boolean
+        idempotent:
+          type: boolean
+    ErrorResponse:
+      type: object
+      required: [success, error]
+      properties:
+        success:
+          type: boolean
+          const: false
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            path:
+              type: string

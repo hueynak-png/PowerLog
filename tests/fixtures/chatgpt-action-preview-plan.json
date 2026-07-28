@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "source": "chatgpt_project",
+  "sourcePlanId": "test-gpt-action-preview-metadata-v1",
+  "plan": {
+    "name": "TEST GPT Action Preview Metadata Plan",
+    "description": "Synthetic Preview-only fixture. Do not use as a real training plan.",
+    "durationWeeks": 5,
+    "weeks": [
+      {
+        "weekNumber": 1,
+        "name": "Week 1 Foundation",
+        "notes": "TEST Week 1 notes.",
+        "days": [
+          { "dayNumber": 1, "name": "TEST W1 D1", "notes": "TEST day note 1.", "exercises": [{ "name": "TEST Squat Pattern", "liftFamily": "squat", "variation": "TEST paused", "notes": "TEST exercise note 1.", "sets": [{ "setRole": "top_single", "setLabel": "TEST Top Single", "sets": 1, "reps": 1, "targetRpe": 8, "percentage": 88, "weightKg": 180, "restSeconds": 240, "notes": "TEST top single note." }, { "setRole": "top_set", "setLabel": "TEST Top Set", "sets": 3, "reps": 3, "targetRpe": 7.5, "percentage": 78, "weightKg": 155, "restSeconds": 180, "notes": "TEST top set note." }, { "setRole": "backoff", "setLabel": "TEST Back-off", "sets": 2, "reps": 5, "targetRpe": 7, "percentage": 70, "weightKg": 140, "restSeconds": 150, "notes": "TEST back-off note." }] }] },
+          { "dayNumber": 2, "name": "TEST W1 D2", "notes": "TEST day note 2.", "exercises": [{ "name": "TEST Bench Pattern", "liftFamily": "bench", "variation": "TEST close grip", "notes": "TEST exercise note 2.", "sets": [{ "setRole": "volume", "sets": 4, "reps": 6, "targetRpe": 7, "percentage": 67, "weightKg": 90, "restSeconds": 120, "notes": "TEST volume note." }] }] },
+          { "dayNumber": 3, "name": "TEST W1 D3", "notes": "TEST day note 3.", "exercises": [{ "name": "TEST Deadlift Pattern", "liftFamily": "deadlift", "variation": "TEST tempo", "notes": "TEST exercise note 3.", "sets": [{ "setRole": "technique", "sets": 3, "reps": 4, "targetRpe": 6, "percentage": 60, "weightKg": 120, "restSeconds": 180, "notes": "TEST technique note." }] }] },
+          { "dayNumber": 4, "name": "TEST W1 D4", "notes": "TEST day note 4.", "exercises": [{ "name": "TEST Upper Pattern", "liftFamily": "upper", "variation": "TEST neutral grip", "notes": "TEST exercise note 4.", "sets": [{ "setRole": "accessory", "sets": 3, "reps": 10, "targetRpe": 6.5, "percentage": 0, "weightKg": 20, "restSeconds": 90, "notes": "TEST accessory note." }] }] }
+        ]
+      },
+      {
+        "weekNumber": 2,
+        "name": "Week 2 Build",
+        "notes": "TEST Week 2 notes.",
+        "days": [
+          { "dayNumber": 1, "name": "TEST W2 D1", "notes": "TEST day note 5.", "exercises": [{ "name": "TEST Squat Pattern", "liftFamily": "squat", "variation": "TEST high bar", "notes": "TEST exercise note 5.", "sets": [{ "setRole": "top_set", "sets": 3, "reps": 4, "targetRpe": 7.5, "percentage": 75, "weightKg": 150, "restSeconds": 180, "notes": "TEST W2 set note 1." }] }] },
+          { "dayNumber": 2, "name": "TEST W2 D2", "notes": "TEST day note 6.", "exercises": [{ "name": "TEST Bench Pattern", "liftFamily": "bench", "variation": "TEST wide grip", "notes": "TEST exercise note 6.", "sets": [{ "setRole": "backoff", "sets": 3, "reps": 5, "targetRpe": 7, "percentage": 70, "weightKg": 85, "restSeconds": 150, "notes": "TEST W2 set note 2." }] }] },
+          { "dayNumber": 3, "name": "TEST W2 D3", "notes": "TEST day note 7.", "exercises": [{ "name": "TEST Deadlift Pattern", "liftFamily": "deadlift", "variation": "TEST deficit", "notes": "TEST exercise note 7.", "sets": [{ "setRole": "top_single", "sets": 1, "reps": 1, "targetRpe": 7.5, "percentage": 82, "weightKg": 170, "restSeconds": 240, "notes": "TEST W2 set note 3." }] }] },
+          { "dayNumber": 4, "name": "TEST W2 D4", "notes": "TEST day note 8.", "exercises": [{ "name": "TEST Lower Pattern", "liftFamily": "lower", "variation": "TEST unilateral", "notes": "TEST exercise note 8.", "sets": [{ "setRole": "accessory", "sets": 3, "reps": 12, "targetRpe": 6, "percentage": 0, "weightKg": 16, "restSeconds": 75, "notes": "TEST W2 set note 4." }] }] }
+        ]
+      },
+      {
+        "weekNumber": 3,
+        "name": "Week 3 Peak",
+        "notes": "TEST Week 3 notes.",
+        "days": [
+          { "dayNumber": 1, "name": "TEST W3 D1", "notes": "TEST day note 9.", "exercises": [{ "name": "TEST Squat Pattern", "liftFamily": "squat", "variation": "TEST competition", "notes": "TEST exercise note 9.", "sets": [{ "setRole": "top_single", "sets": 1, "reps": 1, "targetRpe": 8.5, "percentage": 90, "weightKg": 185, "restSeconds": 240, "notes": "TEST W3 set note 1." }] }] },
+          { "dayNumber": 2, "name": "TEST W3 D2", "notes": "TEST day note 10.", "exercises": [{ "name": "TEST Bench Pattern", "liftFamily": "bench", "variation": "TEST competition", "notes": "TEST exercise note 10.", "sets": [{ "setRole": "top_set", "sets": 2, "reps": 2, "targetRpe": 8, "percentage": 82, "weightKg": 100, "restSeconds": 180, "notes": "TEST W3 set note 2." }] }] },
+          { "dayNumber": 3, "name": "TEST W3 D3", "notes": "TEST day note 11.", "exercises": [{ "name": "TEST Deadlift Pattern", "liftFamily": "deadlift", "variation": "TEST paused below knee", "notes": "TEST exercise note 11.", "sets": [{ "setRole": "top_set", "sets": 2, "reps": 3, "targetRpe": 8, "percentage": 80, "weightKg": 165, "restSeconds": 210, "notes": "TEST W3 set note 3." }] }] },
+          { "dayNumber": 4, "name": "TEST W3 D4", "notes": "TEST day note 12.", "exercises": [{ "name": "TEST Upper Pattern", "liftFamily": "upper", "variation": "TEST strict", "notes": "TEST exercise note 12.", "sets": [{ "setRole": "volume", "sets": 4, "reps": 8, "targetRpe": 7, "percentage": 0, "weightKg": 32, "restSeconds": 90, "notes": "TEST W3 set note 4." }] }] }
+        ]
+      },
+      {
+        "weekNumber": 4,
+        "name": "Week 4 Consolidate",
+        "notes": "TEST Week 4 notes.",
+        "days": [
+          { "dayNumber": 1, "name": "TEST W4 D1", "notes": "TEST day note 13.", "exercises": [{ "name": "TEST Squat Pattern", "liftFamily": "squat", "variation": "TEST beltless", "notes": "TEST exercise note 13.", "sets": [{ "setRole": "backoff", "sets": 3, "reps": 4, "targetRpe": 7, "percentage": 72, "weightKg": 145, "restSeconds": 150, "notes": "TEST W4 set note 1." }] }] },
+          { "dayNumber": 2, "name": "TEST W4 D2", "notes": "TEST day note 14.", "exercises": [{ "name": "TEST Bench Pattern", "liftFamily": "bench", "variation": "TEST tempo", "notes": "TEST exercise note 14.", "sets": [{ "setRole": "backoff", "sets": 3, "reps": 5, "targetRpe": 7, "percentage": 68, "weightKg": 82, "restSeconds": 150, "notes": "TEST W4 set note 2." }] }] },
+          { "dayNumber": 3, "name": "TEST W4 D3", "notes": "TEST day note 15.", "exercises": [{ "name": "TEST Deadlift Pattern", "liftFamily": "deadlift", "variation": "TEST block pull", "notes": "TEST exercise note 15.", "sets": [{ "setRole": "speed", "sets": 5, "reps": 1, "targetRpe": 6, "percentage": 65, "weightKg": 130, "restSeconds": 90, "notes": "TEST W4 set note 3." }] }] },
+          { "dayNumber": 4, "name": "TEST W4 D4", "notes": "TEST day note 16.", "exercises": [{ "name": "TEST Accessory Pattern", "liftFamily": "accessory", "variation": "TEST cable", "notes": "TEST exercise note 16.", "sets": [{ "setRole": "accessory", "sets": 3, "reps": 15, "targetRpe": 6, "percentage": 0, "weightKg": 12, "restSeconds": 60, "notes": "TEST W4 set note 4." }] }] }
+        ]
+      },
+      {
+        "weekNumber": 5,
+        "name": "Week 5 Deload",
+        "notes": "TEST Week 5 Deload notes.",
+        "days": [
+          { "dayNumber": 1, "name": "TEST W5 D1", "notes": "TEST deload day note 1.", "exercises": [{ "name": "TEST Squat Pattern", "liftFamily": "squat", "variation": "TEST deload tempo", "notes": "TEST deload exercise note 1.", "sets": [{ "setRole": "deload", "sets": 2, "reps": 3, "targetRpe": 5, "percentage": 50, "weightKg": 100, "restSeconds": 120, "notes": "TEST deload set note 1." }] }] },
+          { "dayNumber": 2, "name": "TEST W5 D2", "notes": "TEST deload day note 2.", "exercises": [{ "name": "TEST Bench Pattern", "liftFamily": "bench", "variation": "TEST deload paused", "notes": "TEST deload exercise note 2.", "sets": [{ "setRole": "deload", "sets": 2, "reps": 4, "targetRpe": 5, "percentage": 50, "weightKg": 55, "restSeconds": 120, "notes": "TEST deload set note 2." }] }] },
+          { "dayNumber": 3, "name": "TEST W5 D3", "notes": "TEST deload day note 3.", "exercises": [{ "name": "TEST Deadlift Pattern", "liftFamily": "deadlift", "variation": "TEST deload RDL", "notes": "TEST deload exercise note 3.", "sets": [{ "setRole": "deload", "sets": 2, "reps": 3, "targetRpe": 5, "percentage": 45, "weightKg": 80, "restSeconds": 150, "notes": "TEST deload set note 3." }] }] },
+          { "dayNumber": 4, "name": "TEST W5 D4", "notes": "TEST deload day note 4.", "exercises": [{ "name": "TEST Upper Pattern", "liftFamily": "upper", "variation": "TEST deload strict", "notes": "TEST deload exercise note 4.", "sets": [{ "setRole": "deload", "sets": 2, "reps": 8, "targetRpe": 5, "percentage": 0, "weightKg": 12, "restSeconds": 75, "notes": "TEST deload set note 4." }] }] }
+        ]
+      }
+    ]
+  }
+}

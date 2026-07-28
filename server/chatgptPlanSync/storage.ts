@@ -1,29 +1,19 @@
+import {
+  DurableStorageAckConflictError,
+  DurableStorageRecordNotFoundError,
+  DurableStorageUnavailableError,
+  type ChatGPTPlanStorage,
+} from '../../backend/src/chatgptPlanSync/contract';
 import type { PendingChatGPTPlanRecord } from './types';
 
+export {
+  DurableStorageAckConflictError,
+  DurableStorageRecordNotFoundError,
+  DurableStorageUnavailableError,
+  type ChatGPTPlanStorage,
+} from '../../backend/src/chatgptPlanSync/contract';
+
 const WORKER_TIMEOUT_MS = 15_000;
-
-export interface ChatGPTPlanStorage {
-  findByIdempotencyKey(idempotencyKey: string): Promise<PendingChatGPTPlanRecord | null>;
-  /** Must atomically enforce uniqueness of idempotencyKey in a durable implementation. */
-  createIfAbsent(record: PendingChatGPTPlanRecord): Promise<{ record: PendingChatGPTPlanRecord; created: boolean }>;
-  findPending(): Promise<PendingChatGPTPlanRecord[]>;
-  findBySyncId(syncId: string): Promise<PendingChatGPTPlanRecord | null>;
-  update(record: PendingChatGPTPlanRecord): Promise<void>;
-}
-
-export class DurableStorageUnavailableError extends Error {
-  constructor() {
-    super('ChatGPT plan inbox durable storage is not configured');
-  }
-}
-
-export class DurableStorageAckConflictError extends Error {
-  constructor() { super('ChatGPT plan inbox record was already acknowledged with different import details'); }
-}
-
-export class DurableStorageRecordNotFoundError extends Error {
-  constructor() { super('ChatGPT plan inbox record was not found'); }
-}
 
 /**
  * Vercel Functions cannot safely use process memory or local files as storage.

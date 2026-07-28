@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 
 import { authMiddleware } from './middleware/auth';
 import { aiRoutes } from './routes/ai';
+import { chatgptActionRoutes } from './routes/chatgptAction';
 import { chatgptPlanInboxRoutes } from './routes/chatgptPlanInbox';
 import { syncRoutes } from './routes/sync';
 
@@ -10,6 +11,7 @@ export interface Env {
   DEEPSEEK_API_KEY: string;
   GPT_API_KEY: string;
   AUTH_TOKEN: string;
+  CHATGPT_SYNC_WRITE_SECRET?: string;
   ENVIRONMENT: string;
   SYNC_DB: D1Database;
   SYNC_SNAPSHOTS: R2Bucket;
@@ -48,6 +50,7 @@ app.route('/ai', aiRoutes);
 
 app.route('/sync', syncRoutes);
 app.route('/sync/chatgpt/plans', chatgptPlanInboxRoutes);
+app.route('/api/actions', chatgptActionRoutes);
 
 // Health check
 app.get('/', (c) => c.json({ status: 'ok', service: 'powerlog-backend' }));
