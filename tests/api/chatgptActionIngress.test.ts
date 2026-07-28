@@ -278,6 +278,7 @@ describe('Preview-only ChatGPT Action ingress', () => {
     expect((await callAction(app, env, planTextRequest({ ...planText(), planText: undefined }))).status).toBe(400);
     expect((await callAction(app, env, planTextRequest({ ...planText(), planText: 42 }))).status).toBe(400);
     expect((await callAction(app, env, planTextRequest({ ...planText(), planText: `${planText().planText}\n...` }))).status).toBe(400);
+    expect((await callAction(app, env, planTextRequest({ ...planText(), planText: 'Week 1\nDay 1\n其余周类似' }))).status).toBe(400);
     const tooLarge = await callAction(app, env, planTextRequest({ ...planText(), planText: `Week 1\n${'x'.repeat(64 * 1024)}` }));
     expect(tooLarge.status).toBe(413);
 

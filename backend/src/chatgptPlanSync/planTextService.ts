@@ -39,7 +39,7 @@ const requireNonEmptyString = (value: unknown, path: string): string => {
 };
 
 const hasWeekMarker = (value: string): boolean => /\bweek\s+\d+\b/i.test(value);
-const hasObviousElision = (value: string): boolean => /\.\.\.|…|同上|其余类似|remaining weeks similar/i.test(value);
+const hasObviousElision = (value: string): boolean => /\.\.\.|…|同上|其余(?:周)?类似|remaining weeks similar/i.test(value);
 
 export const validateChatGPTPlanTextRequest = (input: unknown): ChatGPTPlanTextRequest => {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
