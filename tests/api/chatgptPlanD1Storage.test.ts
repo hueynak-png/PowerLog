@@ -108,10 +108,13 @@ describe('Cloudflare D1 ChatGPT inbox storage adapter', () => {
     ]);
     expect(first.record.syncId).toBe(duplicate.record.syncId);
     expect(worker.records.size).toBe(1);
-    expect((await service.listPending())[0].payload.plan.weeks).toHaveLength(5);
-    expect((await service.listPending())[0].payload.plan.weeks[4].days[0].exercises[0].sets[0]).toMatchObject({ setRole: 'deload', targetRpe: 6 });
-    expect((await service.listPending())[0].payload.plan.weeks[0].days).toHaveLength(4);
-    expect((await service.listPending())[0].payload.plan.weeks[0].days[0].exercises).toHaveLength(2);
+    const [pending] = await service.listPending();
+    if (!pending || pending.payload.kind !== 'structured_plan') throw new Error('Expected structured test record');
+    const storedPlan = pending.payload.request.plan;
+    expect(storedPlan.weeks).toHaveLength(5);
+    expect(storedPlan.weeks[4].days[0].exercises[0].sets[0]).toMatchObject({ setRole: 'deload', targetRpe: 6 });
+    expect(storedPlan.weeks[0].days).toHaveLength(4);
+    expect(storedPlan.weeks[0].days[0].exercises).toHaveLength(2);
 
     const changed = clone(plan);
     changed.plan.weeks[0].days[0].exercises[1].sets[0].weightKg = 32.5;

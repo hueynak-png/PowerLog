@@ -5,5 +5,8 @@ export interface ChatGPTTrainingDay { dayNumber: number; name: string; notes?: s
 export interface ChatGPTTrainingWeek { weekNumber: number; name?: string; notes?: string; days: ChatGPTTrainingDay[]; }
 export interface ChatGPTTrainingPlan { name: string; description?: string; durationWeeks: number; weeks: ChatGPTTrainingWeek[]; }
 export interface ChatGPTPlanSyncRequest { schemaVersion: 1; source: 'chatgpt_project'; sourcePlanId: string; plan: ChatGPTTrainingPlan; }
-export interface PendingChatGPTPlan { syncId: string; sourcePlanId: string; createdAt: string; status: 'pending'; plan: ChatGPTTrainingPlan; }
+interface PendingChatGPTPlanBase { syncId: string; sourcePlanId: string; createdAt: string; status: 'pending'; }
+export interface PendingStructuredChatGPTPlan extends PendingChatGPTPlanBase { kind: 'structured_plan'; plan: ChatGPTTrainingPlan; }
+export interface PendingRawChatGPTPlanText extends PendingChatGPTPlanBase { kind: 'raw_plan_text'; planName: string; durationWeeks: number; planText: string; }
+export type PendingChatGPTPlan = PendingStructuredChatGPTPlan | PendingRawChatGPTPlanText;
 export interface ChatGPTPlanAck { status: 'imported'; localPlanId: string; savedWeekCount: number; }

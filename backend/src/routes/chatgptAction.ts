@@ -1,11 +1,12 @@
 import { Hono, type Context } from 'hono';
 
-import type { ChatGPTPlanStorage } from '../chatgptPlanSync/contract';
+import type { ChatGPTInboxPayload, ChatGPTPlanStorage } from '../chatgptPlanSync/contract';
 import {
   createChatGPTPlanSyncService,
   IdempotencyConflictError,
   InvalidPlanError,
 } from '../chatgptPlanSync/service';
+import { createChatGPTPlanTextInboxService } from '../chatgptPlanSync/planTextService';
 import {
   IncompletePlanUploadError,
   PlanStagingStorageError,
@@ -28,6 +29,7 @@ const MAX_WEEK_JSON_BYTES = 128 * 1024;
 const MAX_PLAN_JSON_BYTES = 192 * 1024;
 const LEGACY_ACTION_ROUTE = 'POST /api/actions/chatgpt/plans';
 const PLAN_JSON_ROUTE = 'POST /api/actions/chatgpt/plan-json';
+const PLAN_TEXT_ROUTE = 'POST /api/actions/chatgpt/plan-text';
 const BEGIN_UPLOAD_ROUTE = 'POST /api/actions/chatgpt/plan-uploads';
 const UPLOAD_WEEK_ROUTE = 'PUT /api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekNumber}';
 const UPLOAD_WEEK_JSON_ROUTE = 'PUT /api/actions/chatgpt/plan-uploads/{uploadId}/week-json/{weekSlot}';
@@ -176,11 +178,65 @@ const acceptedPlanSummary = (plan: ChatGPTTrainingPlan) => ({
   ),
 });
 
+const structuredPlan = (payload: ChatGPTInboxPayload): ChatGPTTrainingPlan => {
+  if (payload.kind !== 'structured_plan') throw new Error('UnexpectedInboxPayload');
+  return payload.request.plan;
+};
+
 export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {}) => {
   const routes = new Hono<{ Bindings: Env }>();
   const createStorage = options.createStorage ?? ((env: Env) => new D1ChatGPTPlanInboxStorage(env.SYNC_DB));
   const createStagingStorage = options.createStagingStorage ?? ((env: Env) => new R2ChatGPTPlanStagingStorage(env.SYNC_SNAPSHOTS));
   const log = options.log ?? ((event: ActionLogEvent) => console.log('chatgpt_action_ingress', event));
+
+  routes.post('/chatgpt/plan-text', async (c) => {
+    const startedAt = Date.now();
+    const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
+    const authorizationError = await requirePreviewActionAuthorization(c, PLAN_TEXT_ROUTE, logResult);
+    if (authorizationError) return authorizationError;
+    const body = await parseJsonActionBody(c, PLAN_TEXT_ROUTE, logResult);
+    if (body instanceof Response) return body;
+    try {
+      const service = createChatGPTPlanTextInboxService({
+        storage: createStorage(c.env),
+        createSyncId: options.createSyncId,
+        now: options.now,
+      });
+      const result = await service.receive(body.payload);
+      const status = result.idempotent ? 200 : 201;
+      const sourceHash = await sourcePlanIdHash(result.record.sourcePlanId);
+      logResult({
+        route: PLAN_TEXT_ROUTE,
+        result: result.idempotent ? 'idempotent' : 'created',
+        status,
+        syncId: result.record.syncId,
+        sourcePlanIdHash: sourceHash,
+      });
+      if (result.record.payload.kind !== 'raw_plan_text') throw new Error('UnexpectedInboxPayload');
+      return json(c, {
+        success: true,
+        syncId: result.record.syncId,
+        status: result.record.status,
+        planName: result.record.payload.planName,
+        expectedWeekCount: result.record.payload.durationWeeks,
+        created: !result.idempotent,
+        idempotent: result.idempotent,
+      }, status);
+    } catch (error) {
+      if (error instanceof InvalidPlanError) {
+        const status = error.path === 'planText' && /exceeds 64 KB/.test(error.message) ? 413 : 400;
+        logResult({ route: PLAN_TEXT_ROUTE, result: 'rejected', status, errorCode: error.code });
+        return requestError(c, status, error.code, error.message, error.path);
+      }
+      if (error instanceof IdempotencyConflictError || error instanceof D1InboxIdempotencyConflictError) {
+        logResult({ route: PLAN_TEXT_ROUTE, result: 'rejected', status: 409, errorCode: 'IDEMPOTENCY_CONFLICT' });
+        return requestError(c, 409, 'IDEMPOTENCY_CONFLICT', 'This plan revision key was already used for different content');
+      }
+      const errorCode = error instanceof Error ? error.name : 'UnknownError';
+      logResult({ route: PLAN_TEXT_ROUTE, result: 'unavailable', status: 503, errorCode });
+      return requestError(c, 503, 'ACTION_UNAVAILABLE', 'GPT action ingress is unavailable');
+    }
+  });
 
   routes.post('/chatgpt/plan-json', async (c) => {
     const startedAt = Date.now();
@@ -255,11 +311,11 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
         success: true,
         syncId: result.record.syncId,
         status: result.record.status,
-        planName: result.record.payload.plan.name,
-        weekCount: result.record.payload.plan.weeks.length,
+        planName: structuredPlan(result.record.payload).name,
+        weekCount: structuredPlan(result.record.payload).weeks.length,
         created: !result.idempotent,
         idempotent: result.idempotent,
-        acceptedSummary: acceptedPlanSummary(result.record.payload.plan),
+        acceptedSummary: acceptedPlanSummary(structuredPlan(result.record.payload)),
       }, status);
     } catch (error) {
       if (error instanceof InvalidPlanError) {
@@ -502,8 +558,8 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
         success: true,
         syncId: result.record.syncId,
         status: result.record.status,
-        planName: result.record.payload.plan.name,
-        weekCount: result.record.payload.plan.weeks.length,
+        planName: structuredPlan(result.record.payload).name,
+        weekCount: structuredPlan(result.record.payload).weeks.length,
         created: !result.idempotent,
         idempotent: result.idempotent,
       }, status);
@@ -601,8 +657,8 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
         success: true,
         syncId: result.record.syncId,
         status: result.record.status,
-        planName: result.record.payload.plan.name,
-        weekCount: result.record.payload.plan.weeks.length,
+        planName: structuredPlan(result.record.payload).name,
+        weekCount: structuredPlan(result.record.payload).weeks.length,
         created: !result.idempotent,
         idempotent: result.idempotent,
       }, status);

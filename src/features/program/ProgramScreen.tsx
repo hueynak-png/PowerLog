@@ -36,7 +36,7 @@ import {
 } from '@/src/repositories';
 import { requestPlanGeneration, requestPlanParse, isAIConfigured } from '@/src/services/aiService';
 import type { PlanGenerationResponse } from '@/src/services/aiService';
-import { adaptChatGPTPlanToImportedPlan } from '@/src/services/chatgptPlanAdapter';
+import { adaptChatGPTPlanToImportedPlan, assertParsedPlanMatchesInboxDuration } from '@/src/services/chatgptPlanAdapter';
 import { ackImportedChatGPTPlan, listPendingChatGPTPlans } from '@/src/services/chatgptPlanSyncClient';
 import { getChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
 import type { PendingChatGPTPlan } from '@/src/services/chatgptPlanSyncTypes';
@@ -98,12 +98,26 @@ const parsedPlanToImportedPlan = (result: PlanGenerationResponse): ImportedPlanD
         ...exercise,
         targetRpe: exercise.targetRpe ?? undefined,
         targetPercent: exercise.targetPercent ?? undefined,
-        sets: Array.from({ length: Math.max(1, exercise.targetSets) }, (_, index) => ({
-          setNumber: index + 1,
-          targetReps: exercise.targetReps,
-          targetRpe: exercise.targetRpe ?? undefined,
-          targetPercent: exercise.targetPercent ?? undefined,
-        })),
+        variation: exercise.variation,
+        sets: exercise.sets?.length
+          ? exercise.sets.map((set, index) => ({
+            setNumber: set.setNumber ?? index + 1,
+            setLabel: set.setLabel,
+            targetReps: set.targetReps ?? exercise.targetReps,
+            targetLoad: set.targetLoad ?? exercise.targetLoad ?? undefined,
+            targetRpe: set.targetRpe ?? exercise.targetRpe ?? undefined,
+            targetPercent: set.targetPercent ?? exercise.targetPercent ?? undefined,
+            restSeconds: set.restSeconds ?? exercise.restSeconds,
+            notes: set.notes,
+          }))
+          : Array.from({ length: Math.max(1, exercise.targetSets) }, (_, index) => ({
+            setNumber: index + 1,
+            targetReps: exercise.targetReps,
+            targetLoad: exercise.targetLoad ?? undefined,
+            targetRpe: exercise.targetRpe ?? undefined,
+            targetPercent: exercise.targetPercent ?? undefined,
+            restSeconds: exercise.restSeconds,
+          })),
       })),
     })),
   })),
@@ -232,6 +246,8 @@ export function ProgramScreen() {
   const [chatGPTChecking, setChatGPTChecking] = useState(false);
   const [selectedChatGPTPlan, setSelectedChatGPTPlan] = useState<PendingChatGPTPlan | null>(null);
   const [chatGPTSaving, setChatGPTSaving] = useState(false);
+  const [chatGPTParsing, setChatGPTParsing] = useState(false);
+  const [chatGPTParsedPlan, setChatGPTParsedPlan] = useState<ImportedPlanData | null>(null);
   const [chatGPTConfigured, setChatGPTConfigured] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -443,7 +459,14 @@ export function ProgramScreen() {
 
   const handleSaveChatGPTPlan = async () => {
     if (!db || !selectedChatGPTPlan) return;
-    const data = adaptChatGPTPlanToImportedPlan({ schemaVersion: 1, source: 'chatgpt_project', sourcePlanId: selectedChatGPTPlan.sourcePlanId, plan: selectedChatGPTPlan.plan });
+    const existing = programs.find((program) => isChatGPTSyncImport(program, selectedChatGPTPlan.syncId));
+    const data = selectedChatGPTPlan.kind === 'structured_plan'
+      ? adaptChatGPTPlanToImportedPlan({ schemaVersion: 1, source: 'chatgpt_project', sourcePlanId: selectedChatGPTPlan.sourcePlanId, plan: selectedChatGPTPlan.plan })
+      : chatGPTParsedPlan;
+    if (!data && !existing) {
+      showAlert('请先解析计划', '请先执行 AI 解析并检查完整预览。');
+      return;
+    }
     const syncCode = await getChatGPTSyncCode();
     if (!syncCode.trim()) {
       showAlert('尚未配置同步码', '请先在设置中保存 ChatGPT 同步码。');
@@ -451,12 +474,12 @@ export function ProgramScreen() {
     }
     setChatGPTSaving(true);
     try {
-      const existing = programs.find((program) => isChatGPTSyncImport(program, selectedChatGPTPlan.syncId));
       let localProgram: Program;
       if (existing) {
         localProgram = existing;
-        await verifyImportedPlan(db, existing.id, data);
+        if (data) await verifyImportedPlan(db, existing.id, data);
       } else {
+        if (!data) throw new Error('该计划尚未完成 AI 解析。');
         const cycleBefore = await activeCycleId(db);
         localProgram = await saveImportedPlan(db, data, { source: 'imported_text', descriptionSuffix: chatGPTSyncMarker(selectedChatGPTPlan.syncId) });
         await verifyImportedPlan(db, localProgram.id, data);
@@ -464,15 +487,39 @@ export function ProgramScreen() {
         if (cycleBefore !== cycleAfter) throw new Error('当前周期状态发生变化，未发送同步确认。请检查后重试。');
         await refresh();
       }
-      await ackImportedChatGPTPlan(selectedChatGPTPlan.syncId, { status: 'imported', localPlanId: localProgram.id, savedWeekCount: data.weeks.length }, syncCode);
+      const savedWeekCount = selectedChatGPTPlan.kind === 'raw_plan_text' ? selectedChatGPTPlan.durationWeeks : data!.weeks.length;
+      await ackImportedChatGPTPlan(selectedChatGPTPlan.syncId, { status: 'imported', localPlanId: localProgram.id, savedWeekCount }, syncCode);
       setChatGPTPlans((items) => items.filter((item) => item.syncId !== selectedChatGPTPlan.syncId));
       setSelectedChatGPTPlan(null);
+      setChatGPTParsedPlan(null);
       showAlert('导入完成', '计划已完整保存到计划库。未替换或激活当前周期。');
     } catch (error) {
       showAlert('导入未完全确认', error instanceof Error ? error.message : '本地计划可能已保存；请在此计划中重试确认。');
     } finally {
       setChatGPTSaving(false);
     }
+  };
+
+  const handlePreviewChatGPTPlanText = async () => {
+    if (!selectedChatGPTPlan || selectedChatGPTPlan.kind !== 'raw_plan_text') return;
+    if (programs.some((program) => isChatGPTSyncImport(program, selectedChatGPTPlan.syncId))) return;
+    setChatGPTParsing(true);
+    setChatGPTParsedPlan(null);
+    try {
+      const parsed = await requestPlanParse({ planText: selectedChatGPTPlan.planText });
+      const data = parsedPlanToImportedPlan(parsed);
+      assertParsedPlanMatchesInboxDuration(data, selectedChatGPTPlan.durationWeeks);
+      setChatGPTParsedPlan(data);
+    } catch (error) {
+      showAlert('AI 解析未完成', error instanceof Error ? error.message : '计划未写入，仍保持待导入状态。');
+    } finally {
+      setChatGPTParsing(false);
+    }
+  };
+
+  const selectChatGPTPlan = (plan: PendingChatGPTPlan) => {
+    setSelectedChatGPTPlan(plan);
+    setChatGPTParsedPlan(null);
   };
 
   const doSetActive = async (program: Program) => {
@@ -1008,7 +1055,7 @@ export function ProgramScreen() {
             <View style={styles.modalHeader}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.modalKicker}>ChatGPT 计划同步</Text>
-                <Text style={styles.modalTitle}>{selectedChatGPTPlan ? selectedChatGPTPlan.plan.name : '待导入计划'}</Text>
+                <Text style={styles.modalTitle}>{selectedChatGPTPlan ? (selectedChatGPTPlan.kind === 'raw_plan_text' ? selectedChatGPTPlan.planName : selectedChatGPTPlan.plan.name) : '待导入计划'}</Text>
               </View>
               <Pressable onPress={() => { setShowChatGPTPlans(false); setSelectedChatGPTPlan(null); }} accessibilityRole="button">
                 <Text style={styles.cancelText}>{t('common.cancel')}</Text>
@@ -1016,21 +1063,45 @@ export function ProgramScreen() {
             </View>
 
             {selectedChatGPTPlan ? (
-              <>
-                <Text style={styles.pickDayHint}>请检查完整计划结构。该计划将保存到计划库，不会自动替换或激活当前周期。</Text>
-                <ImportedPlanPreview plan={adaptChatGPTPlanToImportedPlan({ schemaVersion: 1, source: 'chatgpt_project', sourcePlanId: selectedChatGPTPlan.sourcePlanId, plan: selectedChatGPTPlan.plan })} />
-                <Button title={chatGPTSaving ? '正在保存并确认…' : '确认保存到计划库'} onPress={() => void handleSaveChatGPTPlan()} loading={chatGPTSaving} disabled={chatGPTSaving} fullWidth />
-                <Button title="返回待导入列表" onPress={() => setSelectedChatGPTPlan(null)} variant="ghost" fullWidth />
-              </>
+              selectedChatGPTPlan.kind === 'structured_plan' ? (
+                <>
+                  <Text style={styles.pickDayHint}>请检查完整计划结构。该计划将保存到计划库，不会自动替换或激活当前周期。</Text>
+                  <ImportedPlanPreview plan={adaptChatGPTPlanToImportedPlan({ schemaVersion: 1, source: 'chatgpt_project', sourcePlanId: selectedChatGPTPlan.sourcePlanId, plan: selectedChatGPTPlan.plan })} />
+                  <Button title={chatGPTSaving ? '正在保存并确认…' : '确认保存到计划库'} onPress={() => void handleSaveChatGPTPlan()} loading={chatGPTSaving} disabled={chatGPTSaving} fullWidth />
+                  <Button title="返回待导入列表" onPress={() => setSelectedChatGPTPlan(null)} variant="ghost" fullWidth />
+                </>
+              ) : (
+                <>
+                  <Text style={styles.pickDayHint}>来自 ChatGPT，等待 AI 解析。预计 {selectedChatGPTPlan.durationWeeks} 周；解析、保存和确认均不会自动激活或替换当前周期。</Text>
+                  {programs.some((program) => isChatGPTSyncImport(program, selectedChatGPTPlan.syncId)) ? (
+                    <>
+                      <Text style={styles.pickDayHint}>此计划已完整保存到本地。只需重试服务器确认，不会重新解析或创建副本。</Text>
+                      <Button title={chatGPTSaving ? '正在重试确认…' : '重试同步确认'} onPress={() => void handleSaveChatGPTPlan()} loading={chatGPTSaving} disabled={chatGPTSaving} fullWidth />
+                    </>
+                  ) : (
+                    <>
+                      <Button title={chatGPTParsing ? '正在 AI 解析…' : 'AI 解析并预览'} onPress={() => void handlePreviewChatGPTPlanText()} loading={chatGPTParsing} disabled={chatGPTParsing} fullWidth />
+                      {chatGPTParsedPlan ? (
+                        <>
+                          <SectionHeader title={t('program.parsedPreview')} subtitle={`${chatGPTParsedPlan.weeks.length} 周完整解析`} />
+                          <ImportedPlanPreview plan={chatGPTParsedPlan} />
+                          <Button title={chatGPTSaving ? '正在保存并确认…' : '确认保存到计划库'} onPress={() => void handleSaveChatGPTPlan()} loading={chatGPTSaving} disabled={chatGPTSaving} fullWidth />
+                        </>
+                      ) : null}
+                    </>
+                  )}
+                  <Button title="返回待导入列表" onPress={() => { setSelectedChatGPTPlan(null); setChatGPTParsedPlan(null); }} variant="ghost" fullWidth />
+                </>
+              )
             ) : (
               <>
                 <Text style={styles.pickDayHint}>共 {chatGPTPlans.length} 个待导入计划。选择一项后可查看所有周次、训练日、动作与组次处方。</Text>
                 <Button title="重新检查" onPress={() => void checkChatGPTPlans(false)} loading={chatGPTChecking} disabled={chatGPTChecking} variant="secondary" fullWidth />
                 {chatGPTPlans.map((plan) => (
                   <Card key={plan.syncId} variant="outlined" style={styles.card}>
-                    <Text style={styles.programName}>{plan.plan.name}</Text>
-                    <Text style={styles.programMeta}>{plan.plan.durationWeeks} 周 · {new Date(plan.createdAt).toLocaleString()}</Text>
-                    <Button title="查看完整计划并确认" onPress={() => setSelectedChatGPTPlan(plan)} variant="secondary" size="sm" />
+                    <Text style={styles.programName}>{plan.kind === 'raw_plan_text' ? plan.planName : plan.plan.name}</Text>
+                    <Text style={styles.programMeta}>{plan.kind === 'raw_plan_text' ? `${plan.durationWeeks} 周 · 来自 ChatGPT，等待 AI 解析` : `${plan.plan.durationWeeks} 周`} · {new Date(plan.createdAt).toLocaleString()}</Text>
+                    <Button title={plan.kind === 'raw_plan_text' ? 'AI 解析并预览' : '查看完整计划并确认'} onPress={() => selectChatGPTPlan(plan)} variant="secondary" size="sm" />
                   </Card>
                 ))}
                 {!chatGPTPlans.length ? <Card variant="tonal" style={styles.card}><Text style={styles.emptyText}>暂无待导入计划。</Text></Card> : null}

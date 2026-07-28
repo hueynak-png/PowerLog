@@ -16,7 +16,7 @@ export interface ImportedPlanSet { setNumber: number; setLabel?: string; targetR
 export interface ImportedPlanExercise { exerciseNameEn: string; variation?: string; role: string; targetSets: number; targetReps: number; targetRpe?: number; targetPercent?: number; notes?: string; sets: ImportedPlanSet[]; }
 export interface ImportedPlanData { name: string; type: string; description?: string; weeks: Array<{ weekNumber: number; phase: CyclePhase; focus?: string; notes?: string; days: Array<{ dayNumber: number; title: string; notes?: string; mainFocus?: string; estimatedDuration?: number; exercises: ImportedPlanExercise[] }> }>; }
 
-const assertComplete = (data: ImportedPlanData): void => {
+export const assertCompleteImportedPlan = (data: ImportedPlanData): void => {
   if (!data.name.trim() || data.weeks.length < 1) throw new Error('该计划格式不完整，未写入 IronBase。');
   const weeks = new Set<number>();
   for (const week of data.weeks) {
@@ -35,7 +35,7 @@ export const chatGPTSyncMarker = (syncId: string): string => `[IronBase ChatGPT 
 export const isChatGPTSyncImport = (program: Program, syncId: string): boolean => program.description?.includes(chatGPTSyncMarker(syncId)) ?? false;
 
 export const saveImportedPlan = async (db: PowerLogDatabase, data: ImportedPlanData, options: { source?: ProgramSource; descriptionSuffix?: string } = {}): Promise<Program> => {
-  assertComplete(data);
+  assertCompleteImportedPlan(data);
   let saved!: Program;
   const write = async () => {
     const program = await createProgram(db, {
@@ -71,7 +71,7 @@ export const saveImportedPlan = async (db: PowerLogDatabase, data: ImportedPlanD
 };
 
 export const verifyImportedPlan = async (db: PowerLogDatabase, programId: string, expected: ImportedPlanData): Promise<Program> => {
-  assertComplete(expected);
+  assertCompleteImportedPlan(expected);
   const program = await getProgram(db, programId);
   if (!program || program.durationWeeks !== expected.weeks.length) throw new Error('计划未完整保存，服务器状态未确认，现有训练数据未受影响。');
   const weeks = await getProgramWeeks(db, programId);

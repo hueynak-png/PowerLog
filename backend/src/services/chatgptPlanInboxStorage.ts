@@ -2,6 +2,7 @@ import {
   DurableStorageAckConflictError,
   DurableStorageRecordNotFoundError,
   DurableStorageUnavailableError,
+  normalizeChatGPTInboxPayload,
   type ChatGPTPlanStorage,
   type PendingChatGPTPlanRecord,
 } from '../chatgptPlanSync/contract';
@@ -33,7 +34,7 @@ const selectColumns = `sync_id, source_plan_id, idempotency_key, payload_hash, p
 const rowToRecord = (row: InboxRow): PendingChatGPTPlanRecord => {
   let payload: PendingChatGPTPlanRecord['payload'];
   try {
-    payload = JSON.parse(row.payload_json) as PendingChatGPTPlanRecord['payload'];
+    payload = normalizeChatGPTInboxPayload(JSON.parse(row.payload_json));
   } catch {
     throw new D1InboxStorageError();
   }
@@ -108,7 +109,7 @@ export class D1ChatGPTPlanInboxStorage implements ChatGPTPlanStorage {
       if (!isUniqueIdempotencyError(error)) throw new D1InboxStorageError();
       const existing = await this.findByIdempotencyKey(record.idempotencyKey);
       if (!existing) throw new D1InboxStorageError();
-      if (existing.payloadHash !== record.payloadHash || JSON.stringify(existing.payload) !== payloadJson) {
+      if (existing.payloadHash !== record.payloadHash) {
         throw new D1InboxIdempotencyConflictError();
       }
       return { record: existing, created: false };

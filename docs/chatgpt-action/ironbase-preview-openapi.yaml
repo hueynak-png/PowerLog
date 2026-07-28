@@ -1,19 +1,19 @@
 openapi: 3.1.0
 info:
-  title: IronBase Preview Complete Plan JSON Upload
-  version: 3.0.0
-  description: Preview-only single-action ingress for a private IronBase Custom GPT.
+  title: IronBase Preview Training Plan Text Inbox
+  version: 4.0.0
+  description: Preview-only inbox for a complete compact human-readable training plan.
 servers:
   - url: https://powerlog-backend-preview.powerlog-api.workers.dev
     description: Isolated PowerLog Preview Cloudflare Worker
 paths:
-  /api/actions/chatgpt/plan-json:
+  /api/actions/chatgpt/plan-text:
     post:
-      operationId: sendTrainingPlanJsonToIronBasePreview
-      summary: Send one complete JSON-serialized training plan to IronBase Preview
+      operationId: sendTrainingPlanTextToIronBasePreview
+      summary: Send one complete training plan text to IronBase Preview
       description: >-
-        Creates one pending Preview import only after validating the complete plan. It never activates,
-        replaces, or saves a user-visible plan in the IronBase library.
+        Creates one pending Preview import. IronBase will parse, preview, and save the text only after
+        the user reviews it in the Preview web app; this action never activates or replaces a cycle.
       x-openai-isConsequential: true
       security:
         - bearerAuth: []
@@ -24,7 +24,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [schemaVersion, source, sourcePlanId, idempotencyKey, planJson]
+              required: [schemaVersion, source, sourcePlanId, idempotencyKey, planName, durationWeeks, planText]
               properties:
                 schemaVersion:
                   type: integer
@@ -41,26 +41,32 @@ paths:
                   minLength: 1
                   maxLength: 512
                   description: Reuse only for the same complete plan revision.
-                planJson:
+                planName:
                   type: string
-                  minLength: 2
-                  maxLength: 196608
-                  description: >
-                    A complete JSON-serialized ChatGPTTrainingPlan object. It must include every week,
-                    training day, exercise, set prescription, variation, restSeconds, and note. Do not
-                    use ellipses, summaries, placeholders, Markdown code fences, or omitted arrays.
-                    durationWeeks must equal weeks.length.
+                  minLength: 1
+                durationWeeks:
+                  type: integer
+                  minimum: 1
+                  maximum: 52
+                planText:
+                  type: string
+                  minLength: 10
+                  maxLength: 65536
+                  description: >-
+                    Complete compact human-readable plan text. List every Week, training day, exercise,
+                    set, RPE, percentage, weightKg, variation, restSeconds, notes, and Deload. Do not
+                    send JSON, ellipses, placeholders, or omitted weeks.
       responses:
         '201':
-          description: A complete plan was accepted as a new pending Preview import.
+          description: The plan text was accepted as a new pending Preview import.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/PlanJsonSuccessResponse' }
+              schema: { $ref: '#/components/schemas/PlanTextSuccessResponse' }
         '200':
-          description: The same complete plan revision was already accepted.
+          description: The same normalized plan text revision was already accepted.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/PlanJsonSuccessResponse' }
+              schema: { $ref: '#/components/schemas/PlanTextSuccessResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -76,7 +82,7 @@ components:
       description: Preview-only CHATGPT_SYNC_WRITE_SECRET. Configure it only in GPT Builder; never put it in this schema.
   responses:
     BadRequest:
-      description: Invalid request, invalid planJson, or invalid plan field. error.path is safe and never returns the plan.
+      description: Invalid plan text or missing required field. error.path never returns the plan text.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -86,12 +92,12 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
     Conflict:
-      description: The idempotency key was already used with a different complete plan.
+      description: The idempotency key was already used with different normalized plan text or metadata.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
     PayloadTooLarge:
-      description: Request body exceeds 256 KiB or planJson exceeds 192 KiB.
+      description: Request body exceeds 256 KiB or planText exceeds 64 KiB.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -106,26 +112,17 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
   schemas:
-    PlanJsonAcceptedSummary:
+    PlanTextSuccessResponse:
       type: object
-      required: [weekCount, dayCount, exerciseCount, setPrescriptionCount]
-      properties:
-        weekCount: { type: integer, minimum: 1, maximum: 52 }
-        dayCount: { type: integer, minimum: 1 }
-        exerciseCount: { type: integer, minimum: 1 }
-        setPrescriptionCount: { type: integer, minimum: 1 }
-    PlanJsonSuccessResponse:
-      type: object
-      required: [success, syncId, status, planName, weekCount, created, idempotent, acceptedSummary]
+      required: [success, syncId, status, planName, expectedWeekCount, created, idempotent]
       properties:
         success: { type: boolean, const: true }
         syncId: { type: string }
         status: { type: string, const: pending }
         planName: { type: string }
-        weekCount: { type: integer, minimum: 1, maximum: 52 }
+        expectedWeekCount: { type: integer, minimum: 1, maximum: 52 }
         created: { type: boolean }
         idempotent: { type: boolean }
-        acceptedSummary: { $ref: '#/components/schemas/PlanJsonAcceptedSummary' }
     ErrorResponse:
       type: object
       required: [success, error]

@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import {
   DurableStorageAckConflictError,
+  expectedWeekCount,
   type PendingChatGPTPlanRecord,
 } from '../chatgptPlanSync/contract';
 import type { Env } from '../index';
@@ -102,7 +103,7 @@ chatgptPlanInboxRoutes.post('/:syncId/ack', async (c) => {
   try {
     const record = await storage.findBySyncId(syncId);
     if (!record) return c.json({ error: 'Plan sync record was not found' }, 404);
-    if (parsed.data.savedWeekCount !== record.payload.plan.weeks.length) {
+    if (parsed.data.savedWeekCount !== expectedWeekCount(record.payload)) {
       return c.json({ error: 'savedWeekCount must equal the stored plan week count' }, 400);
     }
     if (record.status === 'imported') {

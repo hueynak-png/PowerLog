@@ -86,6 +86,23 @@ const actionRequest = (
 
 const callAction = (app: ReturnType<typeof createChatGPTActionRoutes>, env: Env, request: Request) => app.request(request, undefined, env);
 
+const planText = (overrides: Record<string, unknown> = {}) => ({
+  schemaVersion: 1,
+  source: 'chatgpt_project',
+  sourcePlanId: 'test-plan-text-v1',
+  idempotencyKey: 'test-plan-text-v1',
+  planName: 'TEST 5-Week Text Plan',
+  durationWeeks: 5,
+  planText: 'Plan: TEST 5-Week Text Plan\nWeek 1\nDay 1 — Squat\n- Squat: 3x5 @ RPE 7\nWeek 2\nDay 1 — Bench\n- Bench: 3x5 @ RPE 7\nWeek 3\nDay 1 — Deadlift\n- Deadlift: 3x5 @ RPE 7\nWeek 4\nDay 1 — Row\n- Row: 3x8 @ RPE 7\nWeek 5 — Deload\nDay 1 — Squat\n- Squat: 2x5 @ RPE 6',
+  ...overrides,
+});
+
+const planTextRequest = (payload: unknown, authorization = `Bearer ${WRITE_SECRET}`): Request => new Request('https://preview-worker.test/chatgpt/plan-text', {
+  method: 'POST',
+  headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+  body: JSON.stringify(payload),
+});
+
 describe('Preview-only ChatGPT Action ingress', () => {
   it('fails closed for missing or incorrect bearer credentials without creating a record', async () => {
     const { app, env, storage } = createApp();
@@ -180,10 +197,13 @@ describe('Preview-only ChatGPT Action ingress', () => {
     const [record] = storage.all();
     expect(record.status).toBe('pending');
     expect(record.localPlanId).toBeUndefined();
-    expect(record.payload.plan.weeks).toHaveLength(5);
-    expect(record.payload.plan.weeks.reduce((count, week) => count + week.days.length, 0)).toBe(20);
-    expect(record.payload.plan.weeks[4]).toMatchObject({ name: 'Week 5 Deload' });
-    const firstExercise = record.payload.plan.weeks[0].days[0].exercises[0];
+    expect(record.payload.kind).toBe('structured_plan');
+    if (record.payload.kind !== 'structured_plan') throw new Error('Expected structured test record');
+    const storedPlan = record.payload.request.plan;
+    expect(storedPlan.weeks).toHaveLength(5);
+    expect(storedPlan.weeks.reduce((count, week) => count + week.days.length, 0)).toBe(20);
+    expect(storedPlan.weeks[4]).toMatchObject({ name: 'Week 5 Deload' });
+    const firstExercise = storedPlan.weeks[0].days[0].exercises[0];
     expect(firstExercise).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note 1.' });
     expect(firstExercise.sets).toEqual(expect.arrayContaining([
       expect.objectContaining({ setRole: 'top_single', targetRpe: 8, percentage: 88, weightKg: 180, restSeconds: 240 }),
@@ -210,7 +230,7 @@ describe('Preview-only ChatGPT Action ingress', () => {
     imported.sourcePlanId = 'preexisting-imported-test-only';
     await storage.createIfAbsent({
       syncId: 'preexisting_imported', sourcePlanId: imported.sourcePlanId, idempotencyKey: 'existing-imported',
-      payloadHash: 'a'.repeat(64), payload: imported, status: 'imported', createdAt: '2026-07-27T00:00:00.000Z',
+      payloadHash: 'a'.repeat(64), payload: { kind: 'structured_plan', request: imported }, status: 'imported', createdAt: '2026-07-27T00:00:00.000Z',
       importedAt: '2026-07-27T00:00:01.000Z', localPlanId: 'local_imported_fixture', savedWeekCount: 5,
     });
     const initial = fixture();
@@ -250,5 +270,27 @@ describe('Preview-only ChatGPT Action ingress', () => {
     expect(rendered).not.toContain(WRITE_SECRET);
     expect(rendered).not.toContain('sensitive-revision-key');
     expect(rendered).not.toContain('TEST top single note.');
+  });
+
+  it('validates raw plan text, normalizes its idempotency payload, and never imports it automatically', async () => {
+    const { app, env, storage } = createApp();
+    expect((await callAction(app, env, planTextRequest(planText(), ''))).status).toBe(401);
+    expect((await callAction(app, env, planTextRequest({ ...planText(), planText: undefined }))).status).toBe(400);
+    expect((await callAction(app, env, planTextRequest({ ...planText(), planText: 42 }))).status).toBe(400);
+    expect((await callAction(app, env, planTextRequest({ ...planText(), planText: `${planText().planText}\n...` }))).status).toBe(400);
+    const tooLarge = await callAction(app, env, planTextRequest({ ...planText(), planText: `Week 1\n${'x'.repeat(64 * 1024)}` }));
+    expect(tooLarge.status).toBe(413);
+
+    const first = await callAction(app, env, planTextRequest(planText({ planText: 'Week 1  \r\nDay 1\r\n- Squat 3x5\r\nWeek 2\r\nDay 1\r\n- Bench 3x5\r\nWeek 3\r\nDay 1\r\n- Deadlift 3x5\r\nWeek 4\r\nDay 1\r\n- Row 3x8\r\nWeek 5 Deload\r\nDay 1\r\n- Squat 2x5' })));
+    expect(first.status).toBe(201);
+    await expect(first.json()).resolves.toMatchObject({ success: true, status: 'pending', expectedWeekCount: 5, created: true, idempotent: false });
+    const duplicate = await callAction(app, env, planTextRequest(planText({ planText: 'Week 1\nDay 1\n- Squat 3x5\nWeek 2\nDay 1\n- Bench 3x5\nWeek 3\nDay 1\n- Deadlift 3x5\nWeek 4\nDay 1\n- Row 3x8\nWeek 5 Deload\nDay 1\n- Squat 2x5' })));
+    expect(duplicate.status).toBe(200);
+    await expect(duplicate.json()).resolves.toMatchObject({ created: false, idempotent: true, syncId: 'action_sync_1' });
+    expect(storage.count()).toBe(1);
+    const [record] = storage.all();
+    expect(record).toMatchObject({ status: 'pending', payload: { kind: 'raw_plan_text', durationWeeks: 5 } });
+    expect(record.importedAt).toBeUndefined();
+    expect((await callAction(app, env, planTextRequest(planText({ planText: `${planText().planText}\nChanged` })))).status).toBe(409);
   });
 });

@@ -2,6 +2,7 @@ import type { ChatGPTPlanSyncRequest } from '../../../src/services/chatgptPlanSy
 import {
   DurableStorageAckConflictError,
   DurableStorageRecordNotFoundError,
+  expectedWeekCount,
   type ChatGPTPlanStorage,
   type ChatGPTPlanAckRequest,
   type PendingChatGPTPlanRecord,
@@ -94,7 +95,7 @@ export const createChatGPTPlanSyncService = (
         sourcePlanId: payload.sourcePlanId,
         idempotencyKey,
         payloadHash,
-        payload,
+        payload: { kind: 'structured_plan', request: payload },
         status: 'pending',
         createdAt: now(),
       };
@@ -114,8 +115,8 @@ export const createChatGPTPlanSyncService = (
       const ack = validateAck(input);
       const record = await storage.findBySyncId(syncId);
       if (!record) throw new SyncPlanNotFoundError();
-      const expectedWeekCount = record.payload.plan.weeks.length;
-      if (ack.savedWeekCount !== expectedWeekCount) {
+      const storedWeekCount = expectedWeekCount(record.payload);
+      if (ack.savedWeekCount !== storedWeekCount) {
         throw new InvalidPlanError('savedWeekCount', 'savedWeekCount must equal the stored plan week count');
       }
       if (record.status === 'imported') {

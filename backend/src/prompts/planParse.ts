@@ -12,8 +12,9 @@ MANDATORY — never violate:
 - Each day in the plan = one "day" object in the JSON. Do not combine.
 
 Structure rules:
-- If multiple weeks have identical daily rules (e.g. "Weeks 1-3 same"), output ONE week with focus like "Weeks 1-3: ...". But if weeks differ (deload, intensification), output separate weeks.
-- Max 8 weeks total.
+- Output every explicitly listed week as a separate week. Never collapse, merge, summarize, or infer omitted weeks.
+- Preserve every listed training day and exercise. If the text omits a required day, exercise, or set, do not invent a replacement.
+- Preserve variation, Top Single, Top Set, Back-off, RPE, percentage, weightKg, restSeconds, and notes in the matching exercise or set fields.
 
 Content rules:
 - Notes: MAX 30 characters. Just the key rule: "RPE7-8 top single" or "+5kg if <RPE7".
@@ -21,8 +22,8 @@ Content rules:
 - role: "competition" for Squat/Bench Press/Deadlift. "accessory" for everything else.
 - RPE ranges: use the midpoint. "RPE 7-8" → 7.5, "RPE 7.5-8" → 7.8, "RPE 6-7" → 6.5, "RPE 8.5-9" → 8.5.
 - Sets × reps: parse "3×5" as targetSets=3, targetReps=5. "2-3×8-12" means approximate — use targetSets=3, targetReps=10.
-- If exact sets/reps missing: main lift 3x5, accessory 2x10, core 3x12.
-- Never include warm-ups. Do not explain. Return JSON only.
+- If exact sets/reps are missing, leave the parse incomplete rather than inventing prescriptions.
+- Do not explain. Return JSON only.
 
 Return this EXACT JSON structure:
 {
@@ -44,11 +45,26 @@ Return this EXACT JSON structure:
             {
               "exerciseNameEn": "Squat",
               "role": "competition|variation|accessory",
+              "variation": "Paused Squat",
               "targetSets": 4,
               "targetReps": 5,
               "targetRpe": 7.5,
               "targetPercent": null,
-              "notes": "under 30 chars"
+              "targetLoad": null,
+              "restSeconds": 180,
+              "notes": "under 30 chars",
+              "sets": [
+                {
+                  "setNumber": 1,
+                  "setLabel": "Top Single",
+                  "targetReps": 1,
+                  "targetLoad": null,
+                  "targetRpe": 7.5,
+                  "targetPercent": 85,
+                  "restSeconds": 180,
+                  "notes": "competition variation"
+                }
+              ]
             }
           ]
         }

@@ -1,5 +1,6 @@
 import type { ChatGPTPlanSyncRequest, ChatGPTSetRole } from './chatgptPlanSyncTypes';
 import type { ImportedPlanData } from './importedPlanService';
+import { assertCompleteImportedPlan } from './importedPlanService';
 
 const roleLabel: Record<ChatGPTSetRole, string> = { warmup: 'Warm-up', top_single: 'Top Single', top_set: 'Top Set', backoff: 'Back-off', volume: 'Volume', technique: 'Technique', speed: 'Speed', accessory: 'Accessory', amrap: 'AMRAP', deload: 'Deload' };
 const phase = (name?: string, notes?: string): ImportedPlanData['weeks'][number]['phase'] => /deload/i.test(`${name ?? ''} ${notes ?? ''}`) ? 'deload' : 'accumulation';
@@ -25,4 +26,11 @@ export const adaptChatGPTPlanToImportedPlan = (payload: ChatGPTPlanSyncRequest):
       })),
     })),
   };
+};
+
+export const assertParsedPlanMatchesInboxDuration = (data: ImportedPlanData, expectedDurationWeeks: number): void => {
+  assertCompleteImportedPlan(data);
+  if (data.weeks.length !== expectedDurationWeeks) {
+    throw new Error(`AI 解析结果不完整：预期 ${expectedDurationWeeks} 周，实际 ${data.weeks.length} 周。未写入 IronBase。`);
+  }
 };

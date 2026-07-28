@@ -458,11 +458,24 @@ export interface PlanGenerationResponse {
         exercises: Array<{
           exerciseNameEn: string;
           role: string;
+          variation?: string;
           targetSets: number;
           targetReps: number;
           targetRpe: number | null;
           targetPercent: number | null;
+          targetLoad?: number | null;
+          restSeconds?: number;
           notes: string;
+          sets?: Array<{
+            setNumber?: number;
+            setLabel?: string;
+            targetReps?: number;
+            targetLoad?: number;
+            targetRpe?: number;
+            targetPercent?: number;
+            restSeconds?: number;
+            notes?: string;
+          }>;
         }>;
       }>;
     }>;

@@ -71,8 +71,8 @@ export const createChatGPTPlanHandlers = (
         success: true,
         syncId: record.syncId,
         status: record.status,
-        planName: record.payload.plan.name,
-        weekCount: record.payload.plan.weeks.length,
+        planName: record.payload.kind === 'raw_plan_text' ? record.payload.planName : record.payload.request.plan.name,
+        weekCount: record.payload.kind === 'raw_plan_text' ? record.payload.durationWeeks : record.payload.request.plan.weeks.length,
         idempotent: result.idempotent,
       }, result.idempotent ? 200 : 201);
     } catch (error) { return toServiceErrorResponse(error); }
@@ -85,13 +85,25 @@ export const createChatGPTPlanHandlers = (
       const records = await service.listPending();
       return jsonResponse({
         success: true,
-        items: records.map((record) => ({
-          syncId: record.syncId,
-          sourcePlanId: record.sourcePlanId,
-          createdAt: record.createdAt,
-          status: record.status,
-          plan: record.payload.plan,
-        })),
+        items: records.map((record) => record.payload.kind === 'raw_plan_text'
+          ? {
+            kind: 'raw_plan_text' as const,
+            syncId: record.syncId,
+            sourcePlanId: record.sourcePlanId,
+            createdAt: record.createdAt,
+            status: record.status,
+            planName: record.payload.planName,
+            durationWeeks: record.payload.durationWeeks,
+            planText: record.payload.planText,
+          }
+          : {
+            kind: 'structured_plan' as const,
+            syncId: record.syncId,
+            sourcePlanId: record.sourcePlanId,
+            createdAt: record.createdAt,
+            status: record.status,
+            plan: record.payload.request.plan,
+          }),
       });
     } catch (error) { return toServiceErrorResponse(error); }
   },

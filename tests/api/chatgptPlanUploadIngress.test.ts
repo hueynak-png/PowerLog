@@ -15,6 +15,10 @@ const FIXTURE_PATH = join(process.cwd(), 'tests/fixtures/chatgpt-action-preview-
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const fixture = (): ChatGPTPlanSyncRequest => JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as ChatGPTPlanSyncRequest;
+const structuredPlan = (record: PendingChatGPTPlanRecord | null | undefined) => {
+  if (!record || record.payload.kind !== 'structured_plan') throw new Error('Expected structured test record');
+  return record.payload.request.plan;
+};
 
 class InMemoryInboxStorage implements ChatGPTPlanStorage {
   private readonly records = new Map<string, PendingChatGPTPlanRecord>();
@@ -177,11 +181,11 @@ describe('Preview ChatGPT weekly staged plan uploads', () => {
     expect(pending).not.toHaveProperty('importedAt');
     expect(pending).not.toHaveProperty('localPlanId');
     expect(pending).not.toHaveProperty('savedWeekCount');
-    expect(pending?.payload.plan.weeks).toHaveLength(5);
-    expect(pending?.payload.plan.weeks.every((week) => week.days.length === 4 && week.days.every((day) => day.exercises.length > 0))).toBe(true);
-    expect(pending?.payload.plan.weeks[0].days[0].exercises[0]).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note 1.' });
-    expect(pending?.payload.plan.weeks[0].days[0].exercises[0].sets[0]).toMatchObject({ restSeconds: 240, notes: 'TEST top single note.' });
-    expect(pending?.payload.plan.weeks[4].days.flatMap((day) => day.exercises).flatMap((exercise) => exercise.sets).some((set) => set.setRole === 'deload')).toBe(true);
+    expect(structuredPlan(pending).weeks).toHaveLength(5);
+    expect(structuredPlan(pending).weeks.every((week) => week.days.length === 4 && week.days.every((day) => day.exercises.length > 0))).toBe(true);
+    expect(structuredPlan(pending).weeks[0].days[0].exercises[0]).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note 1.' });
+    expect(structuredPlan(pending).weeks[0].days[0].exercises[0].sets[0]).toMatchObject({ restSeconds: 240, notes: 'TEST top single note.' });
+    expect(structuredPlan(pending).weeks[4].days.flatMap((day) => day.exercises).flatMap((exercise) => exercise.sets).some((set) => set.setRole === 'deload')).toBe(true);
   });
 
   it('rejects incomplete or invalid planJson without writing an inbox record', async () => {
@@ -219,7 +223,7 @@ describe('Preview ChatGPT weekly staged plan uploads', () => {
       error: { code: 'IDEMPOTENCY_CONFLICT' },
     });
     expect(inbox.count()).toBe(1);
-    expect((await inbox.findBySyncId('staged_sync_1'))?.payload.plan.weeks[0].days[0].exercises[0].sets[0].notes).toBe('TEST top single note.');
+    expect(structuredPlan(await inbox.findBySyncId('staged_sync_1')).weeks[0].days[0].exercises[0].sets[0].notes).toBe('TEST top single note.');
     const rendered = JSON.stringify(logs);
     expect(rendered).not.toContain(WRITE_SECRET);
     expect(rendered).not.toContain('test-gpt-action-preview-metadata-v1');
@@ -369,9 +373,9 @@ describe('Preview ChatGPT weekly staged plan uploads', () => {
     expect(finalized.status).toBe(201);
     expect(inbox.count()).toBe(1);
     const pending = await inbox.findBySyncId('staged_sync_1');
-    expect(pending?.payload.plan.weeks).toHaveLength(5);
-    expect(pending?.payload.plan.weeks.every((week) => week.days.length === 4 && week.days.every((day) => day.exercises.length > 0))).toBe(true);
-    expect(pending?.payload.plan.weeks[4].days.flatMap((day) => day.exercises).flatMap((exercise) => exercise.sets).some((set) => set.setRole === 'deload')).toBe(true);
+    expect(structuredPlan(pending).weeks).toHaveLength(5);
+    expect(structuredPlan(pending).weeks.every((week) => week.days.length === 4 && week.days.every((day) => day.exercises.length > 0))).toBe(true);
+    expect(structuredPlan(pending).weeks[4].days.flatMap((day) => day.exercises).flatMap((exercise) => exercise.sets).some((set) => set.setRole === 'deload')).toBe(true);
     expect(staging.keys().filter((key) => key.includes('/weeks/') || /\/\d+\.json$/.test(key))).toHaveLength(5);
   });
 
@@ -414,7 +418,7 @@ describe('Preview ChatGPT weekly staged plan uploads', () => {
     imported.sourcePlanId = 'existing-imported-staged-fixture';
     await inbox.createIfAbsent({
       syncId: 'existing_imported', sourcePlanId: imported.sourcePlanId, idempotencyKey: 'existing-imported',
-      payloadHash: 'a'.repeat(64), payload: imported, status: 'imported', createdAt: '2026-07-27T00:00:00.000Z',
+      payloadHash: 'a'.repeat(64), payload: { kind: 'structured_plan', request: imported }, status: 'imported', createdAt: '2026-07-27T00:00:00.000Z',
       importedAt: '2026-07-27T00:00:01.000Z', localPlanId: 'local-imported-fixture', savedWeekCount: 5,
     });
     const plan = fixture();
@@ -429,10 +433,10 @@ describe('Preview ChatGPT weekly staged plan uploads', () => {
     expect(inbox.count()).toBe(2);
     const pending = await inbox.findBySyncId('staged_sync_1');
     expect(pending).toMatchObject({ status: 'pending' });
-    expect(pending?.payload.plan.weeks).toHaveLength(5);
-    expect(pending?.payload.plan.weeks[4]).toMatchObject({ name: 'Week 5 Deload' });
-    expect(pending?.payload.plan.weeks[0].days[0].exercises[0]).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note 1.' });
-    expect(pending?.payload.plan.weeks[0].days[0].exercises[0].sets[0]).toMatchObject({ restSeconds: 240, notes: 'TEST top single note.' });
+    expect(structuredPlan(pending).weeks).toHaveLength(5);
+    expect(structuredPlan(pending).weeks[4]).toMatchObject({ name: 'Week 5 Deload' });
+    expect(structuredPlan(pending).weeks[0].days[0].exercises[0]).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note 1.' });
+    expect(structuredPlan(pending).weeks[0].days[0].exercises[0].sets[0]).toMatchObject({ restSeconds: 240, notes: 'TEST top single note.' });
     expect(await inbox.findBySyncId('existing_imported')).toMatchObject({ status: 'imported', localPlanId: 'local-imported-fixture' });
     expect(staging.manifests.get(started.body.uploadId)).toMatchObject({ status: 'finalized', finalSyncId: 'staged_sync_1' });
   });

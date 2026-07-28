@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 
-import { adaptChatGPTPlanToImportedPlan } from './chatgptPlanAdapter';
+import { adaptChatGPTPlanToImportedPlan, assertParsedPlanMatchesInboxDuration } from './chatgptPlanAdapter';
 import type { ChatGPTPlanSyncRequest } from './chatgptPlanSyncTypes';
 
 const payload: ChatGPTPlanSyncRequest = {
@@ -44,5 +44,11 @@ describe('adaptChatGPTPlanToImportedPlan', () => {
 
   it('rejects a duration that does not match all supplied weeks', () => {
     expect(() => adaptChatGPTPlanToImportedPlan({ ...payload, plan: { ...payload.plan, durationWeeks: 4 } })).toThrow('格式不完整');
+  });
+
+  it('blocks an AI parse that does not return every expected week before any save or acknowledgement', () => {
+    const imported = adaptChatGPTPlanToImportedPlan(payload);
+    expect(() => assertParsedPlanMatchesInboxDuration({ ...imported, weeks: imported.weeks.slice(0, 4) }, 5)).toThrow('预期 5 周，实际 4 周');
+    expect(() => assertParsedPlanMatchesInboxDuration(imported, 5)).not.toThrow();
   });
 });
