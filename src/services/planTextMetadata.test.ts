@@ -48,4 +48,22 @@ describe('raw planText metadata merge', () => {
       'Day 1 | notes: TEST missing day note',
     ].join('\n'))).toThrow('未保留原始 Week 2');
   });
+
+  it('uses the sole parsed set only when a one-set exercise loses its label', () => {
+    const oneSetPlan: ImportedPlanData = {
+      ...parsed,
+      weeks: [{ ...parsed.weeks[0], days: [{ ...parsed.weeks[0].days[0], exercises: [
+        { exerciseNameEn: 'Squat', role: 'competition', targetSets: 1, targetReps: 1, sets: [{ setNumber: 1, targetReps: 1 }] },
+      ] }] }],
+    };
+
+    const result = mergePlanTextMetadata(oneSetPlan, [
+      'Week 1',
+      'Day 1',
+      'Exercise: Squat | variation: TEST paused',
+      'Set: Top Single | percentage: 88 | weightKg: 180 | restSeconds: 240 | notes: TEST single note',
+    ].join('\n'));
+
+    expect(result.weeks[0].days[0].exercises[0].sets[0]).toMatchObject({ targetPercent: 88, targetLoad: 180, restSeconds: 240, notes: 'TEST single note' });
+  });
 });

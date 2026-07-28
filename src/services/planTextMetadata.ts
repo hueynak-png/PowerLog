@@ -183,12 +183,19 @@ export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string
         const candidates = candidateIndexes.map((index) => exercises[index]);
 
         for (const setMetadata of exerciseMetadata.sets) {
-          const matches = candidates.flatMap((candidate) => candidate.sets.filter((set) => normalized(set.setLabel ?? '') === normalized(setMetadata.setLabel)));
-          if (matches.length === 0) {
+          const labelledMatches = candidates.flatMap((candidate) => candidate.sets.filter((set) => normalized(set.setLabel ?? '') === normalized(setMetadata.setLabel)));
+          const allCandidateSets = candidates.flatMap((candidate) => candidate.sets);
+          // Some AI responses retain a one-set exercise but omit that set's label.
+          // With exactly one source set and one parsed set, position is an unambiguous
+          // structural anchor; multi-set exercises must continue to match by label.
+          const useOnlySetFallback = labelledMatches.length === 0
+            && exerciseMetadata.sets.length === 1
+            && allCandidateSets.length === 1;
+          if (labelledMatches.length === 0 && !useOnlySetFallback) {
             throw new Error(`AI 解析未保留原始组别锚点：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName} ${setMetadata.setLabel}。未写入 IronBase。`);
           }
           for (const candidate of candidates) {
-            candidate.sets = candidate.sets.map((set) => normalized(set.setLabel ?? '') === normalized(setMetadata.setLabel)
+            candidate.sets = candidate.sets.map((set) => (useOnlySetFallback || normalized(set.setLabel ?? '') === normalized(setMetadata.setLabel))
               ? mergeFields(set, setMetadata)
               : set);
             if (candidate.sets[0]) {
