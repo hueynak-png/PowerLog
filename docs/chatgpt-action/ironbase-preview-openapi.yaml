@@ -1,71 +1,22 @@
 openapi: 3.1.0
 info:
-  title: IronBase Preview Weekly Plan Upload
-  version: 2.0.0
-  description: Preview-only staged upload ingress for a private IronBase Custom GPT.
+  title: IronBase Preview Complete Plan JSON Upload
+  version: 3.0.0
+  description: Preview-only single-action ingress for a private IronBase Custom GPT.
 servers:
   - url: https://powerlog-backend-preview.powerlog-api.workers.dev
     description: Isolated PowerLog Preview Cloudflare Worker
 paths:
-  /api/actions/chatgpt/plan-uploads:
+  /api/actions/chatgpt/plan-json:
     post:
-      operationId: beginTrainingPlanUploadToIronBasePreview
-      summary: Begin a staged training-plan upload to IronBase Preview
-      description: Creates or reuses a Preview-only staging session. It does not create, activate, replace, or save a user-visible plan.
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/BeginPlanUploadRequest'
-      responses:
-        '201':
-          description: A new staging session was created.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BeginUploadResponse'
-        '200':
-          description: The same revision already has a staging session.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BeginUploadResponse'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '413': { $ref: '#/components/responses/PayloadTooLarge' }
-        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-  /api/actions/chatgpt/plan-uploads/{uploadId}/week-json/{weekSlot}:
-    put:
-      operationId: uploadTrainingPlanWeekJsonToIronBasePreview
-      summary: Upload one complete JSON-serialized training week to a Preview staging session
+      operationId: sendTrainingPlanJsonToIronBasePreview
+      summary: Send one complete JSON-serialized training plan to IronBase Preview
       description: >-
-        Stores one complete week only after parsing and validating weekJson. It does not create,
-        activate, replace, or save a user-visible plan.
+        Creates one pending Preview import only after validating the complete plan. It never activates,
+        replaces, or saves a user-visible plan in the IronBase library.
+      x-openai-isConsequential: true
       security:
         - bearerAuth: []
-      parameters:
-        - name: uploadId
-          in: path
-          required: true
-          description: Upload session identifier returned by the begin operation.
-          schema:
-            type: string
-            minLength: 1
-        - name: weekSlot
-          in: path
-          required: true
-          description: >
-            One-based week position in the upload. This value must exactly
-            equal the weekNumber property inside weekJson.
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 52
       requestBody:
         required: true
         content:
@@ -73,77 +24,48 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [weekJson]
+              required: [schemaVersion, source, sourcePlanId, idempotencyKey, planJson]
               properties:
-                weekJson:
+                schemaVersion:
+                  type: integer
+                  const: 1
+                source:
+                  type: string
+                  const: chatgpt_project
+                sourcePlanId:
+                  type: string
+                  minLength: 1
+                  description: Stable identifier that includes a revision suffix.
+                idempotencyKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: Reuse only for the same complete plan revision.
+                planJson:
                   type: string
                   minLength: 2
-                  maxLength: 131072
+                  maxLength: 196608
                   description: >
-                    A complete JSON-serialized TrainingWeek object for exactly one week. Copy every
-                    day, exercise, set prescription and note. Do not summarize or omit arrays.
+                    A complete JSON-serialized ChatGPTTrainingPlan object. It must include every week,
+                    training day, exercise, set prescription, variation, restSeconds, and note. Do not
+                    use ellipses, summaries, placeholders, Markdown code fences, or omitted arrays.
+                    durationWeeks must equal weeks.length.
       responses:
         '201':
-          description: The week was staged.
+          description: A complete plan was accepted as a new pending Preview import.
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/WeekJsonUploadResponse'
+              schema: { $ref: '#/components/schemas/PlanJsonSuccessResponse' }
         '200':
-          description: The exact same week was already staged.
+          description: The same complete plan revision was already accepted.
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/WeekJsonUploadResponse'
+              schema: { $ref: '#/components/schemas/PlanJsonSuccessResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/UploadNotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
-        '503': { $ref: '#/components/responses/Unavailable' }
-  /api/actions/chatgpt/plan-uploads/{uploadId}/finalize:
-    post:
-      operationId: finalizeTrainingPlanUploadToIronBasePreview
-      summary: Finalize a complete staged training plan as a pending IronBase Preview import
-      description: >-
-        Verifies that every week from 1 through durationWeeks is present, then creates a pending Preview import.
-        It never activates a plan or replaces the current cycle. Preview testing only.
-      x-openai-isConsequential: true
-      security:
-        - bearerAuth: []
-      parameters:
-        - name: uploadId
-          in: path
-          required: true
-          description: Upload session identifier returned by the begin operation.
-          schema:
-            type: string
-            minLength: 1
-      responses:
-        '201':
-          description: The complete plan was accepted as a new pending import.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/FinalizeSuccessResponse'
-        '200':
-          description: This upload was already finalized to the same pending import.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/FinalizeSuccessResponse'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { $ref: '#/components/responses/UploadNotFound' }
-        '409':
-          description: The upload is incomplete or its idempotency key conflicts with different content.
-          content:
-            application/json:
-              schema:
-                oneOf:
-                  - $ref: '#/components/schemas/IncompleteUploadErrorResponse'
-                  - $ref: '#/components/schemas/ErrorResponse'
         '503': { $ref: '#/components/responses/Unavailable' }
 components:
   securitySchemes:
@@ -154,7 +76,7 @@ components:
       description: Preview-only CHATGPT_SYNC_WRITE_SECRET. Configure it only in GPT Builder; never put it in this schema.
   responses:
     BadRequest:
-      description: Invalid request or invalid plan field; error.path identifies the rejected field without returning the payload.
+      description: Invalid request, invalid planJson, or invalid plan field. error.path is safe and never returns the plan.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -163,18 +85,13 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
-    UploadNotFound:
-      description: The uploadId does not identify an existing Preview staging session.
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/ErrorResponse' }
     Conflict:
-      description: Staged content conflicts with this revision or weekNumber.
+      description: The idempotency key was already used with a different complete plan.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
     PayloadTooLarge:
-      description: Request body exceeds 256 KiB.
+      description: Request body exceeds 256 KiB or planJson exceeds 192 KiB.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -184,138 +101,22 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
     Unavailable:
-      description: Preview action ingress or staging storage is unavailable.
+      description: Preview action ingress is unavailable.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
   schemas:
-    BeginPlanUploadRequest:
+    PlanJsonAcceptedSummary:
       type: object
-      required: [schemaVersion, source, sourcePlanId, idempotencyKey, plan]
+      required: [weekCount, dayCount, exerciseCount, setPrescriptionCount]
       properties:
-        schemaVersion: { type: integer, const: 1 }
-        source: { type: string, const: chatgpt_project }
-        sourcePlanId:
-          type: string
-          minLength: 1
-          description: Stable identifier that includes a revision suffix.
-        idempotencyKey:
-          type: string
-          minLength: 1
-          maxLength: 512
-          description: Reuse unchanged for the exact same revision; use a new value when plan content changes.
-        plan:
-          $ref: '#/components/schemas/PlanHeader'
-    PlanHeader:
-      type: object
-      required: [name, durationWeeks]
-      properties:
-        name: { type: string, minLength: 1 }
-        description: { type: string }
-        durationWeeks:
-          type: integer
-          minimum: 1
-          maximum: 52
-    TrainingWeek:
-      type: object
-      required: [weekNumber, days]
-      properties:
-        weekNumber: { type: integer, minimum: 1 }
-        name: { type: string }
-        notes: { type: string }
-        days:
-          type: array
-          minItems: 1
-          items: { $ref: '#/components/schemas/TrainingDay' }
-    TrainingDay:
-      type: object
-      required: [dayNumber, name, exercises]
-      properties:
-        dayNumber: { type: integer, minimum: 1 }
-        name: { type: string, minLength: 1 }
-        notes: { type: string }
-        exercises:
-          type: array
-          minItems: 1
-          items: { $ref: '#/components/schemas/Exercise' }
-    Exercise:
-      type: object
-      required: [name, sets]
-      properties:
-        name: { type: string, minLength: 1 }
-        liftFamily:
-          type: string
-          enum: [squat, bench, deadlift, upper, lower, accessory, other]
-        variation: { type: string }
-        notes: { type: string }
-        sets:
-          type: array
-          minItems: 1
-          items: { $ref: '#/components/schemas/SetPrescription' }
-    SetPrescription:
-      type: object
-      required: [setRole, sets, reps]
-      properties:
-        setRole:
-          type: string
-          enum: [warmup, top_single, top_set, backoff, volume, technique, speed, accessory, amrap, deload]
-        setLabel: { type: string }
-        sets: { type: integer, minimum: 1, maximum: 20 }
-        reps: { type: integer, minimum: 1, maximum: 100 }
-        targetRpe: { type: number, minimum: 1, maximum: 10 }
-        percentage: { type: number, minimum: 0, maximum: 100 }
-        weightKg: { type: number, minimum: 0 }
-        restSeconds: { type: number, minimum: 0 }
-        notes: { type: string }
-    BeginUploadResponse:
-      type: object
-      required: [success, uploadId, expectedWeeks, status, created]
-      properties:
-        success: { type: boolean, const: true }
-        uploadId: { type: string }
-        expectedWeeks: { type: integer, minimum: 1, maximum: 52 }
-        status: { type: string, enum: [uploading, finalized] }
-        created: { type: boolean }
-    WeekUploadResponse:
-      type: object
-      required: [success, uploadId, weekNumber, receivedWeeks, remainingWeeks, idempotent]
-      properties:
-        success: { type: boolean, const: true }
-        uploadId: { type: string }
-        weekNumber: { type: integer, minimum: 1, maximum: 52 }
-        receivedWeeks:
-          type: array
-          items: { type: integer, minimum: 1, maximum: 52 }
-        remainingWeeks:
-          type: array
-          items: { type: integer, minimum: 1, maximum: 52 }
-        idempotent: { type: boolean }
-    AcceptedWeekSummary:
-      type: object
-      required: [weekNumber, dayCount, exerciseCount, setPrescriptionCount]
-      properties:
-        weekNumber: { type: integer, minimum: 1, maximum: 52 }
+        weekCount: { type: integer, minimum: 1, maximum: 52 }
         dayCount: { type: integer, minimum: 1 }
         exerciseCount: { type: integer, minimum: 1 }
         setPrescriptionCount: { type: integer, minimum: 1 }
-    WeekJsonUploadResponse:
+    PlanJsonSuccessResponse:
       type: object
-      required: [success, uploadId, weekNumber, receivedWeeks, remainingWeeks, idempotent, acceptedSummary]
-      properties:
-        success: { type: boolean, const: true }
-        uploadId: { type: string }
-        weekNumber: { type: integer, minimum: 1, maximum: 52 }
-        receivedWeeks:
-          type: array
-          items: { type: integer, minimum: 1, maximum: 52 }
-        remainingWeeks:
-          type: array
-          items: { type: integer, minimum: 1, maximum: 52 }
-        idempotent: { type: boolean }
-        acceptedSummary: { $ref: '#/components/schemas/AcceptedWeekSummary' }
-    FinalizeSuccessResponse:
-      type: object
-      required: [success, syncId, status, planName, weekCount, created, idempotent]
+      required: [success, syncId, status, planName, weekCount, created, idempotent, acceptedSummary]
       properties:
         success: { type: boolean, const: true }
         syncId: { type: string }
@@ -324,6 +125,7 @@ components:
         weekCount: { type: integer, minimum: 1, maximum: 52 }
         created: { type: boolean }
         idempotent: { type: boolean }
+        acceptedSummary: { $ref: '#/components/schemas/PlanJsonAcceptedSummary' }
     ErrorResponse:
       type: object
       required: [success, error]
@@ -336,17 +138,3 @@ components:
             code: { type: string }
             message: { type: string }
             path: { type: string }
-    IncompleteUploadErrorResponse:
-      type: object
-      required: [success, error]
-      properties:
-        success: { type: boolean, const: false }
-        error:
-          type: object
-          required: [code, message, missingWeeks]
-          properties:
-            code: { type: string, const: INCOMPLETE_UPLOAD }
-            message: { type: string }
-            missingWeeks:
-              type: array
-              items: { type: integer, minimum: 1, maximum: 52 }

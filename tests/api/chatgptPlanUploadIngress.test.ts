@@ -116,7 +116,116 @@ const uploadWeekJson = (
   authorization = `Bearer ${WRITE_SECRET}`,
 ) => call(app, env, request(`/chatgpt/plan-uploads/${uploadId}/week-json/${weekSlot}`, 'PUT', { weekJson }, authorization));
 
+const planJsonBody = (plan = fixture(), overrides: Record<string, unknown> = {}) => ({
+  schemaVersion: 1,
+  source: 'chatgpt_project',
+  sourcePlanId: plan.sourcePlanId,
+  idempotencyKey: plan.sourcePlanId,
+  planJson: JSON.stringify(plan.plan),
+  ...overrides,
+});
+
+const sendPlanJson = (
+  app: ReturnType<typeof createChatGPTActionRoutes>,
+  env: Env,
+  body: unknown = planJsonBody(),
+  authorization = `Bearer ${WRITE_SECRET}`,
+) => call(app, env, request('/chatgpt/plan-json', 'POST', body, authorization));
+
 describe('Preview ChatGPT weekly staged plan uploads', () => {
+  it('enforces the Preview planJson authorization, media type, required fields, and size boundaries', async () => {
+    const { app, env } = createApp();
+    expect((await sendPlanJson(app, env, planJsonBody(), '')).status).toBe(401);
+    expect((await sendPlanJson(app, env, planJsonBody(), 'Bearer wrong-preview-secret')).status).toBe(401);
+    const textRequest = new Request('https://preview-worker.test/chatgpt/plan-json', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${WRITE_SECRET}`, 'Content-Type': 'text/plain' },
+      body: JSON.stringify(planJsonBody()),
+    });
+    expect((await call(app, env, textRequest)).status).toBe(415);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { schemaVersion: undefined }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { schemaVersion: 2 }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { source: 'other' }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { sourcePlanId: '' }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { idempotencyKey: '' }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { planJson: undefined }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { planJson: {} }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { planJson: 'not json' }))).json()).resolves.toMatchObject({
+      error: { code: 'INVALID_PLAN_JSON' },
+    });
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { planJson: '[]' }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { planJson: 'null' }))).status).toBe(400);
+    expect((await sendPlanJson(app, env, planJsonBody(fixture(), { planJson: 'x'.repeat((192 * 1024) + 1) }))).status).toBe(413);
+  });
+
+  it('accepts one complete planJson with five weeks and retains every validated nested training field', async () => {
+    const { app, env, inbox } = createApp();
+    const response = await sendPlanJson(app, env);
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      success: true,
+      syncId: 'staged_sync_1',
+      status: 'pending',
+      weekCount: 5,
+      created: true,
+      idempotent: false,
+      acceptedSummary: { weekCount: 5, dayCount: 20, exerciseCount: 20, setPrescriptionCount: 22 },
+    });
+    expect(inbox.count()).toBe(1);
+    const pending = await inbox.findBySyncId('staged_sync_1');
+    expect(pending).toMatchObject({ status: 'pending' });
+    expect(pending).not.toHaveProperty('importedAt');
+    expect(pending).not.toHaveProperty('localPlanId');
+    expect(pending).not.toHaveProperty('savedWeekCount');
+    expect(pending?.payload.plan.weeks).toHaveLength(5);
+    expect(pending?.payload.plan.weeks.every((week) => week.days.length === 4 && week.days.every((day) => day.exercises.length > 0))).toBe(true);
+    expect(pending?.payload.plan.weeks[0].days[0].exercises[0]).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note 1.' });
+    expect(pending?.payload.plan.weeks[0].days[0].exercises[0].sets[0]).toMatchObject({ restSeconds: 240, notes: 'TEST top single note.' });
+    expect(pending?.payload.plan.weeks[4].days.flatMap((day) => day.exercises).flatMap((exercise) => exercise.sets).some((set) => set.setRole === 'deload')).toBe(true);
+  });
+
+  it('rejects incomplete or invalid planJson without writing an inbox record', async () => {
+    const { app, env, inbox } = createApp();
+    const durationMismatch = fixture();
+    durationMismatch.plan.durationWeeks = 4;
+    await expect((await sendPlanJson(app, env, planJsonBody(durationMismatch))).json()).resolves.toMatchObject({
+      error: { code: 'INVALID_PLAN', path: 'plan.durationWeeks' },
+    });
+    const onlyWeekOne = fixture();
+    onlyWeekOne.plan.weeks = [onlyWeekOne.plan.weeks[0]];
+    await expect((await sendPlanJson(app, env, planJsonBody(onlyWeekOne))).json()).resolves.toMatchObject({
+      error: { code: 'INVALID_PLAN', path: 'plan.durationWeeks' },
+    });
+    expect(inbox.count()).toBe(0);
+  });
+
+  it('uses parsed plan content for idempotency, preserves the original record on conflict, and logs no plan text', async () => {
+    const { app, env, inbox, logs } = createApp();
+    const plan = fixture();
+    const reorderedPlanJson = JSON.stringify({
+      weeks: plan.plan.weeks,
+      durationWeeks: plan.plan.durationWeeks,
+      description: plan.plan.description,
+      name: plan.plan.name,
+    }, null, 2);
+    const first = await sendPlanJson(app, env, planJsonBody(plan));
+    const repeated = await sendPlanJson(app, env, planJsonBody(plan, { planJson: reorderedPlanJson }));
+    expect(first.status).toBe(201);
+    await expect(repeated.json()).resolves.toMatchObject({ syncId: 'staged_sync_1', created: false, idempotent: true });
+
+    const changed = fixture();
+    changed.plan.weeks[0].days[0].exercises[0].sets[0].notes = 'different complete-plan conflict note';
+    await expect((await sendPlanJson(app, env, planJsonBody(changed))).json()).resolves.toMatchObject({
+      error: { code: 'IDEMPOTENCY_CONFLICT' },
+    });
+    expect(inbox.count()).toBe(1);
+    expect((await inbox.findBySyncId('staged_sync_1'))?.payload.plan.weeks[0].days[0].exercises[0].sets[0].notes).toBe('TEST top single note.');
+    const rendered = JSON.stringify(logs);
+    expect(rendered).not.toContain(WRITE_SECRET);
+    expect(rendered).not.toContain('test-gpt-action-preview-metadata-v1');
+    expect(rendered).not.toContain('TEST top single note.');
+  });
+
   it('requires a Bearer secret before beginning an upload', async () => {
     const { app, env, staging, inbox } = createApp();
     const response = await call(app, env, request('/chatgpt/plan-uploads', 'POST', beginBody(), ''));
