@@ -118,13 +118,18 @@ function ImportedPlanPreview({ plan }: { plan: ImportedPlanData }) {
       {plan.weeks.map((week) => (
         <View key={week.weekNumber} style={{ marginTop: spacing.sm }}>
           <Text style={{ ...typography.footnote, color: colors.primary, fontWeight: '800' }}>第 {week.weekNumber} 周：{week.focus ?? week.phase}</Text>
+          {week.notes ? <Text style={{ ...typography.caption, color: colors.textSecondary, marginLeft: spacing.sm }}>备注：{week.notes}</Text> : null}
           {week.days.map((day) => (
             <View key={day.dayNumber} style={{ marginLeft: spacing.sm, marginTop: spacing.xs }}>
               <Text style={{ ...typography.caption, color: colors.textSecondary }}>第 {day.dayNumber} 天：{day.title}{day.estimatedDuration ? `（${day.estimatedDuration} 分钟）` : ''}</Text>
+              {day.notes ?? day.mainFocus ? <Text style={{ ...typography.caption, color: colors.textSecondary, marginLeft: spacing.sm }}>备注：{day.notes ?? day.mainFocus}</Text> : null}
               {day.exercises.map((exercise) => (
-                <Text key={`${day.dayNumber}-${exercise.exerciseNameEn}`} style={{ ...typography.caption, color: colors.textTertiary, marginLeft: spacing.sm }}>
-                  {exercise.exerciseNameEn} · {exercise.sets.map((set) => `${set.setLabel ? `${set.setLabel} ` : ''}${set.targetReps ?? '-'} reps${set.targetRpe ? ` @RPE ${set.targetRpe}` : ''}${set.targetPercent ? ` ${set.targetPercent}%` : ''}${set.targetLoad ? ` ${set.targetLoad}kg` : ''}`).join('；')}
-                </Text>
+                <View key={`${day.dayNumber}-${exercise.exerciseNameEn}`} style={{ marginLeft: spacing.sm }}>
+                  <Text style={{ ...typography.caption, color: colors.textTertiary }}>{exercise.variation ? `${exercise.exerciseNameEn} — ${exercise.variation}` : exercise.exerciseNameEn} · {exercise.sets.map((set) => `${set.setLabel ? `${set.setLabel} ` : ''}${set.targetReps ?? '-'} reps${set.targetRpe ? ` @RPE ${set.targetRpe}` : ''}${set.targetPercent ? ` ${set.targetPercent}%` : ''}${set.targetLoad ? ` ${set.targetLoad}kg` : ''}`).join('；')}</Text>
+                  {exercise.variation ? <Text style={{ ...typography.caption, color: colors.textSecondary }}>基础动作：{exercise.exerciseNameEn}</Text> : null}
+                  {exercise.notes ? <Text style={{ ...typography.caption, color: colors.textSecondary }}>备注：{exercise.notes}</Text> : null}
+                  {exercise.sets.map((set) => (set.restSeconds !== undefined || set.notes ? <Text key={set.setNumber} style={{ ...typography.caption, color: colors.textSecondary }}>第 {set.setNumber} 组{set.restSeconds === undefined ? '' : ` · 休息：${set.restSeconds} 秒`}{set.notes ? ` · 备注：${set.notes}` : ''}</Text> : null))}
+                </View>
               ))}
             </View>
           ))}

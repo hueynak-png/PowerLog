@@ -9,13 +9,14 @@ jest.mock('@/src/repositories', () => ({
 import type { PowerLogDatabase } from '@/src/db/types';
 import * as repositories from '@/src/repositories';
 import { saveImportedPlan, verifyImportedPlan, type ImportedPlanData } from './importedPlanService';
+import { encodeImportedExerciseNotes, encodeImportedSetNotes } from './importedPlanMetadata';
 
 const plan: ImportedPlanData = {
   name: 'All Weeks', type: 'strength', weeks: [1, 2].map((weekNumber) => ({
-    weekNumber, phase: weekNumber === 2 ? 'deload' : 'accumulation',
+    weekNumber, phase: weekNumber === 2 ? 'deload' : 'accumulation', notes: `Week ${weekNumber} note`,
     days: [1, 2].map((dayNumber) => ({
-      dayNumber, title: `W${weekNumber} D${dayNumber}`,
-      exercises: [{ exerciseNameEn: 'Squat', role: 'squat', targetSets: 2, targetReps: 3, sets: [{ setNumber: 1, targetReps: 3 }, { setNumber: 2, targetReps: 3 }] }],
+      dayNumber, title: `W${weekNumber} D${dayNumber}`, notes: `Day ${dayNumber} note`,
+      exercises: [{ exerciseNameEn: 'Squat', variation: 'Paused Squat', role: 'squat', targetSets: 2, targetReps: 3, notes: 'Exercise note', sets: [{ setNumber: 1, targetReps: 3, restSeconds: 180, notes: 'Set note' }, { setNumber: 2, targetReps: 3 }] }],
     })),
   })),
 };
@@ -41,21 +42,37 @@ describe('saveImportedPlan', () => {
     expect(mocked.createPlannedExercise).toHaveBeenCalledTimes(4);
     expect(mocked.createPlannedSets).toHaveBeenCalledTimes(4);
     expect(mocked.createPlannedSets.mock.calls.every(([, , sets]) => sets.length === 2)).toBe(true);
+    expect(mocked.createPlannedExercise.mock.calls[0][1]).toMatchObject({ notes: encodeImportedExerciseNotes('Paused Squat', 'Exercise note') });
+    expect(mocked.createPlannedSets.mock.calls[0][2][0]).toMatchObject({ notes: encodeImportedSetNotes(180, 'Set note') });
   });
 
   it('re-reads all weeks rather than accepting only the first week', async () => {
     jest.clearAllMocks();
     mocked.getProgram.mockResolvedValue({ id: 'program-1', durationWeeks: 2 } as never);
-    mocked.getProgramWeeks.mockResolvedValue([{ id: 'week-1', weekNumber: 1, phase: 'accumulation' }, { id: 'week-2', weekNumber: 2, phase: 'deload' }] as never);
+    mocked.getProgramWeeks.mockResolvedValue([{ id: 'week-1', weekNumber: 1, phase: 'accumulation', notes: 'Week 1 note' }, { id: 'week-2', weekNumber: 2, phase: 'deload', notes: 'Week 2 note' }] as never);
     mocked.getProgramDays.mockImplementation(async (currentDb, weekId) => {
       const weekNumber = String(weekId).replace('week-', '');
-      return [{ id: `${weekId}-day-1`, dayNumber: 1, title: `W${weekNumber} D1` }, { id: `${weekId}-day-2`, dayNumber: 2, title: `W${weekNumber} D2` }] as never;
+      return [{ id: `${weekId}-day-1`, dayNumber: 1, title: `W${weekNumber} D1`, mainFocus: 'Day 1 note' }, { id: `${weekId}-day-2`, dayNumber: 2, title: `W${weekNumber} D2`, mainFocus: 'Day 2 note' }] as never;
     });
-    mocked.getPlannedExercises.mockImplementation(async (currentDb, dayId) => [{ id: `${dayId}-exercise`, orderIndex: 0, targetSets: 2, targetReps: 3, targetRpe: undefined, targetPercent: undefined }] as never);
-    mocked.getPlannedSets.mockResolvedValue([{ id: 'set-1', setNumber: 1, targetReps: 3 }, { id: 'set-2', setNumber: 2, targetReps: 3 }] as never);
+    mocked.getPlannedExercises.mockImplementation(async (currentDb, dayId) => [{ id: `${dayId}-exercise`, orderIndex: 0, targetSets: 2, targetReps: 3, targetRpe: undefined, targetPercent: undefined, notes: encodeImportedExerciseNotes('Paused Squat', 'Exercise note') }] as never);
+    mocked.getPlannedSets.mockImplementation(async () => [{ id: 'set-1', setNumber: 1, targetReps: 3, notes: encodeImportedSetNotes(180, 'Set note') }, { id: 'set-2', setNumber: 2, targetReps: 3 }] as never);
 
     await expect(verifyImportedPlan(db, 'program-1', plan)).resolves.toMatchObject({ id: 'program-1' });
     expect(mocked.getProgramDays).toHaveBeenCalledTimes(2);
     expect(mocked.getPlannedSets).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not ack when imported metadata is lost', async () => {
+    jest.clearAllMocks();
+    mocked.getProgram.mockResolvedValue({ id: 'program-1', durationWeeks: 2 } as never);
+    mocked.getProgramWeeks.mockResolvedValue([{ id: 'week-1', weekNumber: 1, phase: 'accumulation', notes: 'Week 1 note' }, { id: 'week-2', weekNumber: 2, phase: 'deload', notes: 'Week 2 note' }] as never);
+    mocked.getProgramDays.mockImplementation(async (currentDb, weekId) => {
+      const weekNumber = String(weekId).replace('week-', '');
+      return [{ id: `${weekId}-day-1`, dayNumber: 1, title: `W${weekNumber} D1`, mainFocus: 'Day 1 note' }, { id: `${weekId}-day-2`, dayNumber: 2, title: `W${weekNumber} D2`, mainFocus: 'Day 2 note' }] as never;
+    });
+    mocked.getPlannedExercises.mockImplementation(async (currentDb, dayId) => [{ id: `${dayId}-exercise`, orderIndex: 0, targetSets: 2, targetReps: 3, notes: 'Exercise note' }] as never);
+    mocked.getPlannedSets.mockResolvedValue([{ id: 'set-1', setNumber: 1, targetReps: 3, notes: encodeImportedSetNotes(180, 'Set note') }, { id: 'set-2', setNumber: 2, targetReps: 3 }] as never);
+
+    await expect(verifyImportedPlan(db, 'program-1', plan)).rejects.toThrow('计划未完整保存');
   });
 });

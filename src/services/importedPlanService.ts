@@ -5,10 +5,16 @@ import {
   getCurrentCycle, getPlannedExercises, getPlannedSets, getProgram, getProgramDays, getProgramWeeks,
   getAllExercises, insertCustomExercise,
 } from '@/src/repositories';
+import {
+  decodeImportedExerciseNotes,
+  decodeImportedSetNotes,
+  encodeImportedExerciseNotes,
+  encodeImportedSetNotes,
+} from './importedPlanMetadata';
 
-export interface ImportedPlanSet { setNumber: number; setLabel?: string; targetReps?: number; targetLoad?: number; targetRpe?: number; targetPercent?: number; notes?: string; }
-export interface ImportedPlanExercise { exerciseNameEn: string; role: string; targetSets: number; targetReps: number; targetRpe?: number; targetPercent?: number; notes?: string; sets: ImportedPlanSet[]; }
-export interface ImportedPlanData { name: string; type: string; description?: string; weeks: Array<{ weekNumber: number; phase: CyclePhase; focus?: string; notes?: string; days: Array<{ dayNumber: number; title: string; mainFocus?: string; estimatedDuration?: number; exercises: ImportedPlanExercise[] }> }>; }
+export interface ImportedPlanSet { setNumber: number; setLabel?: string; targetReps?: number; targetLoad?: number; targetRpe?: number; targetPercent?: number; restSeconds?: number; notes?: string; }
+export interface ImportedPlanExercise { exerciseNameEn: string; variation?: string; role: string; targetSets: number; targetReps: number; targetRpe?: number; targetPercent?: number; notes?: string; sets: ImportedPlanSet[]; }
+export interface ImportedPlanData { name: string; type: string; description?: string; weeks: Array<{ weekNumber: number; phase: CyclePhase; focus?: string; notes?: string; days: Array<{ dayNumber: number; title: string; notes?: string; mainFocus?: string; estimatedDuration?: number; exercises: ImportedPlanExercise[] }> }>; }
 
 const assertComplete = (data: ImportedPlanData): void => {
   if (!data.name.trim() || data.weeks.length < 1) throw new Error('该计划格式不完整，未写入 IronBase。');
@@ -42,16 +48,19 @@ export const saveImportedPlan = async (db: PowerLogDatabase, data: ImportedPlanD
     for (const week of data.weeks) {
       const savedWeek = await createProgramWeek(db, { programId: program.id, weekNumber: week.weekNumber, phase: week.phase, focus: week.focus, notes: week.notes });
       for (const day of week.days) {
-        const savedDay = await createProgramDay(db, { programWeekId: savedWeek.id, dayNumber: day.dayNumber, title: day.title, mainFocus: day.mainFocus, estimatedDuration: day.estimatedDuration });
+        const savedDay = await createProgramDay(db, { programWeekId: savedWeek.id, dayNumber: day.dayNumber, title: day.title, mainFocus: day.notes ?? day.mainFocus, estimatedDuration: day.estimatedDuration });
         for (let index = 0; index < day.exercises.length; index += 1) {
           const exercise = day.exercises[index];
           let match = exercises.find((item) => item.nameEn.toLowerCase() === exercise.exerciseNameEn.toLowerCase());
           if (!match) { match = await insertCustomExercise(db, exercise.exerciseNameEn); exercises.push(match); }
           const savedExercise = await createPlannedExercise(db, {
             programDayId: savedDay.id, exerciseId: match.id, orderIndex: index, targetSets: exercise.targetSets,
-            targetReps: exercise.targetReps, targetRpe: exercise.targetRpe, targetPercent: exercise.targetPercent, notes: exercise.notes,
+            targetReps: exercise.targetReps, targetRpe: exercise.targetRpe, targetPercent: exercise.targetPercent,
+            notes: encodeImportedExerciseNotes(exercise.variation, exercise.notes),
           });
-          await createPlannedSets(db, savedExercise.id, exercise.sets.map((set) => ({ ...set })));
+          await createPlannedSets(db, savedExercise.id, exercise.sets.map((set) => ({
+            ...set, notes: encodeImportedSetNotes(set.restSeconds, set.notes),
+          })));
         }
       }
     }
@@ -74,13 +83,14 @@ export const verifyImportedPlan = async (db: PowerLogDatabase, programId: string
     if (days.length !== expectedWeek.days.length) throw new Error('计划未完整保存，服务器状态未确认，现有训练数据未受影响。');
     for (const expectedDay of expectedWeek.days) {
       const day = days.find((item) => item.dayNumber === expectedDay.dayNumber);
-      if (!day || day.title !== expectedDay.title) throw new Error('计划未完整保存，服务器状态未确认，现有训练数据未受影响。');
+      if (!day || day.title !== expectedDay.title || day.mainFocus !== (expectedDay.notes ?? expectedDay.mainFocus)) throw new Error('计划未完整保存，服务器状态未确认，现有训练数据未受影响。');
       const exercises = await getPlannedExercises(db, day.id);
       if (exercises.length !== expectedDay.exercises.length) throw new Error('计划未完整保存，服务器状态未确认，现有训练数据未受影响。');
       for (let index = 0; index < expectedDay.exercises.length; index += 1) {
         const savedExercise = exercises[index];
         const expectedExercise = expectedDay.exercises[index];
-        if (savedExercise.orderIndex !== index || savedExercise.targetSets !== expectedExercise.targetSets || savedExercise.targetReps !== expectedExercise.targetReps || savedExercise.targetRpe !== expectedExercise.targetRpe || savedExercise.targetPercent !== expectedExercise.targetPercent) {
+        const exerciseMetadata = decodeImportedExerciseNotes(savedExercise.notes);
+        if (savedExercise.orderIndex !== index || savedExercise.targetSets !== expectedExercise.targetSets || savedExercise.targetReps !== expectedExercise.targetReps || savedExercise.targetRpe !== expectedExercise.targetRpe || savedExercise.targetPercent !== expectedExercise.targetPercent || exerciseMetadata.variation !== expectedExercise.variation || exerciseMetadata.notes !== expectedExercise.notes) {
           throw new Error('计划未完整保存，服务器状态未确认，现有训练数据未受影响。');
         }
         const sets = await getPlannedSets(db, savedExercise.id);
@@ -88,7 +98,8 @@ export const verifyImportedPlan = async (db: PowerLogDatabase, programId: string
         for (let setIndex = 0; setIndex < expectedExercise.sets.length; setIndex += 1) {
           const actualSet = sets[setIndex];
           const expectedSet = expectedExercise.sets[setIndex];
-          if (actualSet.setNumber !== expectedSet.setNumber || actualSet.setLabel !== expectedSet.setLabel || actualSet.targetReps !== expectedSet.targetReps || actualSet.targetLoad !== expectedSet.targetLoad || actualSet.targetRpe !== expectedSet.targetRpe || actualSet.targetPercent !== expectedSet.targetPercent) {
+          const setMetadata = decodeImportedSetNotes(actualSet.notes);
+          if (actualSet.setNumber !== expectedSet.setNumber || actualSet.setLabel !== expectedSet.setLabel || actualSet.targetReps !== expectedSet.targetReps || actualSet.targetLoad !== expectedSet.targetLoad || actualSet.targetRpe !== expectedSet.targetRpe || actualSet.targetPercent !== expectedSet.targetPercent || setMetadata.restSeconds !== expectedSet.restSeconds || setMetadata.notes !== expectedSet.notes) {
             throw new Error('计划未完整保存，服务器状态未确认，现有训练数据未受影响。');
           }
         }

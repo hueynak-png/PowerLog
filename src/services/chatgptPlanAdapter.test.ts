@@ -8,9 +8,9 @@ const payload: ChatGPTPlanSyncRequest = {
   plan: {
     name: 'Five Week Strength', description: 'Full import fixture', durationWeeks: 5,
     weeks: [1, 2, 3, 4, 5].map((weekNumber) => ({
-      weekNumber, name: weekNumber === 5 ? 'Deload' : `Week ${weekNumber}`,
+      weekNumber, name: weekNumber === 5 ? 'Deload' : `Week ${weekNumber}`, notes: `Week ${weekNumber} note`,
       days: [1, 2, 3, 4].map((dayNumber) => ({
-        dayNumber, name: `Day ${dayNumber}`,
+        dayNumber, name: `Day ${dayNumber}`, notes: `Day ${dayNumber} note`,
         exercises: [{
           name: dayNumber === 1 ? 'Back Squat' : 'Bench Press', liftFamily: dayNumber === 1 ? 'squat' : 'bench', variation: 'Paused', notes: 'Keep technique strict',
           sets: [
@@ -34,9 +34,12 @@ describe('adaptChatGPTPlanToImportedPlan', () => {
     expect(sets).toHaveLength(4);
     expect(sets.map((set) => set.setNumber)).toEqual([1, 2, 3, 4]);
     expect(sets[0]).toMatchObject({ setLabel: 'Top Single', targetReps: 1, targetRpe: 8, targetPercent: 90, targetLoad: 180 });
-    expect(sets[0].notes).toContain('Variation: Paused');
+    expect(result.weeks[0].notes).toBe('Week 1 note');
+    expect(result.weeks[0].days[0].notes).toBe('Day 1 note');
+    expect(result.weeks[0].days[0].exercises[0]).toMatchObject({ variation: 'Paused', notes: 'Keep technique strict' });
+    expect(sets[0].notes).toBe('No grind');
     expect(sets[1]).toMatchObject({ setLabel: 'Back-off', targetReps: 3, targetRpe: 7, targetPercent: 82.5 });
-    expect(sets[1].notes).toContain('Rest 180s');
+    expect(sets[1]).toMatchObject({ restSeconds: 180 });
   });
 
   it('rejects a duration that does not match all supplied weeks', () => {
