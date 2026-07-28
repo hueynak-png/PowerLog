@@ -33,8 +33,11 @@ export const stableStringify = (value: unknown): string => {
 const toHex = (buffer: ArrayBuffer): string =>
   Array.from(new Uint8Array(buffer)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
-export const hashChatGPTPlanPayload = async (payload: ChatGPTPlanSyncRequest): Promise<string> =>
+export const hashStableJson = async (payload: unknown): Promise<string> =>
   toHex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(stableStringify(payload))));
+
+export const hashChatGPTPlanPayload = async (payload: ChatGPTPlanSyncRequest): Promise<string> =>
+  hashStableJson(payload);
 
 export interface ChatGPTPlanSyncService {
   receive(input: unknown, idempotencyKey: string): Promise<{ record: PendingChatGPTPlanRecord; idempotent: boolean }>;

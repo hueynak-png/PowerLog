@@ -6,18 +6,31 @@ import {
   IdempotencyConflictError,
   InvalidPlanError,
 } from '../chatgptPlanSync/service';
+import {
+  IncompletePlanUploadError,
+  PlanStagingStorageError,
+  PlanUploadConflictError,
+  PlanUploadFinalizedError,
+  PlanUploadNotFoundError,
+  type ChatGPTPlanStagingStorage,
+} from '../chatgptPlanSync/stagingContract';
+import { createChatGPTPlanStagingService } from '../chatgptPlanSync/stagingService';
 import type { Env } from '../index';
 import {
   D1ChatGPTPlanInboxStorage,
   D1InboxIdempotencyConflictError,
 } from '../services/chatgptPlanInboxStorage';
+import { R2ChatGPTPlanStagingStorage } from '../services/chatgptPlanStagingStorage';
 
 const MAX_ACTION_BODY_BYTES = 256 * 1024;
-const ACTION_ROUTE = 'POST /api/actions/chatgpt/plans';
+const LEGACY_ACTION_ROUTE = 'POST /api/actions/chatgpt/plans';
+const BEGIN_UPLOAD_ROUTE = 'POST /api/actions/chatgpt/plan-uploads';
+const UPLOAD_WEEK_ROUTE = 'PUT /api/actions/chatgpt/plan-uploads/{uploadId}/weeks/{weekNumber}';
+const FINALIZE_UPLOAD_ROUTE = 'POST /api/actions/chatgpt/plan-uploads/{uploadId}/finalize';
 
 interface ActionLogEvent {
   route: string;
-  result: 'created' | 'idempotent' | 'rejected' | 'unavailable';
+  result: 'created' | 'idempotent' | 'rejected' | 'unavailable' | 'staged' | 'finalized';
   status: number;
   durationMs: number;
   syncId?: string;
@@ -27,6 +40,7 @@ interface ActionLogEvent {
 
 export interface ChatGPTActionRouteOptions {
   createStorage?: (env: Env) => ChatGPTPlanStorage;
+  createStagingStorage?: (env: Env) => ChatGPTPlanStagingStorage;
   createSyncId?: () => string;
   now?: () => string;
   log?: (event: ActionLogEvent) => void;
@@ -76,10 +90,235 @@ const requestError = (c: Context<{ Bindings: Env }>, status: number, code: strin
   error: { code, message, ...(path ? { path } : {}) },
 }, status);
 
+type RouteLog = (event: Omit<ActionLogEvent, 'durationMs'>) => void;
+
+const requirePreviewActionAuthorization = async (
+  c: Context<{ Bindings: Env }>,
+  route: string,
+  logResult: RouteLog,
+): Promise<Response | null> => {
+  const expectedSecret = c.env.CHATGPT_SYNC_WRITE_SECRET;
+  if (c.env.ENVIRONMENT !== 'preview' || !expectedSecret) {
+    logResult({ route, result: 'unavailable', status: 503, errorCode: 'ACTION_NOT_CONFIGURED' });
+    return configuredError(c);
+  }
+  if (!await secretMatches(bearerToken(c.req.header('Authorization')), expectedSecret)) {
+    logResult({ route, result: 'rejected', status: 401, errorCode: 'UNAUTHORIZED' });
+    return unauthorizedError(c);
+  }
+  return null;
+};
+
+const parseJsonActionBody = async (
+  c: Context<{ Bindings: Env }>,
+  route: string,
+  logResult: RouteLog,
+): Promise<{ payload: unknown } | Response> => {
+  if (!isJsonContentType(c.req.header('Content-Type'))) {
+    logResult({ route, result: 'rejected', status: 415, errorCode: 'UNSUPPORTED_MEDIA_TYPE' });
+    return requestError(c, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json');
+  }
+  const contentLength = Number(c.req.header('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_ACTION_BODY_BYTES) {
+    logResult({ route, result: 'rejected', status: 413, errorCode: 'PAYLOAD_TOO_LARGE' });
+    return requestError(c, 413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 256 KB');
+  }
+  try {
+    const raw = await c.req.text();
+    if (new TextEncoder().encode(raw).byteLength > MAX_ACTION_BODY_BYTES) {
+      logResult({ route, result: 'rejected', status: 413, errorCode: 'PAYLOAD_TOO_LARGE' });
+      return requestError(c, 413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 256 KB');
+    }
+    return { payload: JSON.parse(raw) };
+  } catch {
+    logResult({ route, result: 'rejected', status: 400, errorCode: 'INVALID_PLAN' });
+    return requestError(c, 400, 'INVALID_PLAN', 'request body must be valid JSON', 'request');
+  }
+};
+
+const validUploadId = (uploadId: string): boolean => /^upload_[a-f0-9]{32}$/.test(uploadId);
+
+const parseWeekNumber = (value: string): number | null =>
+  /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+
 export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {}) => {
   const routes = new Hono<{ Bindings: Env }>();
   const createStorage = options.createStorage ?? ((env: Env) => new D1ChatGPTPlanInboxStorage(env.SYNC_DB));
+  const createStagingStorage = options.createStagingStorage ?? ((env: Env) => new R2ChatGPTPlanStagingStorage(env.SYNC_SNAPSHOTS));
   const log = options.log ?? ((event: ActionLogEvent) => console.log('chatgpt_action_ingress', event));
+
+  routes.post('/chatgpt/plan-uploads', async (c) => {
+    const startedAt = Date.now();
+    const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
+    const authorizationError = await requirePreviewActionAuthorization(c, BEGIN_UPLOAD_ROUTE, logResult);
+    if (authorizationError) return authorizationError;
+    const body = await parseJsonActionBody(c, BEGIN_UPLOAD_ROUTE, logResult);
+    if (body instanceof Response) return body;
+    try {
+      const service = createChatGPTPlanStagingService({
+        storage: createStagingStorage(c.env),
+        now: options.now,
+      });
+      const result = await service.begin(body.payload);
+      const sourceHash = await sourcePlanIdHash(result.manifest.sourcePlanId);
+      logResult({
+        route: BEGIN_UPLOAD_ROUTE,
+        result: result.created ? 'staged' : 'idempotent',
+        status: result.created ? 201 : 200,
+        sourcePlanIdHash: sourceHash,
+      });
+      return json(c, {
+        success: true,
+        uploadId: result.manifest.uploadId,
+        expectedWeeks: result.manifest.expectedWeeks,
+        status: result.manifest.status,
+        created: result.created,
+      }, result.created ? 201 : 200);
+    } catch (error) {
+      if (error instanceof InvalidPlanError) {
+        logResult({ route: BEGIN_UPLOAD_ROUTE, result: 'rejected', status: 400, errorCode: error.code });
+        return requestError(c, 400, error.code, error.message, error.path);
+      }
+      if (error instanceof PlanUploadConflictError) {
+        logResult({ route: BEGIN_UPLOAD_ROUTE, result: 'rejected', status: 409, errorCode: 'UPLOAD_CONFLICT' });
+        return requestError(c, 409, 'UPLOAD_CONFLICT', 'This plan revision is already associated with different upload metadata');
+      }
+      const errorCode = error instanceof Error ? error.name : 'UnknownError';
+      logResult({ route: BEGIN_UPLOAD_ROUTE, result: 'unavailable', status: 503, errorCode });
+      return requestError(c, 503, 'ACTION_UNAVAILABLE', 'GPT action ingress is unavailable');
+    }
+  });
+
+  routes.put('/chatgpt/plan-uploads/:uploadId/weeks/:weekNumber', async (c) => {
+    const startedAt = Date.now();
+    const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
+    const authorizationError = await requirePreviewActionAuthorization(c, UPLOAD_WEEK_ROUTE, logResult);
+    if (authorizationError) return authorizationError;
+    const uploadId = c.req.param('uploadId');
+    const weekNumber = parseWeekNumber(c.req.param('weekNumber'));
+    if (!validUploadId(uploadId) || weekNumber === null) {
+      logResult({ route: UPLOAD_WEEK_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_REQUEST' });
+      return requestError(c, 400, 'INVALID_REQUEST', 'uploadId and weekNumber must be valid', 'path');
+    }
+    const body = await parseJsonActionBody(c, UPLOAD_WEEK_ROUTE, logResult);
+    if (body instanceof Response) return body;
+    try {
+      const service = createChatGPTPlanStagingService({ storage: createStagingStorage(c.env), now: options.now });
+      const result = await service.uploadWeek(uploadId, weekNumber, body.payload);
+      const receivedWeeks = service.receivedWeekNumbers(result.manifest);
+      const remainingWeeks = Array.from(
+        { length: result.manifest.expectedWeeks },
+        (_, index) => index + 1,
+      ).filter((number) => !receivedWeeks.includes(number));
+      logResult({
+        route: UPLOAD_WEEK_ROUTE,
+        result: result.idempotent ? 'idempotent' : 'staged',
+        status: result.idempotent ? 200 : 201,
+      });
+      return json(c, {
+        success: true,
+        uploadId,
+        weekNumber,
+        receivedWeeks,
+        remainingWeeks,
+        idempotent: result.idempotent,
+      }, result.idempotent ? 200 : 201);
+    } catch (error) {
+      if (error instanceof InvalidPlanError) {
+        logResult({ route: UPLOAD_WEEK_ROUTE, result: 'rejected', status: 400, errorCode: error.code });
+        return requestError(c, 400, error.code, error.message, error.path);
+      }
+      if (error instanceof PlanUploadNotFoundError) {
+        logResult({ route: UPLOAD_WEEK_ROUTE, result: 'rejected', status: 404, errorCode: 'UPLOAD_NOT_FOUND' });
+        return requestError(c, 404, 'UPLOAD_NOT_FOUND', 'Plan upload was not found');
+      }
+      if (error instanceof PlanUploadConflictError || error instanceof PlanUploadFinalizedError) {
+        logResult({ route: UPLOAD_WEEK_ROUTE, result: 'rejected', status: 409, errorCode: 'UPLOAD_CONFLICT' });
+        return requestError(c, 409, 'UPLOAD_CONFLICT', error instanceof PlanUploadFinalizedError ? 'Plan upload was already finalized' : 'This week was already uploaded with different content');
+      }
+      const errorCode = error instanceof Error ? error.name : 'UnknownError';
+      logResult({ route: UPLOAD_WEEK_ROUTE, result: 'unavailable', status: 503, errorCode });
+      return requestError(c, 503, 'ACTION_UNAVAILABLE', 'GPT action ingress is unavailable');
+    }
+  });
+
+  routes.post('/chatgpt/plan-uploads/:uploadId/finalize', async (c) => {
+    const startedAt = Date.now();
+    const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
+    const authorizationError = await requirePreviewActionAuthorization(c, FINALIZE_UPLOAD_ROUTE, logResult);
+    if (authorizationError) return authorizationError;
+    const uploadId = c.req.param('uploadId');
+    if (!validUploadId(uploadId)) {
+      logResult({ route: FINALIZE_UPLOAD_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_REQUEST' });
+      return requestError(c, 400, 'INVALID_REQUEST', 'uploadId must be valid', 'uploadId');
+    }
+    try {
+      const stagingService = createChatGPTPlanStagingService({ storage: createStagingStorage(c.env), now: options.now });
+      const staged = await stagingService.finalize(uploadId);
+      if (staged.idempotent) {
+        if (!staged.manifest.finalSyncId) throw new PlanStagingStorageError();
+        logResult({ route: FINALIZE_UPLOAD_ROUTE, result: 'idempotent', status: 200, syncId: staged.manifest.finalSyncId });
+        return json(c, {
+          success: true,
+          syncId: staged.manifest.finalSyncId,
+          status: 'pending',
+          planName: staged.manifest.plan.name,
+          weekCount: staged.manifest.expectedWeeks,
+          created: false,
+          idempotent: true,
+        }, 200);
+      }
+      if (!staged.payload) throw new PlanStagingStorageError();
+      const inboxService = createChatGPTPlanSyncService({
+        storage: createStorage(c.env),
+        createSyncId: options.createSyncId,
+        now: options.now,
+      });
+      const result = await inboxService.receive(staged.payload, staged.manifest.idempotencyKey);
+      await stagingService.markFinalized(staged.manifest, result.record.syncId);
+      const status = result.idempotent ? 200 : 201;
+      const sourceHash = await sourcePlanIdHash(result.record.sourcePlanId);
+      logResult({
+        route: FINALIZE_UPLOAD_ROUTE,
+        result: result.idempotent ? 'idempotent' : 'finalized',
+        status,
+        syncId: result.record.syncId,
+        sourcePlanIdHash: sourceHash,
+      });
+      return json(c, {
+        success: true,
+        syncId: result.record.syncId,
+        status: result.record.status,
+        planName: result.record.payload.plan.name,
+        weekCount: result.record.payload.plan.weeks.length,
+        created: !result.idempotent,
+        idempotent: result.idempotent,
+      }, status);
+    } catch (error) {
+      if (error instanceof IncompletePlanUploadError) {
+        logResult({ route: FINALIZE_UPLOAD_ROUTE, result: 'rejected', status: 409, errorCode: 'INCOMPLETE_UPLOAD' });
+        return json(c, {
+          success: false,
+          error: { code: 'INCOMPLETE_UPLOAD', message: 'Plan upload is missing required weeks', missingWeeks: error.missingWeeks },
+        }, 409);
+      }
+      if (error instanceof PlanUploadNotFoundError) {
+        logResult({ route: FINALIZE_UPLOAD_ROUTE, result: 'rejected', status: 404, errorCode: 'UPLOAD_NOT_FOUND' });
+        return requestError(c, 404, 'UPLOAD_NOT_FOUND', 'Plan upload was not found');
+      }
+      if (error instanceof InvalidPlanError) {
+        logResult({ route: FINALIZE_UPLOAD_ROUTE, result: 'rejected', status: 400, errorCode: error.code });
+        return requestError(c, 400, error.code, error.message, error.path);
+      }
+      if (error instanceof IdempotencyConflictError || error instanceof D1InboxIdempotencyConflictError) {
+        logResult({ route: FINALIZE_UPLOAD_ROUTE, result: 'rejected', status: 409, errorCode: 'IDEMPOTENCY_CONFLICT' });
+        return requestError(c, 409, 'IDEMPOTENCY_CONFLICT', 'This plan revision key was already used for different content');
+      }
+      const errorCode = error instanceof Error ? error.name : 'UnknownError';
+      logResult({ route: FINALIZE_UPLOAD_ROUTE, result: 'unavailable', status: 503, errorCode });
+      return requestError(c, 503, 'ACTION_UNAVAILABLE', 'GPT action ingress is unavailable');
+    }
+  });
 
   routes.all('/chatgpt/plans', async (c) => {
     const startedAt = Date.now();
@@ -93,20 +332,20 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
 
     const expectedSecret = c.env.CHATGPT_SYNC_WRITE_SECRET;
     if (c.env.ENVIRONMENT !== 'preview' || !expectedSecret) {
-      logResult({ route: ACTION_ROUTE, result: 'unavailable', status: 503, errorCode: 'ACTION_NOT_CONFIGURED' });
+      logResult({ route: LEGACY_ACTION_ROUTE, result: 'unavailable', status: 503, errorCode: 'ACTION_NOT_CONFIGURED' });
       return configuredError(c);
     }
     if (!await secretMatches(bearerToken(c.req.header('Authorization')), expectedSecret)) {
-      logResult({ route: ACTION_ROUTE, result: 'rejected', status: 401, errorCode: 'UNAUTHORIZED' });
+      logResult({ route: LEGACY_ACTION_ROUTE, result: 'rejected', status: 401, errorCode: 'UNAUTHORIZED' });
       return unauthorizedError(c);
     }
     if (!isJsonContentType(c.req.header('Content-Type'))) {
-      logResult({ route: ACTION_ROUTE, result: 'rejected', status: 415, errorCode: 'UNSUPPORTED_MEDIA_TYPE' });
+      logResult({ route: LEGACY_ACTION_ROUTE, result: 'rejected', status: 415, errorCode: 'UNSUPPORTED_MEDIA_TYPE' });
       return requestError(c, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json');
     }
     const contentLength = Number(c.req.header('Content-Length'));
     if (Number.isFinite(contentLength) && contentLength > MAX_ACTION_BODY_BYTES) {
-      logResult({ route: ACTION_ROUTE, result: 'rejected', status: 413, errorCode: 'PAYLOAD_TOO_LARGE' });
+      logResult({ route: LEGACY_ACTION_ROUTE, result: 'rejected', status: 413, errorCode: 'PAYLOAD_TOO_LARGE' });
       return requestError(c, 413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 256 KB');
     }
 
@@ -114,18 +353,18 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
     try {
       const raw = await c.req.text();
       if (new TextEncoder().encode(raw).byteLength > MAX_ACTION_BODY_BYTES) {
-        logResult({ route: ACTION_ROUTE, result: 'rejected', status: 413, errorCode: 'PAYLOAD_TOO_LARGE' });
+        logResult({ route: LEGACY_ACTION_ROUTE, result: 'rejected', status: 413, errorCode: 'PAYLOAD_TOO_LARGE' });
         return requestError(c, 413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 256 KB');
       }
       payload = JSON.parse(raw);
     } catch {
-      logResult({ route: ACTION_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_PLAN' });
+      logResult({ route: LEGACY_ACTION_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_PLAN' });
       return requestError(c, 400, 'INVALID_PLAN', 'request body must be valid JSON', 'request');
     }
 
     const idempotencyKey = c.req.header('Idempotency-Key')?.trim() ?? '';
     if (!idempotencyKey || idempotencyKey.length > 512) {
-      logResult({ route: ACTION_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_REQUEST' });
+      logResult({ route: LEGACY_ACTION_ROUTE, result: 'rejected', status: 400, errorCode: 'INVALID_REQUEST' });
       return requestError(c, 400, 'INVALID_REQUEST', 'Idempotency-Key is required and must be at most 512 characters', 'Idempotency-Key');
     }
 
@@ -139,7 +378,7 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
       const sourceHash = await sourcePlanIdHash(result.record.sourcePlanId);
       const status = result.idempotent ? 200 : 201;
       logResult({
-        route: ACTION_ROUTE,
+        route: LEGACY_ACTION_ROUTE,
         result: result.idempotent ? 'idempotent' : 'created',
         status,
         syncId: result.record.syncId,
@@ -156,15 +395,15 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
       }, status);
     } catch (error) {
       if (error instanceof InvalidPlanError) {
-        logResult({ route: ACTION_ROUTE, result: 'rejected', status: 400, errorCode: error.code });
+        logResult({ route: LEGACY_ACTION_ROUTE, result: 'rejected', status: 400, errorCode: error.code });
         return requestError(c, 400, error.code, error.message, error.path);
       }
       if (error instanceof IdempotencyConflictError || error instanceof D1InboxIdempotencyConflictError) {
-        logResult({ route: ACTION_ROUTE, result: 'rejected', status: 409, errorCode: 'IDEMPOTENCY_CONFLICT' });
+        logResult({ route: LEGACY_ACTION_ROUTE, result: 'rejected', status: 409, errorCode: 'IDEMPOTENCY_CONFLICT' });
         return requestError(c, 409, 'IDEMPOTENCY_CONFLICT', 'This plan revision key was already used for different content');
       }
       const errorCode = error instanceof Error ? error.name : 'UnknownError';
-      logResult({ route: ACTION_ROUTE, result: 'unavailable', status: 503, errorCode });
+      logResult({ route: LEGACY_ACTION_ROUTE, result: 'unavailable', status: 503, errorCode });
       return requestError(c, 503, 'ACTION_UNAVAILABLE', 'GPT action ingress is unavailable');
     }
   });

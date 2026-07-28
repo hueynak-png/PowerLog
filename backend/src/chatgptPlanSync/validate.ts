@@ -1,4 +1,9 @@
-import type { ChatGPTPlanSyncRequest, ChatGPTSetRole } from '../../../src/services/chatgptPlanSyncTypes';
+import type {
+  ChatGPTPlanSyncRequest,
+  ChatGPTSetRole,
+  ChatGPTTrainingWeek,
+} from '../../../src/services/chatgptPlanSyncTypes';
+import type { ChatGPTPlanUploadBeginRequest } from './stagingContract';
 
 export interface PlanValidationError {
   code: 'INVALID_PLAN';
@@ -83,6 +88,79 @@ const requireObject = (value: unknown, path: string): Record<string, unknown> =>
   return value;
 };
 
+export const validateChatGPTTrainingWeekAtPath = (input: unknown, weekPath: string): ChatGPTTrainingWeek => {
+  const week = requireObject(input, weekPath);
+  const weekNumber = requireIntegerInRange(week.weekNumber, `${weekPath}.weekNumber`, 1, Number.MAX_SAFE_INTEGER);
+  optionalString(week.name, `${weekPath}.name`);
+  optionalString(week.notes, `${weekPath}.notes`);
+
+  const days = requireArray(week.days, `${weekPath}.days`);
+  const dayNumbers = new Set<number>();
+  days.forEach((dayValue, dayIndex) => {
+    const dayPath = `${weekPath}.days[${dayIndex}]`;
+    const day = requireObject(dayValue, dayPath);
+    const dayNumber = requireIntegerInRange(day.dayNumber, `${dayPath}.dayNumber`, 1, Number.MAX_SAFE_INTEGER);
+    if (dayNumbers.has(dayNumber)) {
+      throw new InvalidPlanError(`${dayPath}.dayNumber`, 'dayNumber must not be duplicated within a week');
+    }
+    dayNumbers.add(dayNumber);
+    requireString(day.name, `${dayPath}.name`);
+    optionalString(day.notes, `${dayPath}.notes`);
+
+    const exercises = requireArray(day.exercises, `${dayPath}.exercises`);
+    exercises.forEach((exerciseValue, exerciseIndex) => {
+      const exercisePath = `${dayPath}.exercises[${exerciseIndex}]`;
+      const exercise = requireObject(exerciseValue, exercisePath);
+      requireString(exercise.name, `${exercisePath}.name`);
+      if (exercise.liftFamily !== undefined && (typeof exercise.liftFamily !== 'string' || !LIFT_FAMILIES.has(exercise.liftFamily))) {
+        throw new InvalidPlanError(`${exercisePath}.liftFamily`, 'liftFamily is not supported');
+      }
+      optionalString(exercise.variation, `${exercisePath}.variation`);
+      optionalString(exercise.notes, `${exercisePath}.notes`);
+
+      const prescriptions = requireArray(exercise.sets, `${exercisePath}.sets`);
+      prescriptions.forEach((setValue, setIndex) => {
+        const setPath = `${exercisePath}.sets[${setIndex}]`;
+        const prescription = requireObject(setValue, setPath);
+        if (typeof prescription.setRole !== 'string' || !SET_ROLES.has(prescription.setRole as ChatGPTSetRole)) {
+          throw new InvalidPlanError(`${setPath}.setRole`, 'setRole is not supported');
+        }
+        optionalString(prescription.setLabel, `${setPath}.setLabel`);
+        requireIntegerInRange(prescription.sets, `${setPath}.sets`, 1, 20);
+        requireIntegerInRange(prescription.reps, `${setPath}.reps`, 1, 100);
+        optionalNumberInRange(prescription.targetRpe, `${setPath}.targetRpe`, 1, 10);
+        optionalNumberInRange(prescription.percentage, `${setPath}.percentage`, 0, 100);
+        optionalNumberInRange(prescription.weightKg, `${setPath}.weightKg`, 0, Number.MAX_SAFE_INTEGER);
+        optionalNumberInRange(prescription.restSeconds, `${setPath}.restSeconds`, 0, Number.MAX_SAFE_INTEGER);
+        optionalString(prescription.notes, `${setPath}.notes`);
+      });
+    });
+  });
+  return { ...week, weekNumber } as unknown as ChatGPTTrainingWeek;
+};
+
+export const validateChatGPTTrainingWeek = (input: unknown): ChatGPTTrainingWeek =>
+  validateChatGPTTrainingWeekAtPath(input, 'week');
+
+export const validateChatGPTPlanUploadBeginRequest = (input: unknown): ChatGPTPlanUploadBeginRequest => {
+  const request = requireObject(input, 'request');
+  if (request.schemaVersion !== 1) throw new InvalidPlanError('schemaVersion', 'schemaVersion must equal 1');
+  if (request.source !== 'chatgpt_project') throw new InvalidPlanError('source', 'source must equal chatgpt_project');
+  requireString(request.sourcePlanId, 'sourcePlanId');
+  const idempotencyKey = requireString(request.idempotencyKey, 'idempotencyKey');
+  if (idempotencyKey.length > 512) {
+    throw new InvalidPlanError('idempotencyKey', 'idempotencyKey must be at most 512 characters');
+  }
+  const plan = requireObject(request.plan, 'plan');
+  requireString(plan.name, 'plan.name');
+  optionalString(plan.description, 'plan.description');
+  requireIntegerInRange(plan.durationWeeks, 'plan.durationWeeks', 1, 52);
+  if (plan.weeks !== undefined) {
+    throw new InvalidPlanError('plan.weeks', 'plan.weeks must be uploaded one week at a time');
+  }
+  return request as unknown as ChatGPTPlanUploadBeginRequest;
+};
+
 /**
  * Validates in place and returns the original payload so the inbox retains
  * every validated week and future non-breaking optional fields verbatim.
@@ -109,57 +187,12 @@ export const validateChatGPTPlanSyncRequest = (input: unknown): ChatGPTPlanSyncR
   const weekNumbers = new Set<number>();
   weeks.forEach((weekValue, weekIndex) => {
     const weekPath = `plan.weeks[${weekIndex}]`;
-    const week = requireObject(weekValue, weekPath);
-    const weekNumber = requireIntegerInRange(week.weekNumber, `${weekPath}.weekNumber`, 1, Number.MAX_SAFE_INTEGER);
+    const week = validateChatGPTTrainingWeekAtPath(weekValue, weekPath);
+    const weekNumber = week.weekNumber;
     if (weekNumbers.has(weekNumber)) {
       throw new InvalidPlanError(`${weekPath}.weekNumber`, 'weekNumber must not be duplicated');
     }
     weekNumbers.add(weekNumber);
-    optionalString(week.name, `${weekPath}.name`);
-    optionalString(week.notes, `${weekPath}.notes`);
-
-    const days = requireArray(week.days, `${weekPath}.days`);
-    const dayNumbers = new Set<number>();
-    days.forEach((dayValue, dayIndex) => {
-      const dayPath = `${weekPath}.days[${dayIndex}]`;
-      const day = requireObject(dayValue, dayPath);
-      const dayNumber = requireIntegerInRange(day.dayNumber, `${dayPath}.dayNumber`, 1, Number.MAX_SAFE_INTEGER);
-      if (dayNumbers.has(dayNumber)) {
-        throw new InvalidPlanError(`${dayPath}.dayNumber`, 'dayNumber must not be duplicated within a week');
-      }
-      dayNumbers.add(dayNumber);
-      requireString(day.name, `${dayPath}.name`);
-      optionalString(day.notes, `${dayPath}.notes`);
-
-      const exercises = requireArray(day.exercises, `${dayPath}.exercises`);
-      exercises.forEach((exerciseValue, exerciseIndex) => {
-        const exercisePath = `${dayPath}.exercises[${exerciseIndex}]`;
-        const exercise = requireObject(exerciseValue, exercisePath);
-        requireString(exercise.name, `${exercisePath}.name`);
-        if (exercise.liftFamily !== undefined && (typeof exercise.liftFamily !== 'string' || !LIFT_FAMILIES.has(exercise.liftFamily))) {
-          throw new InvalidPlanError(`${exercisePath}.liftFamily`, 'liftFamily is not supported');
-        }
-        optionalString(exercise.variation, `${exercisePath}.variation`);
-        optionalString(exercise.notes, `${exercisePath}.notes`);
-
-        const prescriptions = requireArray(exercise.sets, `${exercisePath}.sets`);
-        prescriptions.forEach((setValue, setIndex) => {
-          const setPath = `${exercisePath}.sets[${setIndex}]`;
-          const prescription = requireObject(setValue, setPath);
-          if (typeof prescription.setRole !== 'string' || !SET_ROLES.has(prescription.setRole as ChatGPTSetRole)) {
-            throw new InvalidPlanError(`${setPath}.setRole`, 'setRole is not supported');
-          }
-          optionalString(prescription.setLabel, `${setPath}.setLabel`);
-          requireIntegerInRange(prescription.sets, `${setPath}.sets`, 1, 20);
-          requireIntegerInRange(prescription.reps, `${setPath}.reps`, 1, 100);
-          optionalNumberInRange(prescription.targetRpe, `${setPath}.targetRpe`, 1, 10);
-          optionalNumberInRange(prescription.percentage, `${setPath}.percentage`, 0, 100);
-          optionalNumberInRange(prescription.weightKg, `${setPath}.weightKg`, 0, Number.MAX_SAFE_INTEGER);
-          optionalNumberInRange(prescription.restSeconds, `${setPath}.restSeconds`, 0, Number.MAX_SAFE_INTEGER);
-          optionalString(prescription.notes, `${setPath}.notes`);
-        });
-      });
-    });
   });
 
   return request as unknown as ChatGPTPlanSyncRequest;
