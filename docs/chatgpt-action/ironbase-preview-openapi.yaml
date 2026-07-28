@@ -47,8 +47,21 @@ paths:
       security:
         - bearerAuth: []
       parameters:
-        - $ref: '#/components/parameters/UploadId'
-        - $ref: '#/components/parameters/WeekNumber'
+        - name: uploadId
+          in: path
+          required: true
+          description: Upload session identifier returned by the begin operation.
+          schema:
+            type: string
+            minLength: 1
+        - name: weekNumber
+          in: path
+          required: true
+          description: One-based training week number.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 52
       requestBody:
         required: true
         content:
@@ -86,7 +99,13 @@ paths:
       security:
         - bearerAuth: []
       parameters:
-        - $ref: '#/components/parameters/UploadId'
+        - name: uploadId
+          in: path
+          required: true
+          description: Upload session identifier returned by the begin operation.
+          schema:
+            type: string
+            minLength: 1
       responses:
         '201':
           description: The complete plan was accepted as a new pending import.
@@ -119,23 +138,6 @@ components:
       scheme: bearer
       bearerFormat: API key
       description: Preview-only CHATGPT_SYNC_WRITE_SECRET. Configure it only in GPT Builder; never put it in this schema.
-  parameters:
-    UploadId:
-      name: uploadId
-      in: path
-      required: true
-      schema:
-        type: string
-        pattern: '^upload_[a-f0-9]{32}$'
-    WeekNumber:
-      name: weekNumber
-      in: path
-      required: true
-      description: Must equal the weekNumber in the request body.
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 52
   responses:
     BadRequest:
       description: Invalid request or invalid plan field; error.path identifies the rejected field without returning the payload.
