@@ -1,4 +1,5 @@
 import type { ImportedPlanData } from './importedPlanService';
+import { canonicalChatGPTSetRole } from './chatgptPlanAdapter';
 
 type MetadataFields = {
   notes?: string;
@@ -9,7 +10,12 @@ type MetadataFields = {
   restSeconds?: number;
 };
 
-type SetMetadata = MetadataFields & { setLabel: string };
+type SetMetadata = MetadataFields & {
+  setLabel: string;
+  setCount?: number;
+  targetReps?: number;
+  sourceSetIndex?: number;
+};
 
 type ExerciseMetadata = MetadataFields & {
   weekNumber: number;
@@ -40,6 +46,13 @@ const finiteNumber = (value: string | undefined, field: string, line: string): n
   if (!Number.isFinite(parsed) || parsed < 0) {
     throw new Error(`原始 planText 的 ${field} 无效：${line}`);
   }
+  return parsed;
+};
+
+const positiveWholeNumber = (value: string | undefined, field: string, line: string): number | undefined => {
+  const parsed = finiteNumber(value, field, line);
+  if (parsed === undefined) return undefined;
+  if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`原始 planText 的 ${field} 必须是正整数：${line}`);
   return parsed;
 };
 
@@ -116,7 +129,13 @@ export const parsePlanTextMetadata = (planText: string): ParsedPlanTextMetadata 
     const setLine = line.match(/^set\s*:\s*([^|]+)(?:\|.*)?$/i);
     if (setLine) {
       if (!exercise) throw new Error('原始 planText 的 Set 必须位于 Exercise 之后。');
-      exercise.sets.push({ setLabel: setLine[1].trim(), ...fieldsFrom(line, line) });
+      exercise.sets.push({
+        setLabel: setLine[1].trim(),
+        ...fieldsFrom(line, line),
+        ...(positiveWholeNumber(fieldValue(line, 'sets'), 'sets', line) !== undefined ? { setCount: positiveWholeNumber(fieldValue(line, 'sets'), 'sets', line) } : {}),
+        ...(positiveWholeNumber(fieldValue(line, 'reps'), 'reps', line) !== undefined ? { targetReps: positiveWholeNumber(fieldValue(line, 'reps'), 'reps', line) } : {}),
+        sourceSetIndex: exercise.sets.length,
+      });
     }
   }
 
@@ -134,6 +153,21 @@ const mergeFields = <T extends MetadataFields>(target: T, source: MetadataFields
 });
 
 const hasMetadata = (value: MetadataFields): boolean => Object.values(value).some((item) => item !== undefined);
+
+const expandedSets = (sets: SetMetadata[]): SetMetadata[] => sets.flatMap((set) =>
+  Array.from({ length: set.setCount ?? 1 }, () => ({ ...set, setCount: 1 })));
+
+const compatibleReps = (raw: SetMetadata, parsed: ImportedPlanData['weeks'][number]['days'][number]['exercises'][number]['sets'][number]): boolean =>
+  raw.targetReps === undefined || parsed.targetReps === undefined || raw.targetReps === parsed.targetReps;
+
+const setMergeError = (weekNumber: number, dayNumber: number, exerciseName: string, setLabel: string, reason: string): Error =>
+  new Error(`AI 解析未保留原始组别锚点：Week ${weekNumber} Day ${dayNumber} ${exerciseName} ${setLabel}（${reason}）。未写入 IronBase。`);
+
+const mergeSet = (target: ImportedPlanData['weeks'][number]['days'][number]['exercises'][number]['sets'][number], source: SetMetadata) => ({
+  ...mergeFields(target, source),
+  setLabel: source.setLabel,
+  ...(source.targetReps === undefined ? {} : { targetReps: source.targetReps }),
+});
 
 export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string): ImportedPlanData => {
   const metadata = parsePlanTextMetadata(planText);
@@ -171,39 +205,99 @@ export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string
       }
 
       const exercises = day.exercises.map((exercise) => ({ ...exercise, sets: exercise.sets.map((set) => ({ ...set })) }));
-      for (const exerciseMetadata of metadata.exercises.filter((item) => item.weekNumber === week.weekNumber && item.dayNumber === day.dayNumber)) {
+      const rawExercises = metadata.exercises.filter((item) => item.weekNumber === week.weekNumber && item.dayNumber === day.dayNumber);
+      const rawExerciseNames = new Set<string>();
+      for (const exerciseMetadata of rawExercises) {
+        const rawExerciseName = normalized(exerciseMetadata.exerciseName);
+        if (rawExerciseNames.has(rawExerciseName)) {
+          throw new Error(`原始 planText 的动作锚点不唯一：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName}。未写入 IronBase。`);
+        }
+        rawExerciseNames.add(rawExerciseName);
         const candidateIndexes = exercises.flatMap((item, index) => normalized(item.exerciseNameEn) === normalized(exerciseMetadata.exerciseName) ? [index] : []);
         if (candidateIndexes.length === 0) {
           throw new Error(`AI 解析未保留原始动作锚点：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName}。未写入 IronBase。`);
         }
-
-        for (const index of candidateIndexes) {
-          exercises[index] = mergeFields(exercises[index], exerciseMetadata);
+        if (candidateIndexes.length > 1) {
+          throw new Error(`AI 解析中的动作锚点不唯一：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName}。未写入 IronBase。`);
         }
-        const candidates = candidateIndexes.map((index) => exercises[index]);
 
-        for (const setMetadata of exerciseMetadata.sets) {
-          const labelledMatches = candidates.flatMap((candidate) => candidate.sets.filter((set) => normalized(set.setLabel ?? '') === normalized(setMetadata.setLabel)));
-          const allCandidateSets = candidates.flatMap((candidate) => candidate.sets);
-          // Some AI responses retain a one-set exercise but omit that set's label.
-          // With exactly one source set and one parsed set, position is an unambiguous
-          // structural anchor; multi-set exercises must continue to match by label.
-          const useOnlySetFallback = labelledMatches.length === 0
-            && exerciseMetadata.sets.length === 1
-            && allCandidateSets.length === 1;
-          if (labelledMatches.length === 0 && !useOnlySetFallback) {
-            throw new Error(`AI 解析未保留原始组别锚点：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName} ${setMetadata.setLabel}。未写入 IronBase。`);
-          }
-          for (const candidate of candidates) {
-            candidate.sets = candidate.sets.map((set) => (useOnlySetFallback || normalized(set.setLabel ?? '') === normalized(setMetadata.setLabel))
-              ? mergeFields(set, setMetadata)
-              : set);
-            if (candidate.sets[0]) {
-              candidate.targetRpe = candidate.sets[0].targetRpe;
-              candidate.targetPercent = candidate.sets[0].targetPercent;
-            }
-          }
+        const exerciseIndex = candidateIndexes[0];
+        const exercise = mergeFields(exercises[exerciseIndex], exerciseMetadata);
+        if (exerciseMetadata.sets.length === 0) {
+          exercises[exerciseIndex] = exercise;
+          continue;
         }
+        const rawSets = expandedSets(exerciseMetadata.sets);
+        if (rawSets.length !== exercise.sets.length) {
+          throw setMergeError(week.weekNumber, day.dayNumber, exerciseMetadata.exerciseName, rawSets[0]?.setLabel ?? 'Set', `原始 ${rawSets.length} 组与 AI ${exercise.sets.length} 组数量不一致`);
+        }
+
+        const assignments = new Map<number, number>();
+        const usedParsedIndexes = new Set<number>();
+        const assign = (rawIndex: number, parsedIndex: number): void => {
+          assignments.set(rawIndex, parsedIndex);
+          usedParsedIndexes.add(parsedIndex);
+        };
+
+        const rawGroups = new Map<number, number[]>();
+        rawSets.forEach((set, index) => {
+          const key = set.sourceSetIndex ?? index;
+          rawGroups.set(key, [...(rawGroups.get(key) ?? []), index]);
+        });
+        const unmatchedGroups = () => [...rawGroups.values()].filter((indexes) => indexes.every((index) => !assignments.has(index)));
+        const assignGroup = (rawIndexes: number[], parsedIndexes: number[]): void => rawIndexes.forEach((rawIndex, index) => assign(rawIndex, parsedIndexes[index]));
+
+        // 1. Canonical roles win when one source prescription maps to one compatible AI group.
+        for (const rawIndexes of unmatchedGroups()) {
+          const rawSet = rawSets[rawIndexes[0]];
+          const role = canonicalChatGPTSetRole(rawSet.setLabel);
+          if (!role) continue;
+          const sameRoleGroups = unmatchedGroups().filter((indexes) => canonicalChatGPTSetRole(rawSets[indexes[0]].setLabel) === role);
+          const matches = exercise.sets.flatMap((set, parsedIndex) => !usedParsedIndexes.has(parsedIndex)
+            && canonicalChatGPTSetRole(set.setLabel) === role
+            && rawIndexes.every((rawIndex) => compatibleReps(rawSets[rawIndex], set))
+            ? [parsedIndex] : []);
+          if (sameRoleGroups.length === 1 && matches.length === rawIndexes.length) assignGroup(rawIndexes, matches);
+        }
+
+        // 2. Without a role, a source sets/reps group must be unique within this exercise.
+        for (const rawIndexes of unmatchedGroups()) {
+          const rawSet = rawSets[rawIndexes[0]];
+          if (rawSet.targetReps === undefined) continue;
+          const sameSignatureGroups = unmatchedGroups().filter((indexes) => rawSets[indexes[0]].targetReps === rawSet.targetReps);
+          const matches = exercise.sets.flatMap((set, parsedIndex) => !usedParsedIndexes.has(parsedIndex)
+            && set.targetReps === rawSet.targetReps
+            ? [parsedIndex] : []);
+          if (sameSignatureGroups.length === 1 && matches.length === rawIndexes.length) assignGroup(rawIndexes, matches);
+        }
+
+        const unmatchedRaw = rawSets.map((_, index) => index).filter((index) => !assignments.has(index));
+        const unmatchedParsed = exercise.sets.map((_, index) => index).filter((index) => !usedParsedIndexes.has(index));
+        if (unmatchedRaw.length > 0) {
+          const allHaveCompatibleOrder = unmatchedRaw.length === unmatchedParsed.length
+            && unmatchedRaw.every((rawIndex, index) => compatibleReps(rawSets[rawIndex], exercise.sets[unmatchedParsed[index]]));
+          const rawSignatures = unmatchedRaw.map((index) => rawSets[index].targetReps).filter((value): value is number => value !== undefined);
+          const parsedSignatures = unmatchedParsed.map((index) => exercise.sets[index].targetReps).filter((value): value is number => value !== undefined);
+          const signaturesAreUnique = rawSignatures.length === unmatchedRaw.length
+            && parsedSignatures.length === unmatchedParsed.length
+            && new Set(rawSignatures).size === rawSignatures.length
+            && new Set(parsedSignatures).size === parsedSignatures.length;
+          if (!allHaveCompatibleOrder || !signaturesAreUnique) {
+            const first = rawSets[unmatchedRaw[0]];
+            throw setMergeError(week.weekNumber, day.dayNumber, exerciseMetadata.exerciseName, first.setLabel, '缺少唯一的 sets/reps 结构匹配，顺序匹配存在歧义或冲突');
+          }
+          unmatchedRaw.forEach((rawIndex, index) => assign(rawIndex, unmatchedParsed[index]));
+        }
+
+        exercise.sets = exercise.sets.map((set, parsedIndex) => {
+          const rawIndex = [...assignments.entries()].find(([, value]) => value === parsedIndex)?.[0];
+          return rawIndex === undefined ? set : mergeSet(set, rawSets[rawIndex]);
+        });
+        exercise.targetSets = exercise.sets.length;
+        exercise.targetReps = exercise.sets[0]?.targetReps ?? exercise.targetReps;
+        exercise.targetRpe = exercise.sets[0]?.targetRpe;
+        exercise.targetPercent = exercise.sets[0]?.targetPercent;
+        exercises[exerciseIndex] = exercise;
       }
       return { ...day, exercises };
     });

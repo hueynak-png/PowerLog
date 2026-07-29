@@ -2,7 +2,17 @@ import type { ChatGPTPlanSyncRequest, ChatGPTSetRole } from './chatgptPlanSyncTy
 import type { ImportedPlanData } from './importedPlanService';
 import { assertCompleteImportedPlan } from './importedPlanService';
 
-const roleLabel: Record<ChatGPTSetRole, string> = { warmup: 'Warm-up', top_single: 'Top Single', top_set: 'Top Set', backoff: 'Back-off', volume: 'Volume', technique: 'Technique', speed: 'Speed', accessory: 'Accessory', amrap: 'AMRAP', deload: 'Deload' };
+export const chatGPTSetRoleLabel: Record<ChatGPTSetRole, string> = { warmup: 'Warm-up', top_single: 'Top Single', top_set: 'Top Set', backoff: 'Back-off', volume: 'Volume', technique: 'Technique', speed: 'Speed', accessory: 'Accessory', amrap: 'AMRAP', deload: 'Deload' };
+
+const normalizedSetRole = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+/** Resolves display labels and transport values to the one supported set-role vocabulary. */
+export const canonicalChatGPTSetRole = (value?: string): ChatGPTSetRole | undefined => {
+  if (!value?.trim()) return undefined;
+  const normalized = normalizedSetRole(value);
+  return (Object.keys(chatGPTSetRoleLabel) as ChatGPTSetRole[])
+    .find((role) => normalizedSetRole(role) === normalized || normalizedSetRole(chatGPTSetRoleLabel[role]) === normalized);
+};
 const phase = (name?: string, notes?: string): ImportedPlanData['weeks'][number]['phase'] => /deload/i.test(`${name ?? ''} ${notes ?? ''}`) ? 'deload' : 'accumulation';
 
 export const adaptChatGPTPlanToImportedPlan = (payload: ChatGPTPlanSyncRequest): ImportedPlanData => {
@@ -17,7 +27,7 @@ export const adaptChatGPTPlanToImportedPlan = (payload: ChatGPTPlanSyncRequest):
         exercises: day.exercises.map((exercise) => {
           let nextSetNumber = 1;
           const sets = exercise.sets.flatMap((prescription) => Array.from({ length: prescription.sets }, () => ({
-            setNumber: nextSetNumber++, setLabel: prescription.setLabel ?? roleLabel[prescription.setRole], targetReps: prescription.reps,
+            setNumber: nextSetNumber++, setLabel: prescription.setLabel ?? chatGPTSetRoleLabel[prescription.setRole], targetReps: prescription.reps,
             targetLoad: prescription.weightKg, targetRpe: prescription.targetRpe, targetPercent: prescription.percentage,
             restSeconds: prescription.restSeconds, notes: prescription.notes,
           })));

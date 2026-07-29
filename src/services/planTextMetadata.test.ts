@@ -1,69 +1,137 @@
 import { mergePlanTextMetadata } from './planTextMetadata';
-import type { ImportedPlanData } from './importedPlanService';
+import type { ImportedPlanData, ImportedPlanSet } from './importedPlanService';
 
-const parsed: ImportedPlanData = {
+const importedPlan = (sets: ImportedPlanSet[], dayTwoSets?: ImportedPlanSet[]): ImportedPlanData => ({
   name: 'TEST', type: 'strength', description: 'AI description', weeks: [{
-    weekNumber: 1, phase: 'accumulation', focus: 'AI focus', days: [{
-      dayNumber: 1, title: 'AI day', exercises: [
-        { exerciseNameEn: 'Squat', role: 'competition', targetSets: 1, targetReps: 1, sets: [{ setNumber: 1, setLabel: 'Top Single', targetReps: 1 }] },
-        { exerciseNameEn: 'Squat', role: 'competition', targetSets: 1, targetReps: 3, sets: [{ setNumber: 1, setLabel: 'Top Set', targetReps: 3 }] },
-        { exerciseNameEn: 'Squat', role: 'competition', targetSets: 1, targetReps: 5, sets: [{ setNumber: 1, setLabel: 'Back-off', targetReps: 5 }] },
-      ],
-    }],
+    weekNumber: 1, phase: 'accumulation', focus: 'AI focus', days: [
+      { dayNumber: 1, title: 'AI day 1', exercises: [{ exerciseNameEn: 'TEST Squat Pattern', role: 'competition', targetSets: sets.length, targetReps: sets[0]?.targetReps ?? 0, sets }] },
+      ...(dayTwoSets ? [{ dayNumber: 2, title: 'AI day 2', exercises: [{ exerciseNameEn: 'TEST Squat Pattern', role: 'competition', targetSets: dayTwoSets.length, targetReps: dayTwoSets[0]?.targetReps ?? 0, sets: dayTwoSets }] }] : []),
+    ],
   }],
-};
+});
+
+const set = (setNumber: number, targetReps: number, setLabel?: string): ImportedPlanSet => ({ setNumber, targetReps, ...(setLabel ? { setLabel } : {}) });
+
+const metadataPlanText = (setLines: string[], day = 1) => [
+  'Plan Notes: TEST plan note',
+  'Week 1 | notes: TEST week note',
+  `Day ${day} | notes: TEST day note ${day}`,
+  'Exercise: TEST Squat Pattern | variation: TEST paused | notes: TEST exercise note',
+  ...setLines,
+].join('\n');
 
 describe('raw planText metadata merge', () => {
-  it('restores explicit plan, week, day, exercise, and set metadata after AI omits it', () => {
-    const result = mergePlanTextMetadata(parsed, [
-      'Plan Notes: TEST plan note',
-      'Week 1 | notes: TEST week note',
-      'Day 1 | notes: TEST day note',
-      'Exercise: Squat | variation: TEST paused | notes: TEST exercise note',
-      'Set: Top Single | rpe: 8 | percentage: 88 | weightKg: 180 | restSeconds: 240 | notes: TEST single note',
-      'Set: Top Set | rpe: 7.5 | percentage: 78 | weightKg: 155 | restSeconds: 180 | notes: TEST top set note',
-      'Set: Back-off | rpe: 7 | percentage: 70 | weightKg: 140 | restSeconds: 150 | notes: TEST back-off note',
-    ].join('\n'));
+  it('matches canonical Top Single and Back-off aliases before structural matching', () => {
+    const result = mergePlanTextMetadata(importedPlan([
+      set(1, 1, 'top_single'), set(2, 5, 'backoff'),
+    ]), metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1 | percentage: 88',
+      'Set: Back-off | sets: 1 | reps: 5 | percentage: 70',
+    ]));
 
-    expect(result).toMatchObject({ description: 'TEST plan note', weeks: [{ notes: 'TEST week note', days: [{ notes: 'TEST day note' }] }] });
-    expect(result.weeks[0].days[0].exercises).toEqual(expect.arrayContaining([
-      expect.objectContaining({ variation: 'TEST paused', notes: 'TEST exercise note', sets: [expect.objectContaining({ setLabel: 'Top Single', targetRpe: 8, targetPercent: 88, targetLoad: 180, restSeconds: 240, notes: 'TEST single note' })] }),
-      expect.objectContaining({ variation: 'TEST paused', sets: [expect.objectContaining({ setLabel: 'Top Set', targetPercent: 78, targetLoad: 155, restSeconds: 180 })] }),
-      expect.objectContaining({ variation: 'TEST paused', sets: [expect.objectContaining({ setLabel: 'Back-off', targetPercent: 70, targetLoad: 140, restSeconds: 150 })] }),
+    expect(result.weeks[0].days[0].exercises[0].sets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ setLabel: 'Top Single', targetReps: 1, targetPercent: 88 }),
+      expect.objectContaining({ setLabel: 'Back-off', targetReps: 5, targetPercent: 70 }),
     ]));
   });
 
-  it('fails closed when the AI response loses an explicit exercise or set anchor', () => {
-    expect(() => mergePlanTextMetadata(parsed, [
-      'Week 1',
-      'Day 1',
-      'Exercise: Bench | variation: TEST paused',
-      'Set: Top Single | percentage: 88',
-    ].join('\n'))).toThrow('未保留原始动作锚点');
+  it('recovers missing AI set labels using unique in-exercise structure', () => {
+    const result = mergePlanTextMetadata(importedPlan([
+      set(1, 1), set(2, 5), set(3, 5), set(4, 5), set(5, 5),
+    ]), metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1 | rpe: 8 | percentage: 88 | weightKg: 180 | restSeconds: 240 | notes: TEST top single note',
+      'Set: Back-off | sets: 4 | reps: 5 | rpe: 7 | percentage: 70 | weightKg: 140 | restSeconds: 150 | notes: TEST back-off note',
+    ]));
+
+    const sets = result.weeks[0].days[0].exercises[0].sets;
+    expect(sets[0]).toMatchObject({ setLabel: 'Top Single', targetReps: 1, targetRpe: 8, targetPercent: 88, targetLoad: 180, restSeconds: 240, notes: 'TEST top single note' });
+    expect(sets.slice(1)).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ setLabel: 'Back-off', targetReps: 5, targetRpe: 7, targetPercent: 70, targetLoad: 140, restSeconds: 150, notes: 'TEST back-off note' })));
+    expect(result.weeks[0].days[0].exercises[0]).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note' });
   });
 
-  it('fails closed when the AI response loses an explicitly annotated week or day', () => {
-    expect(() => mergePlanTextMetadata(parsed, [
-      'Week 2 | notes: TEST missing week note',
-      'Day 1 | notes: TEST missing day note',
-    ].join('\n'))).toThrow('未保留原始 Week 2');
+  it('restores a multi-set exercise in its safe source order after canonical matching', () => {
+    const result = mergePlanTextMetadata(importedPlan([
+      set(1, 1), set(2, 3), set(3, 3), set(4, 3), set(5, 5), set(6, 5),
+    ]), metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1 | percentage: 90',
+      'Set: Top Set | sets: 3 | reps: 3 | percentage: 82',
+      'Set: Back-off | sets: 2 | reps: 5 | percentage: 72',
+    ]));
+
+    expect(result.weeks[0].days[0].exercises[0].sets.map((item) => item.setLabel)).toEqual([
+      'Top Single', 'Top Set', 'Top Set', 'Top Set', 'Back-off', 'Back-off',
+    ]);
   });
 
-  it('uses the sole parsed set only when a one-set exercise loses its label', () => {
-    const oneSetPlan: ImportedPlanData = {
-      ...parsed,
-      weeks: [{ ...parsed.weeks[0], days: [{ ...parsed.weeks[0].days[0], exercises: [
-        { exerciseNameEn: 'Squat', role: 'competition', targetSets: 1, targetReps: 1, sets: [{ setNumber: 1, targetReps: 1 }] },
-      ] }] }],
-    };
+  it('prefers explicit role labels when sets/reps are otherwise identical', () => {
+    const result = mergePlanTextMetadata(importedPlan([
+      set(1, 5, 'top_set'), set(2, 5, 'backoff'),
+    ]), metadataPlanText([
+      'Set: Top Set | sets: 1 | reps: 5 | percentage: 80 | notes: TEST top note',
+      'Set: Back-off | sets: 1 | reps: 5 | percentage: 70 | notes: TEST back-off note',
+    ]));
 
-    const result = mergePlanTextMetadata(oneSetPlan, [
-      'Week 1',
-      'Day 1',
-      'Exercise: Squat | variation: TEST paused',
-      'Set: Top Single | percentage: 88 | weightKg: 180 | restSeconds: 240 | notes: TEST single note',
-    ].join('\n'));
+    expect(result.weeks[0].days[0].exercises[0].sets).toEqual([
+      expect.objectContaining({ setLabel: 'Top Set', targetPercent: 80, notes: 'TEST top note' }),
+      expect.objectContaining({ setLabel: 'Back-off', targetPercent: 70, notes: 'TEST back-off note' }),
+    ]);
+  });
 
-    expect(result.weeks[0].days[0].exercises[0].sets[0]).toMatchObject({ targetPercent: 88, targetLoad: 180, restSeconds: 240, notes: 'TEST single note' });
+  it('fails closed when unlabeled multi-set matching is ambiguous', () => {
+    expect(() => mergePlanTextMetadata(importedPlan([
+      set(1, 5), set(2, 5),
+    ]), metadataPlanText([
+      'Set: Top Set | sets: 1 | reps: 5 | percentage: 80',
+      'Set: Back-off | sets: 1 | reps: 5 | percentage: 70',
+    ]))).toThrow('缺少唯一的 sets/reps 结构匹配');
+  });
+
+  it('fails closed when the AI set count differs from the raw planText', () => {
+    expect(() => mergePlanTextMetadata(importedPlan([set(1, 1)]), metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1',
+      'Set: Back-off | sets: 1 | reps: 5',
+    ]))).toThrow('组数量不一致');
+  });
+
+  it('fails closed when both source order and set structure conflict', () => {
+    expect(() => mergePlanTextMetadata(importedPlan([
+      set(1, 5), set(2, 4),
+    ]), metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1',
+      'Set: Back-off | sets: 1 | reps: 5',
+    ]))).toThrow('顺序匹配存在歧义或冲突');
+  });
+
+  it('never crosses a same-name exercise into another day', () => {
+    const result = mergePlanTextMetadata(importedPlan([set(1, 1)], [set(1, 5)]), metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1 | percentage: 88',
+    ]));
+
+    expect(result.weeks[0].days[0].exercises[0].sets[0]).toMatchObject({ setLabel: 'Top Single', targetPercent: 88 });
+    expect(result.weeks[0].days[1].exercises[0].sets[0]).toMatchObject({ targetReps: 5 });
+    expect(result.weeks[0].days[1].exercises[0].sets[0]).not.toHaveProperty('setLabel');
+  });
+
+  it('recovers the GPT Builder Week 1 Day 1 TEST Squat Pattern Top Single fixture with metadata', () => {
+    const result = mergePlanTextMetadata(importedPlan([
+      set(1, 1), set(2, 5), set(3, 5), set(4, 5), set(5, 5),
+    ]), metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1 | rpe: 8 | percentage: 88 | weightKg: 180 | restSeconds: 240 | notes: TEST builder top single note',
+      'Set: Back-off | sets: 4 | reps: 5 | rpe: 7 | percentage: 70 | weightKg: 140 | restSeconds: 150 | notes: TEST builder back-off note',
+    ]));
+
+    const exercise = result.weeks[0].days[0].exercises[0];
+    expect(exercise).toMatchObject({ variation: 'TEST paused', notes: 'TEST exercise note' });
+    expect(exercise.sets[0]).toMatchObject({ setLabel: 'Top Single', targetPercent: 88, targetLoad: 180, restSeconds: 240, notes: 'TEST builder top single note' });
+    expect(exercise.sets.slice(1)).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ setLabel: 'Back-off', targetPercent: 70, targetLoad: 140, restSeconds: 150, notes: 'TEST builder back-off note' })));
+  });
+
+  it('fails before any save or ack caller can run when an exercise anchor is ambiguous', () => {
+    const duplicateExercisePlan = importedPlan([set(1, 1)]);
+    duplicateExercisePlan.weeks[0].days[0].exercises.push({ exerciseNameEn: 'TEST Squat Pattern', role: 'competition', targetSets: 1, targetReps: 1, sets: [set(1, 1)] });
+
+    expect(() => mergePlanTextMetadata(duplicateExercisePlan, metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1',
+    ]))).toThrow('动作锚点不唯一');
   });
 });
