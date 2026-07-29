@@ -126,12 +126,30 @@ describe('raw planText metadata merge', () => {
     expect(exercise.sets.slice(1)).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ setLabel: 'Back-off', targetPercent: 70, targetLoad: 140, restSeconds: 150, notes: 'TEST builder back-off note' })));
   });
 
-  it('fails before any save or ack caller can run when an exercise anchor is ambiguous', () => {
-    const duplicateExercisePlan = importedPlan([set(1, 1)]);
-    duplicateExercisePlan.weeks[0].days[0].exercises.push({ exerciseNameEn: 'TEST Squat Pattern', role: 'competition', targetSets: 1, targetReps: 1, sets: [set(1, 1)] });
+  it('collapses same-name AI prescription entries only within the matched exercise', () => {
+    const splitPlan = importedPlan([set(1, 1)]);
+    splitPlan.weeks[0].days[0].exercises.push({ exerciseNameEn: 'TEST Squat Pattern', role: 'competition', targetSets: 1, targetReps: 5, sets: [set(2, 5)] });
 
-    expect(() => mergePlanTextMetadata(duplicateExercisePlan, metadataPlanText([
+    const result = mergePlanTextMetadata(splitPlan, metadataPlanText([
       'Set: Top Single | sets: 1 | reps: 1',
-    ]))).toThrow('动作锚点不唯一');
+      'Set: Back-off | sets: 1 | reps: 5',
+    ]));
+
+    expect(result.weeks[0].days[0].exercises).toEqual([
+      expect.objectContaining({ exerciseNameEn: 'TEST Squat Pattern', sets: [
+        expect.objectContaining({ setLabel: 'Top Single', targetReps: 1 }),
+        expect.objectContaining({ setLabel: 'Back-off', targetReps: 5 }),
+      ] }),
+    ]);
+  });
+
+  it('fails before any save or ack caller can run when the raw exercise anchor is ambiguous', () => {
+    const duplicateRawPlan = [
+      metadataPlanText(['Set: Top Single | sets: 1 | reps: 1']),
+      'Exercise: TEST Squat Pattern',
+      'Set: Back-off | sets: 1 | reps: 5',
+    ].join('\n');
+
+    expect(() => mergePlanTextMetadata(importedPlan([set(1, 1), set(2, 5)]), duplicateRawPlan)).toThrow('原始 planText 的动作锚点不唯一');
   });
 });

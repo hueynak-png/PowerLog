@@ -213,18 +213,27 @@ export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string
           throw new Error(`原始 planText 的动作锚点不唯一：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName}。未写入 IronBase。`);
         }
         rawExerciseNames.add(rawExerciseName);
+      }
+      for (const exerciseMetadata of rawExercises) {
         const candidateIndexes = exercises.flatMap((item, index) => normalized(item.exerciseNameEn) === normalized(exerciseMetadata.exerciseName) ? [index] : []);
         if (candidateIndexes.length === 0) {
           throw new Error(`AI 解析未保留原始动作锚点：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName}。未写入 IronBase。`);
         }
-        if (candidateIndexes.length > 1) {
-          throw new Error(`AI 解析中的动作锚点不唯一：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName}。未写入 IronBase。`);
-        }
 
         const exerciseIndex = candidateIndexes[0];
-        const exercise = mergeFields(exercises[exerciseIndex], exerciseMetadata);
+        // AI can split one source exercise into same-name entries per prescription.
+        // They are a single local anchor only within this Week/Day/name scope; collapse
+        // them before matching so no set can escape to another exercise or day.
+        const exercise = mergeFields({
+          ...exercises[exerciseIndex],
+          sets: candidateIndexes.flatMap((index) => exercises[index].sets),
+        }, exerciseMetadata);
+        const replaceCandidates = (next: typeof exercise): void => {
+          exercises[exerciseIndex] = next;
+          candidateIndexes.slice(1).reverse().forEach((index) => exercises.splice(index, 1));
+        };
         if (exerciseMetadata.sets.length === 0) {
-          exercises[exerciseIndex] = exercise;
+          replaceCandidates(exercise);
           continue;
         }
         const rawSets = expandedSets(exerciseMetadata.sets);
@@ -297,7 +306,7 @@ export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string
         exercise.targetReps = exercise.sets[0]?.targetReps ?? exercise.targetReps;
         exercise.targetRpe = exercise.sets[0]?.targetRpe;
         exercise.targetPercent = exercise.sets[0]?.targetPercent;
-        exercises[exerciseIndex] = exercise;
+        replaceCandidates(exercise);
       }
       return { ...day, exercises };
     });
