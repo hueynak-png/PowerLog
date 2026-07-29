@@ -143,6 +143,31 @@ describe('raw planText metadata merge', () => {
     ]);
   });
 
+  it('recovers legacy equals-delimited set signatures from split AI prescriptions', () => {
+    const splitPlan = importedPlan([set(1, 1)]);
+    splitPlan.weeks[0].days[0].exercises.push(
+      { exerciseNameEn: 'TEST Squat Pattern', role: 'competition', targetSets: 3, targetReps: 3, sets: [set(2, 3), set(3, 3), set(4, 3)] },
+      { exerciseNameEn: 'TEST Squat Pattern', role: 'competition', targetSets: 2, targetReps: 5, sets: [set(5, 5), set(6, 5)] },
+    );
+
+    const result = mergePlanTextMetadata(splitPlan, metadataPlanText([
+      'Set: Top Single | sets=1 | reps=1 | percentage: 88',
+      'Set: Top Set | sets=3 | reps=3 | percentage: 78',
+      'Set: Back-off | sets=2 | reps=5 | percentage: 70',
+    ]));
+
+    expect(result.weeks[0].days[0].exercises).toEqual([
+      expect.objectContaining({ exerciseNameEn: 'TEST Squat Pattern', sets: [
+        expect.objectContaining({ setLabel: 'Top Single', targetReps: 1, targetPercent: 88 }),
+        expect.objectContaining({ setLabel: 'Top Set', targetReps: 3, targetPercent: 78 }),
+        expect.objectContaining({ setLabel: 'Top Set', targetReps: 3, targetPercent: 78 }),
+        expect.objectContaining({ setLabel: 'Top Set', targetReps: 3, targetPercent: 78 }),
+        expect.objectContaining({ setLabel: 'Back-off', targetReps: 5, targetPercent: 70 }),
+        expect.objectContaining({ setLabel: 'Back-off', targetReps: 5, targetPercent: 70 }),
+      ] }),
+    ]);
+  });
+
   it('fails before any save or ack caller can run when the raw exercise anchor is ambiguous', () => {
     const duplicateRawPlan = [
       metadataPlanText(['Set: Top Single | sets: 1 | reps: 1']),

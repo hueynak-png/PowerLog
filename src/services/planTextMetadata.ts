@@ -35,7 +35,7 @@ const dayKey = (weekNumber: number, dayNumber: number): string => `${weekNumber}
 const normalized = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
 
 const fieldValue = (value: string, field: string): string | undefined => {
-  const match = value.match(new RegExp(`(?:^|\\|)\\s*${field}\\s*:\\s*([^|]+)`, 'i'));
+  const match = value.match(new RegExp(`(?:^|\\|)\\s*${field}\\s*(?::|=)\\s*([^|]+)`, 'i'));
   const result = match?.[1]?.trim();
   return result || undefined;
 };
