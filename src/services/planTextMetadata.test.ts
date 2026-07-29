@@ -143,6 +143,33 @@ describe('raw planText metadata merge', () => {
     ]);
   });
 
+  it('collapses only canonical set-role suffixes appended to the source exercise anchor', () => {
+    const splitPlan = importedPlan([set(1, 1)]);
+    splitPlan.weeks[0].days[0].exercises[0].exerciseNameEn = 'TEST Squat Pattern - Top Single';
+    splitPlan.weeks[0].days[0].exercises.push({ exerciseNameEn: 'TEST Squat Pattern - Back-off', role: 'competition', targetSets: 1, targetReps: 5, sets: [set(2, 5)] });
+
+    const result = mergePlanTextMetadata(splitPlan, metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1',
+      'Set: Back-off | sets: 1 | reps: 5',
+    ]));
+
+    expect(result.weeks[0].days[0].exercises).toEqual([
+      expect.objectContaining({ sets: [
+        expect.objectContaining({ setLabel: 'Top Single', targetReps: 1 }),
+        expect.objectContaining({ setLabel: 'Back-off', targetReps: 5 }),
+      ] }),
+    ]);
+  });
+
+  it('rejects a non-role suffix instead of using fuzzy exercise matching', () => {
+    const mismatchedPlan = importedPlan([set(1, 1)]);
+    mismatchedPlan.weeks[0].days[0].exercises[0].exerciseNameEn = 'TEST Squat Pattern Variation';
+
+    expect(() => mergePlanTextMetadata(mismatchedPlan, metadataPlanText([
+      'Set: Top Single | sets: 1 | reps: 1',
+    ]))).toThrow('AI 解析未保留原始动作锚点');
+  });
+
   it('recovers legacy equals-delimited set signatures from split AI prescriptions', () => {
     const splitPlan = importedPlan([set(1, 1)]);
     splitPlan.weeks[0].days[0].exercises.push(

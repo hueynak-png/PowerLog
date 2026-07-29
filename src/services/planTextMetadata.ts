@@ -34,6 +34,19 @@ type ParsedPlanTextMetadata = {
 const dayKey = (weekNumber: number, dayNumber: number): string => `${weekNumber}:${dayNumber}`;
 const normalized = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
 
+const matchesExerciseAnchor = (candidateName: string, sourceName: string): boolean => {
+  if (normalized(candidateName) === normalized(sourceName)) return true;
+
+  const candidate = candidateName.trim();
+  const source = sourceName.trim();
+  if (!candidate.toLocaleLowerCase().startsWith(source.toLocaleLowerCase())) return false;
+
+  // The parser may materialize one source action as "Action - Top Set" entries.
+  // Accept only a known set-role suffix, not a free-form name similarity.
+  const suffix = candidate.slice(source.length).replace(/^[\s:—–\-([\]]+|[\s:—–\-([\]]+$/g, '');
+  return canonicalChatGPTSetRole(suffix) !== undefined;
+};
+
 const fieldValue = (value: string, field: string): string | undefined => {
   const match = value.match(new RegExp(`(?:^|\\|)\\s*${field}\\s*(?::|=)\\s*([^|]+)`, 'i'));
   const result = match?.[1]?.trim();
@@ -215,7 +228,7 @@ export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string
         rawExerciseNames.add(rawExerciseName);
       }
       for (const exerciseMetadata of rawExercises) {
-        const candidateIndexes = exercises.flatMap((item, index) => normalized(item.exerciseNameEn) === normalized(exerciseMetadata.exerciseName) ? [index] : []);
+        const candidateIndexes = exercises.flatMap((item, index) => matchesExerciseAnchor(item.exerciseNameEn, exerciseMetadata.exerciseName) ? [index] : []);
         if (candidateIndexes.length === 0) {
           throw new Error(`AI 解析未保留原始动作锚点：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName}。未写入 IronBase。`);
         }
