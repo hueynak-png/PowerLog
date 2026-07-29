@@ -128,14 +128,22 @@ describe('Preview-only ChatGPT Action ingress', () => {
     expect(storage.count()).toBe(0);
   });
 
-  it('fails closed outside the Preview environment even if an action secret is present', async () => {
+  it('allows raw plan text only in the explicit production allowlist while legacy action routes remain Preview-only', async () => {
     const { app, env, storage } = createApp(undefined, WRITE_SECRET, [], 'production');
-    const response = await callAction(app, env, actionRequest(fixture()));
+    const textResponse = await callAction(app, env, planTextRequest(planText()));
+    expect(textResponse.status).toBe(201);
+    await expect(textResponse.json()).resolves.toMatchObject({ success: true, status: 'pending' });
+
+    const legacyResponse = await callAction(app, env, actionRequest(fixture()));
+    expect(legacyResponse.status).toBe(503);
+    expect(storage.count()).toBe(1);
+  });
+
+  it.each(['', 'development', 'test', 'staging'])('fails closed for raw plan text in %p environments', async (environment) => {
+    const { app, env, storage } = createApp(undefined, WRITE_SECRET, [], environment);
+    const response = await callAction(app, env, planTextRequest(planText()));
     expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({
-      success: false,
-      error: { code: 'ACTION_NOT_CONFIGURED', message: 'GPT action ingress is unavailable' },
-    });
+    await expect(response.json()).resolves.toMatchObject({ error: { code: 'ACTION_NOT_CONFIGURED' } });
     expect(storage.count()).toBe(0);
   });
 

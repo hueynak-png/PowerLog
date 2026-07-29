@@ -99,13 +99,17 @@ const requestError = (c: Context<{ Bindings: Env }>, status: number, code: strin
 
 type RouteLog = (event: Omit<ActionLogEvent, 'durationMs'>) => void;
 
-const requirePreviewActionAuthorization = async (
+const PREVIEW_ONLY_ACTION_ENVIRONMENTS = ['preview'] as const;
+const PLAN_TEXT_ACTION_ENVIRONMENTS = ['preview', 'production'] as const;
+
+const requireActionAuthorization = async (
   c: Context<{ Bindings: Env }>,
   route: string,
   logResult: RouteLog,
+  allowedEnvironments: readonly string[] = PREVIEW_ONLY_ACTION_ENVIRONMENTS,
 ): Promise<Response | null> => {
   const expectedSecret = c.env.CHATGPT_SYNC_WRITE_SECRET;
-  if (c.env.ENVIRONMENT !== 'preview' || !expectedSecret) {
+  if (!allowedEnvironments.includes(c.env.ENVIRONMENT) || !expectedSecret) {
     logResult({ route, result: 'unavailable', status: 503, errorCode: 'ACTION_NOT_CONFIGURED' });
     return configuredError(c);
   }
@@ -192,7 +196,7 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
   routes.post('/chatgpt/plan-text', async (c) => {
     const startedAt = Date.now();
     const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
-    const authorizationError = await requirePreviewActionAuthorization(c, PLAN_TEXT_ROUTE, logResult);
+    const authorizationError = await requireActionAuthorization(c, PLAN_TEXT_ROUTE, logResult, PLAN_TEXT_ACTION_ENVIRONMENTS);
     if (authorizationError) return authorizationError;
     const body = await parseJsonActionBody(c, PLAN_TEXT_ROUTE, logResult);
     if (body instanceof Response) return body;
@@ -241,7 +245,7 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
   routes.post('/chatgpt/plan-json', async (c) => {
     const startedAt = Date.now();
     const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
-    const authorizationError = await requirePreviewActionAuthorization(c, PLAN_JSON_ROUTE, logResult);
+    const authorizationError = await requireActionAuthorization(c, PLAN_JSON_ROUTE, logResult);
     if (authorizationError) return authorizationError;
     const body = await parseJsonActionBody(c, PLAN_JSON_ROUTE, logResult);
     if (body instanceof Response) return body;
@@ -335,7 +339,7 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
   routes.post('/chatgpt/plan-uploads', async (c) => {
     const startedAt = Date.now();
     const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
-    const authorizationError = await requirePreviewActionAuthorization(c, BEGIN_UPLOAD_ROUTE, logResult);
+    const authorizationError = await requireActionAuthorization(c, BEGIN_UPLOAD_ROUTE, logResult);
     if (authorizationError) return authorizationError;
     const body = await parseJsonActionBody(c, BEGIN_UPLOAD_ROUTE, logResult);
     if (body instanceof Response) return body;
@@ -377,7 +381,7 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
   routes.put('/chatgpt/plan-uploads/:uploadId/weeks/:weekNumber', async (c) => {
     const startedAt = Date.now();
     const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
-    const authorizationError = await requirePreviewActionAuthorization(c, UPLOAD_WEEK_ROUTE, logResult);
+    const authorizationError = await requireActionAuthorization(c, UPLOAD_WEEK_ROUTE, logResult);
     if (authorizationError) return authorizationError;
     const uploadId = c.req.param('uploadId');
     const weekNumber = parseWeekNumber(c.req.param('weekNumber'));
@@ -430,7 +434,7 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
   routes.put('/chatgpt/plan-uploads/:uploadId/week-json/:weekSlot', async (c) => {
     const startedAt = Date.now();
     const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
-    const authorizationError = await requirePreviewActionAuthorization(c, UPLOAD_WEEK_JSON_ROUTE, logResult);
+    const authorizationError = await requireActionAuthorization(c, UPLOAD_WEEK_JSON_ROUTE, logResult);
     if (authorizationError) return authorizationError;
     const body = await parseJsonActionBody(c, UPLOAD_WEEK_JSON_ROUTE, logResult);
     if (body instanceof Response) return body;
@@ -514,7 +518,7 @@ export const createChatGPTActionRoutes = (options: ChatGPTActionRouteOptions = {
   routes.post('/chatgpt/plan-uploads/:uploadId/finalize', async (c) => {
     const startedAt = Date.now();
     const logResult: RouteLog = (event) => log({ ...event, durationMs: Date.now() - startedAt });
-    const authorizationError = await requirePreviewActionAuthorization(c, FINALIZE_UPLOAD_ROUTE, logResult);
+    const authorizationError = await requireActionAuthorization(c, FINALIZE_UPLOAD_ROUTE, logResult);
     if (authorizationError) return authorizationError;
     const uploadId = c.req.param('uploadId');
     if (!validUploadId(uploadId)) {
