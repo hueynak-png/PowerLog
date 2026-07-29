@@ -161,13 +161,52 @@ describe('raw planText metadata merge', () => {
     ]);
   });
 
-  it('rejects a non-role suffix instead of using fuzzy exercise matching', () => {
+  it('rejects a non-role suffix when structural matching is not unique', () => {
     const mismatchedPlan = importedPlan([set(1, 1)]);
     mismatchedPlan.weeks[0].days[0].exercises[0].exerciseNameEn = 'TEST Squat Pattern Variation';
+    mismatchedPlan.weeks[0].days[0].exercises.push({ exerciseNameEn: 'Other Exercise', role: 'variation', targetSets: 1, targetReps: 1, sets: [set(2, 1)] });
 
     expect(() => mergePlanTextMetadata(mismatchedPlan, metadataPlanText([
       'Set: Top Single | sets: 1 | reps: 1',
     ]))).toThrow('AI 解析未保留原始动作锚点');
+  });
+
+  it('recovers a uniquely matching local exercise structure when AI rewrites the exercise name', () => {
+    const splitPlan = importedPlan([set(1, 1)]);
+    splitPlan.weeks[0].days[0].exercises[0].exerciseNameEn = 'Squat';
+    splitPlan.weeks[0].days[0].exercises.push(
+      { exerciseNameEn: 'Squat', role: 'variation', targetSets: 3, targetReps: 3, sets: [set(2, 3), set(3, 3), set(4, 3)] },
+      { exerciseNameEn: 'Squat', role: 'variation', targetSets: 2, targetReps: 5, sets: [set(5, 5), set(6, 5)] },
+    );
+
+    const result = mergePlanTextMetadata(splitPlan, metadataPlanText([
+      'Set: Top Single | sets=1 | reps=1 | percentage: 88',
+      'Set: Top Set | sets=3 | reps=3 | percentage: 78',
+      'Set: Back-off | sets=2 | reps=5 | percentage: 70',
+    ]));
+
+    expect(result.weeks[0].days[0].exercises).toEqual([
+      expect.objectContaining({ exerciseNameEn: 'TEST Squat Pattern', sets: [
+        expect.objectContaining({ setLabel: 'Top Single', targetPercent: 88 }),
+        expect.objectContaining({ setLabel: 'Top Set', targetPercent: 78 }),
+        expect.objectContaining({ setLabel: 'Top Set', targetPercent: 78 }),
+        expect.objectContaining({ setLabel: 'Top Set', targetPercent: 78 }),
+        expect.objectContaining({ setLabel: 'Back-off', targetPercent: 70 }),
+        expect.objectContaining({ setLabel: 'Back-off', targetPercent: 70 }),
+      ] }),
+    ]);
+  });
+
+  it('rejects structurally identical raw exercises instead of crossing exercise anchors', () => {
+    const duplicateSignaturePlan = [
+      metadataPlanText(['Set: Top Single | sets=1 | reps=1']),
+      'Exercise: TEST Bench Pattern',
+      'Set: Top Single | sets=1 | reps=1',
+    ].join('\n');
+    const parsed = importedPlan([set(1, 1)]);
+    parsed.weeks[0].days[0].exercises[0].exerciseNameEn = 'Squat';
+
+    expect(() => mergePlanTextMetadata(parsed, duplicateSignaturePlan)).toThrow('AI 解析未保留原始动作锚点');
   });
 
   it('recovers legacy equals-delimited set signatures from split AI prescriptions', () => {

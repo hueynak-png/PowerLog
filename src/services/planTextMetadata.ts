@@ -170,6 +170,14 @@ const hasMetadata = (value: MetadataFields): boolean => Object.values(value).som
 const expandedSets = (sets: SetMetadata[]): SetMetadata[] => sets.flatMap((set) =>
   Array.from({ length: set.setCount ?? 1 }, () => ({ ...set, setCount: 1 })));
 
+const completeRepSignature = (sets: Array<{ targetReps?: number }>): number[] | undefined => {
+  const reps = sets.map((set) => set.targetReps);
+  return reps.every((rep): rep is number => typeof rep === 'number') ? reps : undefined;
+};
+
+const sameRepSignature = (left: number[] | undefined, right: number[] | undefined): boolean =>
+  left !== undefined && right !== undefined && left.length === right.length && left.every((rep, index) => rep === right[index]);
+
 const compatibleReps = (raw: SetMetadata, parsed: ImportedPlanData['weeks'][number]['days'][number]['exercises'][number]['sets'][number]): boolean =>
   raw.targetReps === undefined || parsed.targetReps === undefined || raw.targetReps === parsed.targetReps;
 
@@ -228,7 +236,26 @@ export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string
         rawExerciseNames.add(rawExerciseName);
       }
       for (const exerciseMetadata of rawExercises) {
-        const candidateIndexes = exercises.flatMap((item, index) => matchesExerciseAnchor(item.exerciseNameEn, exerciseMetadata.exerciseName) ? [index] : []);
+        let candidateIndexes = exercises.flatMap((item, index) => matchesExerciseAnchor(item.exerciseNameEn, exerciseMetadata.exerciseName) ? [index] : []);
+        let recoveredExerciseByStructure = false;
+        if (candidateIndexes.length === 0) {
+          const rawSignature = completeRepSignature(expandedSets(exerciseMetadata.sets));
+          const matchingRawExercises = rawExercises.filter((raw) => sameRepSignature(
+            completeRepSignature(expandedSets(raw.sets)), rawSignature,
+          ));
+          const parsedGroups = new Map<string, number[]>();
+          exercises.forEach((item, index) => {
+            const key = normalized(item.exerciseNameEn);
+            parsedGroups.set(key, [...(parsedGroups.get(key) ?? []), index]);
+          });
+          const structuralMatches = [...parsedGroups.values()].filter((indexes) => sameRepSignature(
+            completeRepSignature(indexes.flatMap((index) => exercises[index].sets)), rawSignature,
+          ));
+          if (matchingRawExercises.length === 1 && structuralMatches.length === 1) {
+            candidateIndexes = structuralMatches[0];
+            recoveredExerciseByStructure = true;
+          }
+        }
         if (candidateIndexes.length === 0) {
           throw new Error(`AI 解析未保留原始动作锚点：Week ${week.weekNumber} Day ${day.dayNumber} ${exerciseMetadata.exerciseName}。未写入 IronBase。`);
         }
@@ -239,6 +266,7 @@ export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string
         // them before matching so no set can escape to another exercise or day.
         const exercise = mergeFields({
           ...exercises[exerciseIndex],
+          ...(recoveredExerciseByStructure ? { exerciseNameEn: exerciseMetadata.exerciseName } : {}),
           sets: candidateIndexes.flatMap((index) => exercises[index].sets),
         }, exerciseMetadata);
         const replaceCandidates = (next: typeof exercise): void => {
