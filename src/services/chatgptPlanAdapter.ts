@@ -41,6 +41,6 @@ export const adaptChatGPTPlanToImportedPlan = (payload: ChatGPTPlanSyncRequest):
 export const assertParsedPlanMatchesInboxDuration = (data: ImportedPlanData, expectedDurationWeeks: number): void => {
   assertCompleteImportedPlan(data);
   if (data.weeks.length !== expectedDurationWeeks) {
-    throw new Error(`AI 解析结果不完整：预期 ${expectedDurationWeeks} 周，实际 ${data.weeks.length} 周。未写入 IronBase。`);
+    throw new Error(`计划解析结果不完整：预期 ${expectedDurationWeeks} 周，实际 ${data.weeks.length} 周。未写入 IronBase。`);
   }
 };

@@ -41,7 +41,7 @@ import { ackImportedChatGPTPlan, listPendingChatGPTPlans } from '@/src/services/
 import { getChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
 import type { PendingChatGPTPlan } from '@/src/services/chatgptPlanSyncTypes';
 import { activeCycleId, chatGPTSyncMarker, isChatGPTSyncImport, saveImportedPlan, verifyImportedPlan, type ImportedPlanData } from '@/src/services/importedPlanService';
-import { mergePlanTextMetadata } from '@/src/services/planTextMetadata';
+import { parseCanonicalChatGPTPlanText } from '@/src/services/parseCanonicalChatGPTPlanText';
 import { instantiateAndActivate } from '@/src/services/programInstantiation';
 import { getCurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
@@ -507,12 +507,11 @@ export function ProgramScreen() {
     setChatGPTParsing(true);
     setChatGPTParsedPlan(null);
     try {
-      const parsed = await requestPlanParse({ planText: selectedChatGPTPlan.planText });
-      const data = mergePlanTextMetadata(parsedPlanToImportedPlan(parsed), selectedChatGPTPlan.planText);
+      const data = parseCanonicalChatGPTPlanText(selectedChatGPTPlan.planText);
       assertParsedPlanMatchesInboxDuration(data, selectedChatGPTPlan.durationWeeks);
       setChatGPTParsedPlan(data);
     } catch (error) {
-      showAlert('AI 解析未完成', error instanceof Error ? error.message : '计划未写入，仍保持待导入状态。');
+      showAlert('计划解析未完成', error instanceof Error ? error.message : '计划未写入，仍保持待导入状态。');
     } finally {
       setChatGPTParsing(false);
     }
@@ -1073,7 +1072,7 @@ export function ProgramScreen() {
                 </>
               ) : (
                 <>
-                  <Text style={styles.pickDayHint}>来自 ChatGPT，等待 AI 解析。预计 {selectedChatGPTPlan.durationWeeks} 周；解析、保存和确认均不会自动激活或替换当前周期。</Text>
+                  <Text style={styles.pickDayHint}>来自 ChatGPT，等待确定性解析。预计 {selectedChatGPTPlan.durationWeeks} 周；解析、保存和确认均不会自动激活或替换当前周期。</Text>
                   {programs.some((program) => isChatGPTSyncImport(program, selectedChatGPTPlan.syncId)) ? (
                     <>
                       <Text style={styles.pickDayHint}>此计划已完整保存到本地。只需重试服务器确认，不会重新解析或创建副本。</Text>
@@ -1081,7 +1080,7 @@ export function ProgramScreen() {
                     </>
                   ) : (
                     <>
-                      <Button title={chatGPTParsing ? '正在 AI 解析…' : 'AI 解析并预览'} onPress={() => void handlePreviewChatGPTPlanText()} loading={chatGPTParsing} disabled={chatGPTParsing} fullWidth />
+                      <Button title={chatGPTParsing ? '正在解析…' : '解析并预览'} onPress={() => void handlePreviewChatGPTPlanText()} loading={chatGPTParsing} disabled={chatGPTParsing} fullWidth />
                       {chatGPTParsedPlan ? (
                         <>
                           <SectionHeader title={t('program.parsedPreview')} subtitle={`${chatGPTParsedPlan.weeks.length} 周完整解析`} />
@@ -1101,8 +1100,8 @@ export function ProgramScreen() {
                 {chatGPTPlans.map((plan) => (
                   <Card key={plan.syncId} variant="outlined" style={styles.card}>
                     <Text style={styles.programName}>{plan.kind === 'raw_plan_text' ? plan.planName : plan.plan.name}</Text>
-                    <Text style={styles.programMeta}>{plan.kind === 'raw_plan_text' ? `${plan.durationWeeks} 周 · 来自 ChatGPT，等待 AI 解析` : `${plan.plan.durationWeeks} 周`} · {new Date(plan.createdAt).toLocaleString()}</Text>
-                    <Button title={plan.kind === 'raw_plan_text' ? 'AI 解析并预览' : '查看完整计划并确认'} onPress={() => selectChatGPTPlan(plan)} variant="secondary" size="sm" />
+                    <Text style={styles.programMeta}>{plan.kind === 'raw_plan_text' ? `${plan.durationWeeks} 周 · 来自 ChatGPT，等待解析` : `${plan.plan.durationWeeks} 周`} · {new Date(plan.createdAt).toLocaleString()}</Text>
+                    <Button title={plan.kind === 'raw_plan_text' ? '解析并预览' : '查看完整计划并确认'} onPress={() => selectChatGPTPlan(plan)} variant="secondary" size="sm" />
                   </Card>
                 ))}
                 {!chatGPTPlans.length ? <Card variant="tonal" style={styles.card}><Text style={styles.emptyText}>暂无待导入计划。</Text></Card> : null}
