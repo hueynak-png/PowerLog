@@ -3,7 +3,7 @@ import { CloudflareD1ChatGPTPlanStorage, DurableStorageUnavailableError } from '
 import type { ChatGPTPlanSyncRequest, PendingChatGPTPlanRecord } from '../../server/chatgptPlanSync/types';
 
 const WORKER_URL = 'https://sync-worker.example.test';
-const RECOVERY_KEY = 'test-recovery-key';
+const INTERNAL_SECRET = 'test-chatgpt-internal-secret';
 const originalFetch = global.fetch;
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -50,7 +50,7 @@ const fakeInboxWorker = () => {
 
   const fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${RECOVERY_KEY}`);
+    expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${INTERNAL_SECRET}`);
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
     const path = url.pathname;
     if (path.endsWith('/lookup')) {
@@ -96,7 +96,7 @@ describe('Cloudflare D1 ChatGPT inbox storage adapter', () => {
     global.fetch = worker.fetch as typeof global.fetch;
     let sequence = 0;
     const service = createChatGPTPlanSyncService({
-      storage: new CloudflareD1ChatGPTPlanStorage(WORKER_URL, RECOVERY_KEY),
+      storage: new CloudflareD1ChatGPTPlanStorage(WORKER_URL, INTERNAL_SECRET),
       createSyncId: () => `sync_${++sequence}`,
       now: () => '2026-07-27T03:00:00.000Z',
     });
@@ -134,7 +134,7 @@ describe('Cloudflare D1 ChatGPT inbox storage adapter', () => {
 
   it('fails closed when the Worker is unavailable', async () => {
     global.fetch = jest.fn().mockRejectedValue(new Error('network unavailable')) as typeof global.fetch;
-    const storage = new CloudflareD1ChatGPTPlanStorage(WORKER_URL, RECOVERY_KEY);
+    const storage = new CloudflareD1ChatGPTPlanStorage(WORKER_URL, INTERNAL_SECRET);
     await expect(storage.findPending()).rejects.toBeInstanceOf(DurableStorageUnavailableError);
   });
 });

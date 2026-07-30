@@ -33,3 +33,4 @@ bucket_name = "powerlog-sync-snapshots-preview"
 # DEEPSEEK_API_KEY
 # GPT_API_KEY
 # AUTH_TOKEN
+# CHATGPT_SYNC_INTERNAL_SECRET

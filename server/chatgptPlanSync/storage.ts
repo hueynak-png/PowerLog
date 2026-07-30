@@ -61,12 +61,12 @@ const inboxWorkerUrl = (baseUrl: string, path: string): string | undefined => {
 export class CloudflareD1ChatGPTPlanStorage implements ChatGPTPlanStorage {
   constructor(
     private readonly workerUrl: string,
-    private readonly recoveryKey: string,
+    private readonly internalSecret: string,
   ) {}
 
   private async request<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
     const url = inboxWorkerUrl(this.workerUrl, path);
-    if (!url || !this.recoveryKey) throw new DurableStorageUnavailableError();
+    if (!url || !this.internalSecret) throw new DurableStorageUnavailableError();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), WORKER_TIMEOUT_MS);
     try {
@@ -74,7 +74,7 @@ export class CloudflareD1ChatGPTPlanStorage implements ChatGPTPlanStorage {
         method,
         headers: {
           Accept: 'application/json',
-          Authorization: `Bearer ${this.recoveryKey}`,
+          Authorization: `Bearer ${this.internalSecret}`,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -130,8 +130,8 @@ export class CloudflareD1ChatGPTPlanStorage implements ChatGPTPlanStorage {
 
 export const chatGPTPlanStorageFromEnvironment = (): ChatGPTPlanStorage => {
   const workerUrl = process.env.IRONBASE_SYNC_WORKER_URL;
-  const recoveryKey = process.env.IRONBASE_SYNC_RECOVERY_KEY;
-  return workerUrl && recoveryKey
-    ? new CloudflareD1ChatGPTPlanStorage(workerUrl, recoveryKey)
+  const internalSecret = process.env.IRONBASE_CHATGPT_INTERNAL_SECRET;
+  return workerUrl && internalSecret
+    ? new CloudflareD1ChatGPTPlanStorage(workerUrl, internalSecret)
     : unavailableChatGPTPlanStorage;
 };

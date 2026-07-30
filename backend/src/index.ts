@@ -12,6 +12,7 @@ export interface Env {
   GPT_API_KEY: string;
   AUTH_TOKEN: string;
   CHATGPT_SYNC_WRITE_SECRET?: string;
+  CHATGPT_SYNC_INTERNAL_SECRET?: string;
   ENVIRONMENT: string;
   SYNC_DB: D1Database;
   SYNC_SNAPSHOTS: R2Bucket;

@@ -11,7 +11,6 @@ import {
   D1ChatGPTPlanInboxStorage,
   D1InboxIdempotencyConflictError,
 } from '../services/chatgptPlanInboxStorage';
-import { getAuthorizedSyncKey } from './sync';
 
 export const chatgptPlanInboxRoutes = new Hono<{ Bindings: Env }>();
 
@@ -32,8 +31,20 @@ const ackSchema = z.object({
   savedWeekCount: z.number().int().positive(),
 });
 
-const authorized = async (env: Env, authorization: string | undefined): Promise<boolean> =>
-  Boolean(await getAuthorizedSyncKey(env, authorization));
+const digest = async (value: string): Promise<Uint8Array> =>
+  new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+
+const internalSecretMatches = async (authorization: string | undefined, expected: string | undefined): Promise<boolean> => {
+  if (!authorization?.startsWith('Bearer ') || !expected) return false;
+  const received = authorization.slice('Bearer '.length);
+  const [receivedHash, expectedHash] = await Promise.all([digest(received), digest(expected)]);
+  let mismatch = received.length ^ expected.length;
+  for (let index = 0; index < receivedHash.length; index += 1) mismatch |= receivedHash[index] ^ expectedHash[index];
+  return mismatch === 0;
+};
+
+const authorized = (env: Env, authorization: string | undefined): Promise<boolean> =>
+  internalSecretMatches(authorization, env.CHATGPT_SYNC_INTERNAL_SECRET);
 
 const inboxError = (operation: string, error: unknown, syncId?: string): Response => {
   const errorCode = error instanceof Error ? error.name : 'UnknownError';
