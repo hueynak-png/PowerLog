@@ -8,12 +8,19 @@
     "api/ai/[endpoint].ts": {
       "maxDuration": 60
     },
+    "api/ai-proxy.ts": {
+      "maxDuration": 60
+    },
     "api/sync/**/*.ts": {
+      "maxDuration": 60
+    },
+    "api/sync-chatgpt-plan-ack.ts": {
       "maxDuration": 60
     }
   },
   "rewrites": [
-    { "source": "/api/:path*", "destination": "/api/:path*" },
+    { "source": "/api/sync/chatgpt/plans/:syncId/ack", "destination": "/api/sync-chatgpt-plan-ack?syncId=:syncId" },
+    { "source": "/api/ai/:endpoint", "destination": "/api/ai-proxy?endpoint=:endpoint" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
