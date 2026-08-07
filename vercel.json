@@ -8,19 +8,16 @@
     "api/ai/[endpoint].ts": {
       "maxDuration": 60
     },
-    "api/ai-proxy.ts": {
-      "maxDuration": 60
-    },
     "api/sync/**/*.ts": {
       "maxDuration": 60
     },
-    "api/sync-chatgpt-plan-ack.ts": {
+    "api/vercel-dynamic-gateway.ts": {
       "maxDuration": 60
     }
   },
   "rewrites": [
-    { "source": "/api/sync/chatgpt/plans/:syncId/ack", "destination": "/api/sync-chatgpt-plan-ack?syncId=:syncId" },
-    { "source": "/api/ai/:endpoint", "destination": "/api/ai-proxy?endpoint=:endpoint" },
+    { "source": "/api/sync/chatgpt/plans/:syncId/ack", "destination": "/api/vercel-dynamic-gateway?target=ack&syncId=:syncId" },
+    { "source": "/api/ai/:endpoint", "destination": "/api/vercel-dynamic-gateway?target=ai&endpoint=:endpoint" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

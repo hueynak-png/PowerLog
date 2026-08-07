@@ -33,27 +33,27 @@ if (spaIndex === -1) {
 }
 
 // Flat mapping expectations for the two dynamic external paths.
-// destPrefix must be an EXACT flat Function path so the rewrite's filesystem check
-// resolves and the request is served before the SPA fallback is reached.
+// Both rewrites point at one exact-path flat Function (vercel-dynamic-gateway) with a
+// `target` query discriminator, so the rewrite's filesystem check resolves and the request
+// is served before the SPA fallback is reached.
+const gatewayDestPrefix = '/api/vercel-dynamic-gateway';
 const requiredMappings = [
   {
     name: 'ack external path /api/sync/chatgpt/plans/:syncId/ack',
     srcPattern: /\/api\/sync\/chatgpt\/plans/,
-    destPrefix: '/api/sync-chatgpt-plan-ack',
-    flatFunction: 'api/sync-chatgpt-plan-ack.func',
+    destRequirement: (dest) => dest.startsWith(gatewayDestPrefix) && dest.includes('target=ack') && dest.includes('syncId='),
   },
   {
     name: 'AI external path /api/ai/:endpoint',
     srcPattern: /\/api\/ai/,
-    destPrefix: '/api/ai-proxy',
-    flatFunction: 'api/ai-proxy.func',
+    destRequirement: (dest) => dest.startsWith(gatewayDestPrefix) && dest.includes('target=ai') && dest.includes('endpoint='),
   },
 ];
 
-for (const { name, srcPattern, destPrefix, flatFunction } of requiredMappings) {
-  const route = routes.find((r) => r.src && r.dest && r.dest.startsWith(destPrefix));
+for (const { name, srcPattern, destRequirement } of requiredMappings) {
+  const route = routes.find((r) => r.src && r.dest && destRequirement(r.dest));
   if (!route) {
-    failures.push(`Missing flat route mapping for ${name} (no route dest starts with ${destPrefix})`);
+    failures.push(`Missing flat route mapping for ${name} (no route dest satisfies ${gatewayDestPrefix} mapping)`);
     continue;
   }
   if (!srcPattern.test(route.src)) {
@@ -63,9 +63,11 @@ for (const { name, srcPattern, destPrefix, flatFunction } of requiredMappings) {
   if (spaIndex !== -1 && routeIndex > spaIndex) {
     failures.push(`Flat route for ${name} (index ${routeIndex}) is AFTER the SPA fallback (index ${spaIndex}); dynamic API would be swallowed by index.html`);
   }
-  if (!existsSync(join(outputDir, 'functions', flatFunction))) {
-    failures.push(`Missing flat Function in build output: ${flatFunction}`);
-  }
+}
+
+// The flat gateway Function itself must exist in the build output.
+if (!existsSync(join(outputDir, 'functions', 'api/vercel-dynamic-gateway.func'))) {
+  failures.push('Missing flat gateway Function in build output: api/vercel-dynamic-gateway.func');
 }
 
 // Flat API Functions must still be present and routed.
