@@ -27,7 +27,11 @@ paths:
               required: [schemaVersion, source, sourcePlanId, idempotencyKey, planName, durationWeeks, planText]
               properties:
                 schemaVersion: { type: integer, const: 1 }
-                source: { type: string, const: chatgpt_project }
+                source:
+                  type: string
+                  enum:
+                    - chatgpt_project
+                  description: Must always be chatgpt_project.
                 sourcePlanId:
                   type: string
                   minLength: 1
@@ -62,3 +66,4 @@ components:
       scheme: bearer
       bearerFormat: API key
       description: Configure the Production CHATGPT_SYNC_WRITE_SECRET only in GPT Builder; never include it in this file.
+  schemas: {}
