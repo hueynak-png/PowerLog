@@ -84,32 +84,34 @@ export function SetInput({
 
   return (
     <View style={[styles.row, completed && styles.completedRow, isWarmup && styles.warmup]}>
-      <View style={styles.setLabelCol}>
-        <Text style={[styles.setLabel, completed && styles.setNumCompleted]} numberOfLines={1}>{labelText}</Text>
-        {filmBadge && <Text style={styles.filmBadge}>film</Text>}
+      <View style={styles.setInfo}>
+        <View style={styles.setLabelCol}>
+          <Text style={[styles.setLabel, completed && styles.setNumCompleted]} numberOfLines={1}>{labelText}</Text>
+          {filmBadge && <Text style={styles.filmBadge}>film</Text>}
+        </View>
+        {plannedSummary ? (
+          <Text style={styles.plannedSummary} numberOfLines={1}>{plannedSummary}</Text>
+        ) : null}
       </View>
-      {plannedSummary ? (
-        <Text style={styles.plannedSummary} numberOfLines={1}>{plannedSummary}</Text>
-      ) : null}
       <View style={styles.inputGroup}>
-        <TextInput ref={weightRef} style={[styles.input, completed && styles.completedInput]} value={weightText}
+        <TextInput ref={weightRef} style={[styles.input, styles.weightInput, completed && styles.completedInput]} value={weightText}
           onChangeText={handleWeightText} onBlur={commitWeight} keyboardType="decimal-pad" inputMode="decimal"
           placeholder={t('setInput.kg')} placeholderTextColor={colors.textTertiary}
           selectTextOnFocus returnKeyType="next" blurOnSubmit={false} onSubmitEditing={() => repsRef.current?.focus()}
           accessibilityLabel={t('setInput.setWeight', { setNumber })} />
-        <TextInput ref={repsRef} style={[styles.input, completed && styles.completedInput]} value={actualReps != null ? String(actualReps) : ''}
+        <TextInput ref={repsRef} style={[styles.input, styles.repsInput, completed && styles.completedInput]} value={actualReps != null ? String(actualReps) : ''}
           onChangeText={handleNum('actualReps')} keyboardType="number-pad"
           placeholder={t('setInput.reps')} placeholderTextColor={colors.textTertiary}
           selectTextOnFocus returnKeyType="next" blurOnSubmit={false} onSubmitEditing={() => rpeRef.current?.focus()}
           accessibilityLabel={t('setInput.setReps', { setNumber })} />
-        <TextInput style={[styles.input, completed && styles.completedInput, rpeRequired && actualRpe == null && styles.rpeRequiredInput]} value={actualRpe != null ? String(actualRpe) : ''}
+        <TextInput style={[styles.input, styles.rpeInput, completed && styles.completedInput, rpeRequired && actualRpe == null && styles.rpeRequiredInput]} value={actualRpe != null ? String(actualRpe) : ''}
           onChangeText={handleNum('actualRpe')} keyboardType="decimal-pad"
           inputMode="decimal"
           placeholder={rpeRequired ? t('setInput.rpeRequired') : t('setInput.rpe')}
           placeholderTextColor={rpeRequired ? colors.warning : colors.textTertiary}
           accessibilityLabel={t('setInput.setRpe', { setNumber })} />
       </View>
-      <Pressable onPress={() => onUpdate('completed', !completed)}
+      <Pressable style={styles.completeButton} onPress={() => onUpdate('completed', !completed)}
         accessibilityLabel={completed ? t('setInput.setUncomplete', { setNumber }) : t('setInput.setComplete', { setNumber })}>
         <CompletionBadge completed={completed} size="sm" />
       </Pressable>
@@ -119,26 +121,30 @@ export function SetInput({
 
 const styles = StyleSheet.create({
   row: {
-    flexDirection: 'row', alignItems: 'center', padding: spacing.sm,
+    flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.xs, paddingVertical: spacing.sm,
     borderWidth: 1, borderColor: colors.borderLight, gap: spacing.sm,
     backgroundColor: colors.surface, borderRadius: radius.lg, marginBottom: spacing.sm,
-    flexWrap: 'wrap',
   },
   completedRow: { backgroundColor: colors.successSoft, borderColor: colors.successBorder },
   warmup: { opacity: 0.7 },
-  setLabelCol: { width: 56, alignItems: 'flex-start' },
+  setInfo: { flex: 1, minWidth: 0, justifyContent: 'center' },
+  setLabelCol: { alignItems: 'flex-start' },
   setLabel: { ...typography.footnote, color: colors.primary, fontWeight: '800' },
   setNum: { ...typography.footnote, color: colors.textSecondary, width: 22, textAlign: 'center', fontWeight: '800' },
   setNumCompleted: { color: colors.success },
   filmBadge: { ...typography.caption, color: colors.warning, fontWeight: '600', fontSize: 9, marginTop: 1 },
-  plannedSummary: { ...typography.caption, color: colors.textTertiary, flex: 1, minWidth: 120, textAlign: 'left' },
-  inputGroup: { flexDirection: 'row', gap: spacing.xs, flex: 2 },
+  plannedSummary: { ...typography.caption, color: colors.textTertiary, minWidth: 0, flexShrink: 1, textAlign: 'left', marginTop: 2 },
+  inputGroup: { flexDirection: 'row', gap: spacing.xs, flexShrink: 0, width: 128 },
   input: {
     ...typography.callout, color: colors.textPrimary, textAlign: 'center',
     backgroundColor: colors.surfaceMuted, borderRadius: radius.md,
-    paddingHorizontal: spacing.sm, paddingVertical: spacing.xs,
-    flex: 1, minHeight: 36, borderWidth: 1, borderColor: colors.borderLight,
+    paddingHorizontal: 2, paddingVertical: spacing.xs,
+    flexShrink: 0, minHeight: 36, borderWidth: 1, borderColor: colors.borderLight,
   },
+  weightInput: { width: 56 },
+  repsInput: { width: 32 },
+  rpeInput: { width: 32 },
+  completeButton: { width: 28, height: 32, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   completedInput: { backgroundColor: colors.surface, borderColor: colors.successBorder },
   rpeRequiredInput: { borderColor: colors.warningBorder, backgroundColor: colors.warningSoft },
 });
