@@ -8,23 +8,6 @@
     "scheme": "powerlog",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#05070B",
-    "ios": {
-      "supportsTablet": true,
-      "bundleIdentifier": "com.bradhu.powerlog.app",
-      "infoPlist": {
-        "NSAppTransportSecurity": {
-          "NSAllowsArbitraryLoads": true
-        }
-      }
-    },
-    "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
-      }
-    },
     "web": {
       "bundler": "metro",
       "output": "static",
@@ -40,7 +23,6 @@
           "backgroundColor": "#05070B"
         }
       ],
-      "expo-sqlite",
       "expo-asset"
     ],
     "experiments": {

@@ -18,7 +18,6 @@ import {
   updateWorkoutSet,
 } from '@/src/repositories';
 import { advanceCycleDay, getPlannedExercises, getPlannedSets } from '@/src/repositories/programRepository';
-import { liveActivityService } from '@/src/services/liveActivityService';
 
 type ActiveWorkoutExercise = WorkoutExercise & { exercise: Exercise; sets: WorkoutSet[] };
 
@@ -312,35 +311,6 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
 
   completeSet: async (db, setId) => {
     await get().updateSet(db, setId, { completed: true });
-
-    // Update Live Activity with new progress
-    try {
-      const state = get();
-      if (!state.isActive) return;
-
-      for (const ex of state.exercises) {
-        const targetSet = ex.sets.find((s) => s.id === setId);
-        if (!targetSet) continue;
-
-        const incompletedSets = ex.sets.filter((s) => !s.completed);
-        const completedCount = ex.sets.filter((s) => s.completed).length;
-
-        if (incompletedSets.length > 0) {
-          liveActivityService.update({
-            weightKg: incompletedSets[0].plannedWeight ?? 0,
-            setIndex: completedCount + 1,
-            totalSets: ex.sets.length,
-            nextWeightKg: incompletedSets[1]?.plannedWeight,
-            exerciseName: ex.exercise.nameEn,
-            restEndsAt: Date.now() + 90000,
-            phase: 'lifting',
-          });
-        }
-        break;
-      }
-    } catch {
-      /* no-op: Live Activity update is best-effort */
-    }
   },
 
   completeWorkout: async (db) => {
@@ -368,8 +338,6 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
     set({ session: completedSession, isActive: false });
     persistActiveSession(null);
 
-    liveActivityService.end();
-
     if (session.programDayId) {
       await advanceCycleDay(db);
     }
@@ -383,7 +351,6 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
     if (!session) {
       set(emptyWorkoutState);
       persistActiveSession(null);
-      liveActivityService.end();
       return;
     }
 
@@ -392,7 +359,6 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
 
     set(emptyWorkoutState);
     persistActiveSession(null);
-    liveActivityService.end();
   },
 
   getTotalVolume: () =>

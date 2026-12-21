@@ -1,8 +1,3 @@
-// Mock expo-sqlite for repository tests that need a DB handle
-jest.mock('expo-sqlite', () => ({
-  openDatabaseAsync: jest.fn(),
-}));
-
 // Mock AsyncStorage for store/service tests
 jest.mock('@react-native-async-storage/async-storage', () => ({
   getItem: jest.fn(() => Promise.resolve(null)),
