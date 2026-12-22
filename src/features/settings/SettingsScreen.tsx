@@ -12,6 +12,7 @@ import { formatLocalDate } from '@/src/lib/date';
 import { useSettingsStore } from '@/src/stores/useSettingsStore';
 import { radius, spacing, typography, useThemeColors } from '@/src/theme';
 import { AboutAndVersionSection, AppearanceSection } from './components/AppearanceAndAboutSection';
+import AthleteCoachSSOTSection from './components/AthleteCoachSSOTSection';
 import { CloudAndSyncSection } from './components/CloudAndSyncSection';
 
 export function SettingsScreen() {
@@ -22,6 +23,8 @@ export function SettingsScreen() {
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   const profile = useSettingsStore((state) => state.profile);
+  const maxes = useSettingsStore((state) => state.maxes);
+  const loadSettings = useSettingsStore((state) => state.loadSettings);
   const getMaxForLift = useSettingsStore((state) => state.getMaxForLift);
   const updateMax = useSettingsStore((state) => state.updateMax);
   const updateProfile = useSettingsStore((state) => state.updateProfile);
@@ -43,7 +46,7 @@ export function SettingsScreen() {
     setDeadlift(getMaxForLift('deadlift')?.oneRm ?? null);
     setDuration(profile?.defaultSessionDuration ?? 60);
     setLastSavedAt(profile?.lastSettingsSavedAt ?? null);
-  }, [getMaxForLift, profile?.defaultSessionDuration, profile?.lastSettingsSavedAt]);
+  }, [getMaxForLift, maxes, profile?.defaultSessionDuration, profile?.lastSettingsSavedAt]);
 
   useEffect(() => {
     if (!db) return;
@@ -197,6 +200,15 @@ export function SettingsScreen() {
           />
         </Card>
 
+        <AthleteCoachSSOTSection
+          db={db}
+          onMigrated={async () => {
+            await loadSettings(db);
+            const entry = await getLatestBodyweight(db).catch(() => null);
+            setLatestBodyweight(entry);
+            setBodyweightValue(entry?.bodyweight ?? null);
+          }}
+        />
         <CloudAndSyncSection db={db} />
         <AboutAndVersionSection />
       </ScrollView>

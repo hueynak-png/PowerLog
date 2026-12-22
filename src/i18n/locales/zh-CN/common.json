@@ -83,7 +83,11 @@
     "foodSearchPlaceholder": "鸡蛋, chicken, protein...",
     "notesPlaceholder": "今天吃了什么...",
     "lastLoggedSession": "上次记录：{{date}}",
-    "noWorkoutsRecorded": "暂无训练记录，让今天成为起点。"
+    "noWorkoutsRecorded": "暂无训练记录，让今天成为起点。",
+    "programDayTitle": "第 {{week}} 周 · 第 {{day}} 天",
+    "startProgramDay": "开始今日计划训练",
+    "restDay": "设为休息日",
+    "restDayConfirm": "恢复同样重要，保持日常步数与蛋白摄入，下次继续推进本课次。"
   },
   "workout": {
     "trainingDeck": "训练面板",

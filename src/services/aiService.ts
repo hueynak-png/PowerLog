@@ -5,6 +5,11 @@
 
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  buildAthleteCoachContextPrompt,
+  getAthleteCoachProfile,
+  parseBlacklistArray,
+} from './athleteCoachContextService';
 
 const STORAGE_KEY = 'powerlog-ai-config';
 const WEB_AI_BASE_URL = '/api/ai';
@@ -140,6 +145,47 @@ interface AIRequestOptions {
   timeout?: number;
 }
 
+const COACHING_CONTEXT_ENDPOINTS = new Set([
+  '/generate-plan',
+  '/weekly-review',
+  '/daily-strength-analysis',
+  '/workout-suggestion',
+]);
+
+const enrichWithAthleteContext = (endpoint: string, body: unknown): unknown => {
+  if (
+    !COACHING_CONTEXT_ENDPOINTS.has(endpoint) ||
+    !body ||
+    typeof body !== 'object' ||
+    Array.isArray(body)
+  ) {
+    return body;
+  }
+  const profile = getAthleteCoachProfile();
+  const athleteContext = buildAthleteCoachContextPrompt(profile);
+  if (!athleteContext) return body;
+
+  const record = body as Record<string, unknown>;
+  const enriched: Record<string, unknown> = {
+    ...record,
+    athleteContext: record.athleteContext ?? athleteContext,
+  };
+
+  if (endpoint === '/generate-plan') {
+    const existingAvoid = Array.isArray(record.avoidExercises)
+      ? record.avoidExercises.filter((item): item is string => typeof item === 'string')
+      : [];
+    const mergedAvoid = Array.from(
+      new Set([...existingAvoid, ...parseBlacklistArray(profile.blacklistExercises)]),
+    );
+    if (mergedAvoid.length > 0) {
+      enriched.avoidExercises = mergedAvoid;
+    }
+  }
+
+  return enriched;
+};
+
 const aiRequest = async <T>(
   endpoint: string,
   body: unknown,
@@ -153,7 +199,7 @@ const aiRequest = async <T>(
     ? `${config.baseUrl}${endpoint}`
     : `${config.baseUrl}/ai${endpoint}`;
   const timeoutMs = options.timeout ?? 30000;
-  const payload = JSON.stringify(body);
+  const payload = JSON.stringify(enrichWithAthleteContext(endpoint, body));
 
   // Use XMLHttpRequest on native (React Native fetch polyfill is unreliable on iOS).
   // Keep fetch on web where it's natively supported.

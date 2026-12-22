@@ -459,7 +459,18 @@ export function ProgramScreen() {
               {programs.find((p) => p.id === cycle.programId)?.name ?? t('programOpts.unknown')}
             </Text>
             <Text style={styles.cycleDetail}>
-              {t('programOpts.week')} {cycle.currentWeek} • {t('programOpts.phase')}: {cycle.currentPhase}
+              {t('programOpts.week')} {cycle.currentWeek} · {t('programOpts.phase')}:{' '}
+              {i18n.language?.startsWith('zh')
+                ? ({
+                    entry: '适应期',
+                    accumulation: '累积期',
+                    intensification: '强化期',
+                    deload: '减载期',
+                    peak: '冲顶期',
+                    test: '测试期',
+                    maintenance: '维持期',
+                  }[cycle.currentPhase] ?? cycle.currentPhase)
+                : cycle.currentPhase}
             </Text>
             <View style={styles.cycleActions}>
               <Button title={t('program.stopActivePlan')} onPress={handleDeactivate} variant="danger" size="md" fullWidth />

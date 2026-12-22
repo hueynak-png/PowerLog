@@ -81,10 +81,12 @@ export const EXACT_EXERCISE_SLUG_MAP: Record<string, string> = {
   'pendlay row': 'pendlay-row',
   't bar row': 'chest-supported-t-bar-row',
   'chest supported row': 'chest-supported-dumbbell-row',
+  'seal row': 'chest-supported-dumbbell-row',
   'dumbbell row': 'dumbbell-row-unilateral',
   'seated cable row': 'machine-seated-cable-row',
   'lat pulldown': 'lat-pulldown',
   'pull up': 'pull-ups',
+  'neutral grip pull up': 'pull-ups',
   'assisted pull up': 'machine-assisted-pull-up',
   'chin up': 'chin-ups',
 

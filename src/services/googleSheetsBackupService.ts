@@ -6,6 +6,7 @@ import {
   getMaxes,
   getPrograms,
 } from '@/src/repositories';
+import { getAthleteCoachProfile } from './athleteCoachContextService';
 
 export interface AIProxyStatus {
   configured: boolean;
@@ -50,6 +51,9 @@ export interface SheetsBackupPayload {
     total1RM: number | null;
     totalSessions: number;
     totalPrograms: number;
+    injuryStatus: string;
+    blacklistExercises: string;
+    rpeDeloadRules: string;
   };
   workoutRows: SheetsBackupRow[];
 }
@@ -235,6 +239,8 @@ export async function buildSheetsBackupPayload(
     };
   });
 
+  const athleteSsot = getAthleteCoachProfile();
+
   return {
     exportedAt: new Date().toISOString(),
     config: {
@@ -250,6 +256,9 @@ export async function buildSheetsBackupPayload(
       total1RM,
       totalSessions: sessionCountRow?.count ?? 0,
       totalPrograms: programs.length,
+      injuryStatus: athleteSsot.injuryStatus,
+      blacklistExercises: athleteSsot.blacklistExercises,
+      rpeDeloadRules: athleteSsot.rpeDeloadRules,
     },
     workoutRows,
   };

@@ -83,7 +83,11 @@
     "foodSearchPlaceholder": "鸡蛋, chicken, protein...",
     "notesPlaceholder": "今天吃了什么...",
     "lastLoggedSession": "Last logged session: {{date}}",
-    "noWorkoutsRecorded": "No workouts recorded yet. Make today the baseline."
+    "noWorkoutsRecorded": "No workouts recorded yet. Make today the baseline.",
+    "programDayTitle": "Week {{week}} · Day {{day}}",
+    "startProgramDay": "Start Planned Workout",
+    "restDay": "Rest Day",
+    "restDayConfirm": "Recovery is part of progression. Hit your protein and step targets and resume this day next session."
   },
   "workout": {
     "trainingDeck": "Training deck",

@@ -170,6 +170,23 @@ export const createAIHandler = <T = any>(config: AIHandlerConfig<T>) => {
 
     const provider = config.createProvider(apiKey.trim(), c.env);
     const messages = config.buildPrompt(parsed.data as T);
+    const athleteContext =
+      typeof (parsed.data as Record<string, unknown>)?.athleteContext === 'string'
+        ? ((parsed.data as Record<string, unknown>).athleteContext as string).trim()
+        : '';
+    if (athleteContext) {
+      const guardrailBlock = [
+        '\n\n--- ATHLETE SSOT & SAFETY REDLINES (MANDATORY) ---',
+        'You MUST strictly follow these athlete-specific constraints, injury blacklists, approved whitelist substitutions, volume limits, and reactive deload rules in every exercise choice, prescription, and coaching recommendation:',
+        athleteContext,
+      ].join('\n');
+      const systemMsg = messages.find((m) => m.role === 'system');
+      if (systemMsg) {
+        systemMsg.content += guardrailBlock;
+      } else {
+        messages.unshift({ role: 'system', content: guardrailBlock });
+      }
+    }
 
     try {
       const response = await provider.chat(messages, config.chatOptions ?? {});

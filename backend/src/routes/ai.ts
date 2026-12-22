@@ -99,6 +99,7 @@ const dailyStrengthAnalysisSchema = z.object({
     stress: z.string().optional(),
     painNotes: z.string().optional(),
   }).optional(),
+  athleteContext: z.string().max(4000).optional(),
 });
 
 const workoutSuggestionSchema = z.object({
@@ -115,6 +116,7 @@ const workoutSuggestionSchema = z.object({
   plannedReps: z.number().optional(),
   plannedRpe: z.number().optional(),
   currentPhase: z.string().optional(),
+  athleteContext: z.string().max(4000).optional(),
 });
 
 const nutritionTagsSchema = z.object({
@@ -143,6 +145,7 @@ const weeklyReviewSchema = z.object({
   })),
   currentPhase: z.string().optional(),
   weekNumber: z.number().optional(),
+  athleteContext: z.string().max(4000).optional(),
 });
 
 // --- Routes ---
@@ -229,6 +232,7 @@ const planGenerationSchema = z.object({
   currentBodyweight: z.number().optional(),
   avoidExercises: z.array(z.string()).optional(),
   includeExercises: z.array(z.string()).optional(),
+  athleteContext: z.string().max(4000).optional(),
 });
 
 /**

@@ -67,12 +67,27 @@ import {
 interface TopPlannedLift {
   nameZh: string;
   nameEn: string;
+  isBarbell: boolean;
   targetSets: number | null;
   targetReps: number | null;
   targetRepRange: string | null;
   targetLoad: number | null;
   targetRpe: number | null;
 }
+
+const formatPhaseLabel = (phase: string, isZh: boolean): string => {
+  if (!isZh) return phase;
+  const labels: Record<string, string> = {
+    entry: '适应期',
+    accumulation: '累积期',
+    intensification: '强化期',
+    deload: '减载期',
+    peak: '冲顶期',
+    test: '测试期',
+    maintenance: '维持期',
+  };
+  return labels[phase] ?? phase;
+};
 
 const formatDate = (value: string | Date) =>
   new Intl.DateTimeFormat(i18n.language, { month: 'short', day: 'numeric', year: 'numeric' }).format(
@@ -155,10 +170,12 @@ export function HomeDashboard() {
     return formatted;
   }, [isZh]);
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (silent = false) => {
     if (!db) return;
 
-    setIsLoading(true);
+    if (!silent) {
+      setIsLoading(true);
+    }
     try {
       const todayStr = new Date().toISOString().slice(0, 10);
       const [
@@ -227,17 +244,21 @@ export function HomeDashboard() {
             const topRow = await db.getFirstAsync<{
               name_zh: string;
               name_en: string;
+              category: string;
+              equipment: string | null;
               target_sets: number | null;
               target_reps: number | null;
               target_rep_range: string | null;
               target_load: number | null;
               target_rpe: number | null;
             }>(
-              `SELECT e.name_zh, e.name_en, pe.target_sets, pe.target_reps, pe.target_rep_range, pe.target_load, pe.target_rpe
+              `SELECT e.name_zh, e.name_en, e.category, e.equipment, pe.target_sets, pe.target_reps, pe.target_rep_range,
+                      COALESCE(pe.target_load, (SELECT MAX(ps.target_load) FROM planned_sets ps WHERE ps.planned_exercise_id = pe.id)) AS target_load,
+                      pe.target_rpe
                FROM planned_exercises pe
                JOIN exercises e ON e.id = pe.exercise_id
                WHERE pe.program_day_id = ?
-               ORDER BY pe.order_index ASC
+               ORDER BY CASE WHEN e.category = 'barbell' OR e.equipment = 'barbell' THEN 0 ELSE 1 END, pe.order_index ASC
                LIMIT 1`,
               [day.id],
             );
@@ -246,6 +267,7 @@ export function HomeDashboard() {
                 ? {
                     nameZh: topRow.name_zh,
                     nameEn: topRow.name_en,
+                    isBarbell: topRow.category === 'barbell' || topRow.equipment === 'barbell',
                     targetSets: topRow.target_sets,
                     targetReps: topRow.target_reps,
                     targetRepRange: topRow.target_rep_range,
@@ -296,46 +318,8 @@ export function HomeDashboard() {
   useFocusEffect(
     useCallback(() => {
       if (!db) return;
-      const persistedId = getPersistedActiveSession();
-      if (!persistedId) {
-        setActiveUnfinishedSession(null);
-      } else {
-        void getWorkoutSession(db, persistedId).then((existing) => {
-          if (existing && !existing.endedAt) {
-            setActiveUnfinishedSession(existing);
-          } else {
-            clearPersistedActiveSession();
-            setActiveUnfinishedSession(null);
-          }
-        });
-      }
-
-      void Promise.all([
-        getCurrentE1rmForLift(db, 'squat'),
-        getCurrentE1rmForLift(db, 'bench'),
-        getCurrentE1rmForLift(db, 'deadlift'),
-        getMaxes(db),
-      ])
-        .then(([sqCur, bnCur, dlCur, savedMaxes]) => {
-          const maxFallback: Partial<Record<BigLiftKey, number>> = {};
-          for (const max of savedMaxes) {
-            if (
-              (max.liftType === 'squat' || max.liftType === 'bench' || max.liftType === 'deadlift') &&
-              maxFallback[max.liftType] == null &&
-              Number.isFinite(max.oneRm) &&
-              max.oneRm > 0
-            ) {
-              maxFallback[max.liftType] = max.oneRm;
-            }
-          }
-          setLiftValues({
-            squat: sqCur ?? maxFallback.squat ?? null,
-            bench: bnCur ?? maxFallback.bench ?? null,
-            deadlift: dlCur ?? maxFallback.deadlift ?? null,
-          });
-        })
-        .catch(() => undefined);
-    }, [db]),
+      void loadDashboard(true);
+    }, [db, loadDashboard]),
   );
 
   const NUTRITION_STATUS_OPTIONS = ['偏少', '正常', '偏多', '高蛋白', '外食多', '饮酒', '不规律'];
@@ -637,10 +621,14 @@ export function HomeDashboard() {
                   </Text>
                 </View>
 
-                {todayTopLift?.targetLoad && todayTopLift.targetLoad > 0 ? (
+                {todayTopLift?.isBarbell && todayTopLift.targetLoad && todayTopLift.targetLoad > 0 ? (
                   <BarbellPlateVisualizer
                     weightKg={todayTopLift.targetLoad}
-                    title={isZh ? '今日主项顶组配重' : "Today's Top Working Load"}
+                    title={
+                      isZh
+                        ? `${todayTopLift.nameZh || todayTopLift.nameEn} · 顶组配重`
+                        : `${todayTopLift.nameEn || todayTopLift.nameZh} · Top Load`
+                    }
                     subtitle={todayTopLift.targetRpe ? `RPE ${todayTopLift.targetRpe}` : undefined}
                     accentColor={theme.primary}
                     compact
@@ -789,7 +777,7 @@ export function HomeDashboard() {
                 <Text style={styles.quickLabel}>{isZh ? '恢复与备份' : 'Recovery & Backup'}</Text>
                 <Text style={styles.quickCopy} numberOfLines={2}>
                   {cycle
-                    ? `${t('programOpts.week')} ${cycle.currentWeek} · Day ${cycle.currentDay} · ${cycle.currentPhase}`
+                    ? `${t('programOpts.week')} ${cycle.currentWeek} · Day ${cycle.currentDay} · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
                     : isZh
                       ? '云端快照与状态保护'
                       : 'Cloud snapshots & data safety'}

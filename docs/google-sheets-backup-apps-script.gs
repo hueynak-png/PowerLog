@@ -78,6 +78,9 @@ function writeConfigBackup_(ss, cfg, exportedAt) {
     ['三大项总计 (kg)', cfg.total1RM != null ? cfg.total1RM : '—', 'SBD 总成绩'],
     ['累计训练课次', cfg.totalSessions != null ? cfg.totalSessions : 0, '本地已完成训练总数'],
     ['计划库数量', cfg.totalPrograms != null ? cfg.totalPrograms : 0, 'IronBase 本地计划总数'],
+    ['下背伤病红线', cfg.injuryStatus || '—', 'AI 教练 SSOT 实时约束'],
+    ['严格禁用黑名单', cfg.blacklistExercises || '—', '100% 强制剔除动作'],
+    ['RPE 与减载铁律', cfg.rpeDeloadRules || '—', '自动触发反应式减载准则'],
   ];
 
   sheet.clearContents();
