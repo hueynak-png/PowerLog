@@ -4,7 +4,7 @@ import { BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { useColorScheme } from '@/components/useColorScheme';
-import { darkColors, lightColors } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
 
 interface TabBarProps {
   state: { index: number; routes: ReadonlyArray<{ key: string; name: string }> };
@@ -210,17 +210,20 @@ function TabIcon({
 
 /**
  * Floating Liquid Glass tab bar.
+ * - iOS 26 × Google Gemini floating capsule treatment
  * - expo-blur glass on iOS/Android, CSS backdrop-aware blur on web
  * - Opaque fallback when the OS requests reduced transparency
- * - Safe-area aware, >= 44pt tap targets, WCAG AA label contrast
+ * - Safe-area aware, >= 48pt tap targets, WCAG AA label contrast
  */
 export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
   const colorScheme = useColorScheme();
+  const theme = useThemeColors();
   const insets = useSafeAreaInsets();
   const isDark = colorScheme === 'dark';
-  const themeColors = isDark ? darkColors : lightColors;
 
   const [reduceTransparency, setReduceTransparency] = React.useState(false);
+  const [keyboardFocusKey, setKeyboardFocusKey] = React.useState<string | null>(null);
+  const pointerDownRef = React.useRef(false);
 
   React.useEffect(() => {
     if (Platform.OS === 'web') {
@@ -277,15 +280,28 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
   const focusedKey = state.routes[state.index]?.key;
   const bottomOffset = Math.max(insets.bottom, 12);
 
-  const overlayColor = isDark ? 'rgba(20, 24, 33, 0.76)' : 'rgba(255, 255, 255, 0.80)';
-  const borderColor = isDark ? 'rgba(255,255,255,0.14)' : 'rgba(17,19,24,0.08)';
   const fadeGradient = isDark
-    ? 'linear-gradient(to top, rgba(9,12,18,0.92) 35%, rgba(9,12,18,0))'
-    : 'linear-gradient(to top, rgba(245,246,248,0.94) 35%, rgba(245,246,248,0))';
+    ? 'linear-gradient(to top, #080B14 0%, rgba(8,11,20,0.92) 38%, rgba(8,11,20,0) 100%)'
+    : 'linear-gradient(to top, #F3F6FC 0%, rgba(243,246,252,0.92) 38%, rgba(243,246,252,0) 100%)';
+
+  const activeBackground = isDark
+    ? 'rgba(138, 180, 248, 0.16)'
+    : 'rgba(25, 103, 210, 0.11)';
+
+  const webCapsuleStyle =
+    Platform.OS === 'web'
+      ? ({
+          backdropFilter: 'blur(24px) saturate(180%)',
+          WebkitBackdropFilter: 'blur(24px) saturate(180%)',
+          boxShadow: isDark
+            ? '0 14px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+            : '0 12px 34px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+        } as any)
+      : null;
 
   return (
     <View pointerEvents="box-none" style={[styles.root, { height: bottomOffset + 78 }]}>
-      {/* Bottom scroll-edge fade so content dissolves under the pill */}
+      {/* Bottom scroll-edge fade so content dissolves under the floating pill */}
       <View
         pointerEvents="none"
         style={[
@@ -310,31 +326,28 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
           style={[
             styles.glass,
             {
-              borderColor,
-              backgroundColor: reduceTransparency ? themeColors.tabBar : 'transparent',
+              backgroundColor: theme.tabBar,
+              borderColor: theme.tabBarBorder,
             },
+            webCapsuleStyle,
           ]}
         >
-          {!reduceTransparency && (
-            <>
-              <BlurView
-                intensity={55}
-                tint={isDark ? 'dark' : 'light'}
-                style={StyleSheet.absoluteFill}
-              />
-              <View
-                style={[StyleSheet.absoluteFill, { backgroundColor: overlayColor }]}
-                pointerEvents="none"
-              />
-            </>
-          )}
+          {!reduceTransparency && Platform.OS !== 'web' ? (
+            <BlurView
+              intensity={70}
+              tint={isDark ? 'dark' : 'light'}
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            />
+          ) : null}
 
           <View style={styles.tabRow}>
             {visibleRoutes.map((route) => {
               const options = descriptors[route.key]?.options ?? {};
               const isFocused = focusedKey === route.key;
-              const color = isFocused ? themeColors.primary : themeColors.textTertiary;
+              const color = isFocused ? theme.primary : theme.textTertiary;
               const label = options.title ?? route.name;
+              const showKeyboardFocus = Platform.OS === 'web' && keyboardFocusKey === route.key;
 
               const onPress = () => {
                 const event = navigation.emit({
@@ -352,11 +365,46 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
                 <Pressable
                   key={route.key}
                   onPress={onPress}
-                  style={styles.tabItem}
+                  onPressIn={() => {
+                    pointerDownRef.current = true;
+                    setKeyboardFocusKey((current) => (current === route.key ? null : current));
+                  }}
+                  onPressOut={() => {
+                    pointerDownRef.current = false;
+                  }}
+                  onFocus={() => {
+                    if (Platform.OS === 'web' && !pointerDownRef.current) {
+                      setKeyboardFocusKey(route.key);
+                    }
+                  }}
+                  onBlur={() =>
+                    setKeyboardFocusKey((current) => (current === route.key ? null : current))
+                  }
+                  style={[
+                    styles.tabItem,
+                    isFocused
+                      ? {
+                          backgroundColor: activeBackground,
+                          borderRadius: 999,
+                          paddingVertical: 6,
+                        }
+                      : null,
+                    Platform.OS === 'web'
+                      ? ({ outlineStyle: 'none', outlineWidth: 0 } as any)
+                      : null,
+                    showKeyboardFocus
+                      ? ({
+                          boxShadow: `0 0 0 2px ${
+                            isDark ? 'rgba(245,246,248,0.24)' : 'rgba(25,103,210,0.26)'
+                          }`,
+                        } as any)
+                      : null,
+                  ]}
                   accessibilityRole="tab"
                   accessibilityLabel={label}
                   accessibilityState={{ selected: isFocused }}
                   testID={`tab-${route.name}`}
+                  {...(Platform.OS === 'web' ? { tabIndex: 0 } : {})}
                 >
                   <View style={styles.iconWrapper}>
                     <TabIcon name={route.name} color={color} focused={isFocused} />
@@ -366,6 +414,12 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
                       {options.title}
                     </Text>
                   ) : null}
+                  <View
+                    style={[
+                      styles.indicatorDot,
+                      { backgroundColor: isFocused ? theme.accent : 'transparent' },
+                    ]}
+                  />
                 </Pressable>
               );
             })}
@@ -393,40 +447,47 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 16,
-    borderRadius: 24,
+    borderRadius: 999,
     shadowOffset: { width: 0, height: 8 },
     shadowRadius: 18,
     elevation: 6,
   },
   glass: {
-    borderRadius: 24,
+    borderRadius: 999,
+    height: 64,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
     borderWidth: 1,
     overflow: 'hidden',
   },
   tabRow: {
+    flex: 1,
     flexDirection: 'row',
-    minHeight: 62,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    alignItems: 'center',
+    alignItems: 'stretch',
   },
   tabItem: {
     flex: 1,
     minHeight: 48,
-    paddingVertical: 6,
+    paddingVertical: 4,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 16,
+    borderRadius: 999,
   },
   iconWrapper: {
-    height: 24,
+    height: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
   label: {
     fontSize: 11,
-    lineHeight: 14,
+    lineHeight: 13,
     fontWeight: '700',
-    marginTop: 3,
+    marginTop: 2,
+  },
+  indicatorDot: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    marginTop: 2,
   },
 });

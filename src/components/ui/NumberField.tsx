@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, TextInput, Pressable, StyleSheet } from 'react-native';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 import { radius } from '@/src/theme/radius';
@@ -31,6 +31,9 @@ export function NumberField({
   unit,
   testID,
 }: NumberFieldProps) {
+  const colors = useThemeColors();
+  const styles = useMemo(() => createStyles(colors), [colors]);
+
   const [textValue, setTextValue] = useState<string>(value !== null ? String(value) : '');
 
   // Track the latest raw text without making it a dependency of the sync effect,
@@ -158,17 +161,18 @@ export function NumberField({
   );
 }
 
-const styles = StyleSheet.create({
-  container: { marginBottom: spacing.lg },
-  label: { ...typography.subhead, color: colors.textSecondary, marginBottom: spacing.xs },
-  row: { flexDirection: 'row', alignItems: 'center' },
-  stepper: {
-    width: 44, height: 44, borderRadius: radius.full,
-    backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center',
-    borderWidth: 1, borderColor: colors.borderLight,
-  },
-  stepperText: { fontSize: 22, color: colors.primary, fontWeight: '600' },
-  inputWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginHorizontal: spacing.sm },
-  input: { ...typography.title2, color: colors.textPrimary, textAlign: 'center', minWidth: 60, width: 80, minHeight: 42, borderWidth: 1, borderColor: colors.borderLight, borderRadius: radius.md, paddingHorizontal: spacing.sm, backgroundColor: colors.surfaceMuted },
-  unit: { ...typography.subhead, color: colors.textSecondary, marginLeft: spacing.xs },
-});
+const createStyles = (colors: ColorPalette) =>
+  StyleSheet.create({
+    container: { marginBottom: spacing.lg },
+    label: { ...typography.subhead, color: colors.textSecondary, marginBottom: spacing.xs },
+    row: { flexDirection: 'row', alignItems: 'center' },
+    stepper: {
+      width: 44, height: 44, borderRadius: radius.full,
+      backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center',
+      borderWidth: 1, borderColor: colors.borderLight,
+    },
+    stepperText: { fontSize: 22, color: colors.primary, fontWeight: '600' },
+    inputWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginHorizontal: spacing.sm },
+    input: { ...typography.title2, color: colors.textPrimary, textAlign: 'center', minWidth: 60, width: 80, minHeight: 42, borderWidth: 1, borderColor: colors.borderLight, borderRadius: radius.md, paddingHorizontal: spacing.sm, backgroundColor: colors.surfaceMuted, fontVariant: ['tabular-nums'] },
+    unit: { ...typography.subhead, color: colors.textSecondary, marginLeft: spacing.xs },
+  });

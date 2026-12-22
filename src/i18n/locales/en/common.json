@@ -125,7 +125,10 @@
     "mainLift": "Main lift",
     "accessoryWork": "Accessory work",
     "rest": "Rest",
-    "skip": "Skip"
+    "skip": "Skip",
+    "unsavedWorkout": "Leave Workout",
+    "leaveConfirm": "You still have incomplete sets. Your progress is saved locally and you can resume from Today anytime.",
+    "discardWorkout": "Leave"
   },
   "calendar": {
     "trainingHistory": "Training history",

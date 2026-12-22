@@ -125,7 +125,10 @@
     "mainLift": "主项",
     "accessoryWork": "辅助动作",
     "rest": "休息",
-    "skip": "跳过"
+    "skip": "跳过",
+    "unsavedWorkout": "离开训练",
+    "leaveConfirm": "当前还有未完成的训练组。进度已保存在本地，稍后可在首页继续训练。",
+    "discardWorkout": "离开"
   },
   "calendar": {
     "trainingHistory": "训练历史",

@@ -1,11 +1,12 @@
 import React from 'react';
-import { Pressable, Text, StyleSheet, ActivityIndicator, ViewStyle, TextStyle, StyleProp } from 'react-native';
+import { Pressable, Text, StyleSheet, ActivityIndicator, Platform, ViewStyle, TextStyle, StyleProp } from 'react-native';
+import { useColorScheme } from '@/components/useColorScheme';
 import { useThemeColors } from '@/src/theme/colors';
-import { spacing } from '@/src/theme/spacing';
 import { radius } from '@/src/theme/radius';
+import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 
-type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'dangerSoft';
+type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'dangerSoft' | 'accent';
 type ButtonSize = 'sm' | 'md' | 'lg';
 
 interface ButtonProps {
@@ -20,50 +21,96 @@ interface ButtonProps {
   testID?: string;
 }
 
-const heights: Record<ButtonSize, number> = { sm: 40, md: 44, lg: 50 };
+const heights: Record<ButtonSize, number> = { sm: 40, md: 44, lg: 52 };
 
 export function Button({ title, onPress, variant = 'primary', disabled, loading, size = 'lg', style, fullWidth, testID }: ButtonProps) {
   const theme = useThemeColors();
+  const isDark = useColorScheme() === 'dark';
+  const isWeb = Platform.OS === 'web';
   const isDisabled = disabled || loading;
   const showDisabledStyle = isDisabled && !loading;
 
   const variantStyles: Record<ButtonVariant, ViewStyle> = {
     primary: {
       backgroundColor: theme.primary,
-      shadowColor: theme.primary,
-      shadowOffset: { width: 0, height: 8 },
-      shadowOpacity: 0.18,
-      shadowRadius: 16,
-      elevation: 2,
+      borderRadius: radius.full,
+      borderWidth: 0,
     },
-    secondary: { backgroundColor: theme.primarySoft, borderWidth: 1, borderColor: theme.primaryBorder },
-    ghost: { backgroundColor: 'transparent' },
-    danger: { backgroundColor: theme.danger },
-    dangerSoft: { backgroundColor: theme.dangerSoft, borderWidth: 1, borderColor: theme.dangerBorder },
+    secondary: {
+      backgroundColor: isWeb ? theme.glassSurface : theme.surface,
+      borderWidth: 1,
+      borderColor: theme.border,
+      borderRadius: radius.full,
+    },
+    ghost: {
+      backgroundColor: 'transparent',
+      borderRadius: radius.full,
+    },
+    accent: {
+      backgroundColor: theme.accent,
+      borderRadius: radius.full,
+      borderWidth: 0,
+    },
+    danger: {
+      backgroundColor: theme.danger,
+      borderRadius: radius.full,
+      borderWidth: 0,
+    },
+    dangerSoft: {
+      backgroundColor: theme.dangerSoft,
+      borderWidth: 1,
+      borderColor: theme.dangerBorder,
+      borderRadius: radius.full,
+    },
   };
 
+  const primaryWebStyle: ViewStyle | undefined =
+    variant === 'primary' && isWeb && !showDisabledStyle
+      ? ({
+          backgroundImage: isDark
+            ? 'linear-gradient(135deg, #93C5FD 0%, #C4B5FD 58%, #E9D5FF 100%)'
+            : 'linear-gradient(135deg, #1967D2 0%, #4F6AF5 58%, #7C5CFA 100%)',
+          boxShadow: isDark
+            ? '0 8px 22px rgba(138, 180, 248, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.45)'
+            : '0 8px 20px rgba(25, 103, 210, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+        } as unknown as ViewStyle)
+      : undefined;
+
+  const secondaryWebStyle: ViewStyle | undefined =
+    variant === 'secondary' && isWeb && !showDisabledStyle
+      ? ({
+          backdropFilter: 'blur(14px)',
+          WebkitBackdropFilter: 'blur(14px)',
+        } as unknown as ViewStyle)
+      : undefined;
+
   const textVariantStyles: Record<ButtonVariant, TextStyle> = {
-    primary: { color: '#FFFFFF' },
-    secondary: { color: theme.primary },
-    ghost: { color: theme.primary },
+    primary: { color: theme.primaryText },
+    secondary: { color: theme.textPrimary },
+    ghost: { color: theme.textPrimary },
+    accent: { color: isDark ? '#080B14' : '#FFFFFF' },
     danger: { color: '#FFFFFF' },
     dangerSoft: { color: theme.danger },
   };
 
   const indicatorColor =
-    variant === 'primary' || variant === 'danger'
-      ? '#FFFFFF'
-      : variant === 'dangerSoft'
-        ? theme.danger
-        : theme.primary;
+    variant === 'primary'
+      ? theme.primaryText
+      : variant === 'danger'
+        ? '#FFFFFF'
+        : variant === 'accent'
+          ? isDark
+            ? '#080B14'
+            : '#FFFFFF'
+          : variant === 'dangerSoft'
+            ? theme.danger
+            : theme.textPrimary;
 
   const disabledStyle: ViewStyle | undefined = showDisabledStyle
     ? {
         backgroundColor: variant === 'ghost' ? 'transparent' : theme.disabledBg,
         borderWidth: 1,
         borderColor: theme.disabledBorder,
-        shadowOpacity: 0,
-        elevation: 0,
       }
     : undefined;
 
@@ -81,6 +128,8 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
         { minHeight: heights[size] },
         size === 'sm' && { paddingHorizontal: spacing.md },
         variantStyles[variant],
+        primaryWebStyle,
+        secondaryWebStyle,
         fullWidth && styles.fullWidth,
         pressed && styles.pressed,
         disabledStyle,
@@ -100,14 +149,14 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
 
 const styles = StyleSheet.create({
   base: {
-    borderRadius: radius.md,
+    borderRadius: radius.full,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.xl,
   },
   fullWidth: { width: '100%' },
   text: { ...typography.headline, textAlign: 'center' },
-  pressed: { opacity: 0.7 },
+  pressed: { opacity: 0.82, transform: [{ scale: 0.99 }] },
 });
 
 const textSizeStyles: Record<ButtonSize, TextStyle> = {

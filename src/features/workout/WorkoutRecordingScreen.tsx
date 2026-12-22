@@ -487,6 +487,7 @@ export function WorkoutRecordingScreen() {
                 key={workoutExercise.id}
                 exerciseNameEn={workoutExercise.exercise.nameEn}
                 exerciseNameZh={workoutExercise.exercise.nameZh}
+                liftFamily={workoutExercise.exercise.liftFamily}
                 category={workoutExercise.exercise.category}
                 muscleGroups={workoutExercise.exercise.muscleGroups}
                 plannedSummary={plannedSummary}
@@ -702,7 +703,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       backgroundColor: theme.surfaceMuted,
       overflow: 'hidden',
     },
-    progressFill: { height: '100%', borderRadius: radius.full, backgroundColor: theme.primary },
+    progressFill: { height: '100%', borderRadius: radius.full, backgroundColor: theme.accent },
     restRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -710,9 +711,11 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       gap: spacing.sm,
       marginTop: spacing.xs,
       paddingHorizontal: spacing.sm,
-      paddingVertical: 4,
+      paddingVertical: 6,
       borderRadius: radius.md,
-      backgroundColor: theme.primarySoft,
+      backgroundColor: theme.accentSoft,
+      borderWidth: 1,
+      borderColor: theme.accentBorder,
     },
     restText: {
       ...typography.footnote,

@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, TextInput, StyleSheet, KeyboardTypeOptions } from 'react-native';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 import { radius } from '@/src/theme/radius';
@@ -17,11 +17,21 @@ interface TextFieldProps {
 }
 
 export function TextField({ label, value, onChangeText, placeholder, keyboardType, multiline, secureTextEntry, testID }: TextFieldProps) {
+  const colors = useThemeColors();
+
   return (
     <View style={styles.container}>
-      <Text style={styles.label}>{label}</Text>
+      <Text style={[styles.label, { color: colors.textSecondary }]}>{label}</Text>
       <TextInput
-        style={[styles.input, multiline && styles.multiline]}
+        style={[
+          styles.input,
+          {
+            backgroundColor: colors.surfaceMuted,
+            color: colors.textPrimary,
+            borderColor: colors.borderLight,
+          },
+          multiline && styles.multiline,
+        ]}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
@@ -40,17 +50,13 @@ const styles = StyleSheet.create({
   container: { marginBottom: spacing.lg },
   label: {
     ...typography.subhead,
-    color: colors.textSecondary,
     marginBottom: spacing.xs,
   },
   input: {
     ...typography.body,
-    backgroundColor: colors.surfaceMuted,
     borderRadius: radius.md,
     padding: spacing.md,
-    color: colors.textPrimary,
     borderWidth: 1,
-    borderColor: colors.borderLight,
     minHeight: 46,
   },
   multiline: { minHeight: 150, textAlignVertical: 'top' },

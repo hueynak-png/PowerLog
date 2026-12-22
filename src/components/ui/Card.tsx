@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, StyleProp, ViewStyle } from 'react-native';
+import { Platform, View, StyleProp, ViewStyle } from 'react-native';
+import { useColorScheme } from '@/components/useColorScheme';
 import { useThemeColors } from '@/src/theme/colors';
 import { spacing } from '@/src/theme/spacing';
 import { radius } from '@/src/theme/radius';
@@ -15,16 +16,17 @@ interface CardProps {
 type CardVariant = NonNullable<CardProps['variant']>;
 type ThemeColors = ReturnType<typeof useThemeColors>;
 
-function getCardVariantStyle(variant: CardVariant, theme: ThemeColors): ViewStyle {
+function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: boolean): ViewStyle {
+  const isWeb = Platform.OS === 'web';
   const base: ViewStyle = {
     backgroundColor: theme.surface,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     borderWidth: 1,
     borderColor: theme.borderLight,
     shadowColor: theme.shadow,
-    shadowOffset: { width: 0, height: 2 },
+    shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 1,
-    shadowRadius: 8,
+    shadowRadius: 12,
     elevation: 1,
   };
 
@@ -36,19 +38,34 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors): ViewStyl
         elevation: 0,
         borderWidth: 1,
         borderColor: theme.border,
-        backgroundColor: theme.surface,
+        backgroundColor: isWeb ? theme.glassSurface : theme.surface,
+        ...(isWeb
+          ? ({
+              backdropFilter: 'blur(16px)',
+              WebkitBackdropFilter: 'blur(16px)',
+            } as unknown as ViewStyle)
+          : {}),
       };
     case 'elevated':
     case 'glass':
       return {
         ...base,
-        backgroundColor: theme.surfaceRaised,
-        borderColor: theme.borderLight,
+        backgroundColor: isWeb ? theme.glassSurface : theme.surfaceRaised,
+        borderColor: isWeb ? theme.glassBorder : theme.borderLight,
         shadowColor: theme.shadowMedium,
-        shadowOffset: { width: 0, height: 6 },
+        shadowOffset: { width: 0, height: 10 },
         shadowOpacity: 1,
-        shadowRadius: 16,
+        shadowRadius: 24,
         elevation: 2,
+        ...(isWeb
+          ? ({
+              backdropFilter: 'blur(22px)',
+              WebkitBackdropFilter: 'blur(22px)',
+              boxShadow: isDark
+                ? 'inset 0 1px 0 rgba(255,255,255,0.14), 0 14px 36px rgba(0,0,0,0.34)'
+                : 'inset 0 1px 0 rgba(255,255,255,0.92), 0 12px 32px rgba(25,103,210,0.08)',
+            } as unknown as ViewStyle)
+          : {}),
       };
     case 'coach':
       return {
@@ -74,7 +91,8 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors): ViewStyl
 
 export function Card({ children, style, padding = spacing.lg, variant = 'default', testID }: CardProps) {
   const theme = useThemeColors();
-  const variantStyle = getCardVariantStyle(variant, theme);
+  const isDark = useColorScheme() === 'dark';
+  const variantStyle = getCardVariantStyle(variant, theme, isDark);
 
   return (
     <View style={[variantStyle, { padding }, style]} testID={testID}>

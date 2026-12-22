@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -23,7 +23,8 @@ import {
   type DatabaseSnapshotMeta,
 } from '@/src/services/backupRecoveryService';
 import { formatSnapshotSize } from '@/src/services/snapshotBackupService';
-import { colors, spacing, typography } from '@/src/theme';
+import { spacing, typography } from '@/src/theme';
+import { useThemeColors } from '@/src/theme/colors';
 
 type BackupMeta = DatabaseSnapshotMeta & { createdAt: string };
 
@@ -32,6 +33,8 @@ export function BackupRecoveryScreen() {
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
 
   const [loading, setLoading] = useState(true);
   const [currentMeta, setCurrentMeta] = useState<DatabaseSnapshotMeta | null>(
@@ -201,7 +204,7 @@ export function BackupRecoveryScreen() {
       <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
         {topNav}
         <View style={styles.loadingContainer}>
-          <ActivityIndicator color={colors.primary} />
+          <ActivityIndicator color={theme.primary} />
           <Text style={styles.loadingText}>{t('common.loading')}</Text>
         </View>
       </SafeAreaView>
@@ -228,7 +231,7 @@ export function BackupRecoveryScreen() {
         />
         <Card variant="outlined" style={styles.card}>
           {loading && !currentMeta ? (
-            <ActivityIndicator color={colors.primary} />
+            <ActivityIndicator color={theme.primary} />
           ) : currentMeta ? (
             <View style={styles.metaContent}>
               <View style={styles.metaRow}>
@@ -268,7 +271,7 @@ export function BackupRecoveryScreen() {
 
         {loading ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator color={colors.primary} />
+            <ActivityIndicator color={theme.primary} />
           </View>
         ) : backups.length === 0 ? (
           <Card variant="elevated" style={styles.card}>
@@ -300,140 +303,141 @@ export function BackupRecoveryScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  topNav: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingBottom: spacing.sm,
-    backgroundColor: colors.background,
-  },
-  backButton: {
-    minHeight: 44,
-    minWidth: 44,
-    justifyContent: 'center',
-    paddingRight: spacing.sm,
-  },
-  backButtonText: {
-    ...typography.subhead,
-    color: colors.primary,
-    fontWeight: '600',
-  },
-  topNavTitle: {
-    ...typography.headline,
-    flex: 1,
-    color: colors.textPrimary,
-    textAlign: 'center',
-  },
-  topNavSpacer: {
-    minWidth: 44,
-    height: 44,
-  },
-  content: {
-    padding: spacing.lg,
-    paddingBottom: spacing.dockBottomInset,
-    gap: spacing.md,
-  },
-  loadingContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    paddingVertical: spacing.xxl,
-  },
-  loadingText: {
-    ...typography.subhead,
-    color: colors.textSecondary,
-  },
-  hero: {
-    paddingBottom: spacing.sm,
-  },
-  eyebrow: {
-    ...typography.overline,
-    color: colors.primary,
-    marginBottom: spacing.xs,
-  },
-  subtitle: {
-    ...typography.body,
-    color: colors.textSecondary,
-    marginTop: spacing.xs,
-    lineHeight: 22,
-  },
-  card: {
-    marginBottom: spacing.sm,
-    gap: spacing.md,
-  },
-  metaRow: {
-    flexDirection: 'row',
-    gap: spacing.xl,
-  },
-  metaContent: {
-    gap: spacing.sm,
-  },
-  metaItem: {
-    gap: spacing.xs,
-  },
-  metaLabel: {
-    ...typography.overline,
-    color: colors.textTertiary,
-  },
-  metaValue: {
-    ...typography.headline,
-    color: colors.textPrimary,
-  },
-  backupCard: {
-    marginBottom: spacing.sm,
-    gap: spacing.md,
-  },
-  backupRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.md,
-  },
-  backupInfo: {
-    flex: 1,
-    gap: spacing.xs,
-  },
-  backupDate: {
-    ...typography.subhead,
-    color: colors.textPrimary,
-    fontWeight: '600',
-  },
-  backupSize: {
-    ...typography.footnote,
-    color: colors.textSecondary,
-  },
-  backupDetail: {
-    ...typography.footnote,
-    color: colors.textSecondary,
-  },
-  emptyNotice: {
-    ...typography.footnote,
-    color: colors.textTertiary,
-  },
-  emptyText: {
-    ...typography.body,
-    color: colors.textSecondary,
-    lineHeight: 22,
-  },
-  successText: {
-    ...typography.footnote,
-    color: colors.success,
-    textAlign: 'center',
-    marginTop: spacing.sm,
-  },
-  errorText: {
-    ...typography.footnote,
-    color: colors.danger,
-    textAlign: 'center',
-    marginTop: spacing.sm,
-  },
-  buttonWrapper: {
-    marginTop: spacing.md,
-  },
-});
+const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
+  StyleSheet.create({
+    safeArea: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    topNav: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: spacing.md,
+      paddingBottom: spacing.sm,
+      backgroundColor: theme.background,
+    },
+    backButton: {
+      minHeight: 44,
+      minWidth: 44,
+      justifyContent: 'center',
+      paddingRight: spacing.sm,
+    },
+    backButtonText: {
+      ...typography.subhead,
+      color: theme.primary,
+      fontWeight: '600',
+    },
+    topNavTitle: {
+      ...typography.headline,
+      flex: 1,
+      color: theme.textPrimary,
+      textAlign: 'center',
+    },
+    topNavSpacer: {
+      minWidth: 44,
+      height: 44,
+    },
+    content: {
+      padding: spacing.lg,
+      paddingBottom: spacing.dockBottomInset,
+      gap: spacing.md,
+    },
+    loadingContainer: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.sm,
+      paddingVertical: spacing.xxl,
+    },
+    loadingText: {
+      ...typography.subhead,
+      color: theme.textSecondary,
+    },
+    hero: {
+      paddingBottom: spacing.sm,
+    },
+    eyebrow: {
+      ...typography.overline,
+      color: theme.textSecondary,
+      marginBottom: spacing.xs,
+    },
+    subtitle: {
+      ...typography.body,
+      color: theme.textSecondary,
+      marginTop: spacing.xs,
+      lineHeight: 22,
+    },
+    card: {
+      marginBottom: spacing.sm,
+      gap: spacing.md,
+    },
+    metaRow: {
+      flexDirection: 'row',
+      gap: spacing.xl,
+    },
+    metaContent: {
+      gap: spacing.sm,
+    },
+    metaItem: {
+      gap: spacing.xs,
+    },
+    metaLabel: {
+      ...typography.overline,
+      color: theme.textTertiary,
+    },
+    metaValue: {
+      ...typography.headline,
+      color: theme.textPrimary,
+    },
+    backupCard: {
+      marginBottom: spacing.sm,
+      gap: spacing.md,
+    },
+    backupRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.md,
+    },
+    backupInfo: {
+      flex: 1,
+      gap: spacing.xs,
+    },
+    backupDate: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '600',
+    },
+    backupSize: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+    },
+    backupDetail: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+    },
+    emptyNotice: {
+      ...typography.footnote,
+      color: theme.textTertiary,
+    },
+    emptyText: {
+      ...typography.body,
+      color: theme.textSecondary,
+      lineHeight: 22,
+    },
+    successText: {
+      ...typography.footnote,
+      color: theme.success,
+      textAlign: 'center',
+      marginTop: spacing.sm,
+    },
+    errorText: {
+      ...typography.footnote,
+      color: theme.danger,
+      textAlign: 'center',
+      marginTop: spacing.sm,
+    },
+    buttonWrapper: {
+      marginTop: spacing.md,
+    },
+  });

@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
 import { typography } from '@/src/theme/typography';
 import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
@@ -19,29 +19,34 @@ function formatTimer(seconds: number): string {
 }
 
 export function TimerPill({ elapsedSeconds, isRunning }: TimerPillProps) {
+  const theme = useThemeColors();
   return (
-    <View style={[styles.pill, isRunning && styles.running]}>
-      <View style={[styles.dot, isRunning && styles.runningDot]} />
-      <Text style={styles.text}>{formatTimer(elapsedSeconds)}</Text>
+    <View
+      style={[
+        styles.pill,
+        {
+          backgroundColor: isRunning ? theme.accentSoft : theme.surfaceMuted,
+          borderColor: isRunning ? theme.accentBorder : theme.borderLight,
+        },
+      ]}
+    >
+      <View style={[styles.dot, { backgroundColor: isRunning ? theme.accent : theme.textTertiary }]} />
+      <Text style={[styles.text, { color: theme.textPrimary }]}>{formatTimer(elapsedSeconds)}</Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   pill: {
-    backgroundColor: colors.surfaceMuted,
     borderRadius: radius.full,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
     borderWidth: 1,
-    borderColor: colors.borderLight,
   },
-  running: { backgroundColor: colors.successSoft, borderColor: colors.successBorder },
-  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.textTertiary },
-  runningDot: { backgroundColor: colors.success },
-  text: { ...typography.headline, color: colors.textPrimary, fontVariant: ['tabular-nums'] },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  text: { ...typography.subhead, fontWeight: '700', fontVariant: ['tabular-nums'] },
 });

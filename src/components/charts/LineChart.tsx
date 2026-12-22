@@ -1,9 +1,9 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Polyline, Circle, Line, Text as SvgText } from 'react-native-svg';
+import Svg, { Polyline, Circle, Line, Text as SvgText, Defs, LinearGradient, Stop, Polygon } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
 
-import { colors } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
@@ -22,17 +22,25 @@ interface LineChartProps {
   emptyMessage?: string;
 }
 
-export function LineChart({ data, title, color = colors.primary, height = 160, unit = '', emptyMessage }: LineChartProps) {
+export function LineChart({ data, title, color, height = 160, unit = '', emptyMessage }: LineChartProps) {
   const { t } = useTranslation();
+  const theme = useThemeColors();
+  const resolvedColor = color ?? theme.primary;
+  const sanitizedTitle = title.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase() || 'chart';
+  const reactId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const gradientId = `line-gradient-${sanitizedTitle}-${reactId}`;
+
   if (data.length === 0) {
     return (
       <View style={styles.container}>
         <View style={styles.headerRow}>
-          <Text style={styles.title}>{title}</Text>
-          <Text style={styles.badge}>{t('chart.noData')}</Text>
+          <Text style={[styles.title, { color: theme.textPrimary }]}>{title}</Text>
+          <Text style={[styles.badge, { color: theme.textSecondary, backgroundColor: theme.surfaceMuted }]}>
+            {t('chart.noData')}
+          </Text>
         </View>
-        <View style={styles.emptyPanel}>
-          <Text style={styles.empty}>{emptyMessage ?? t('chart.logFewSessions')}</Text>
+        <View style={[styles.emptyPanel, { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight }]}>
+          <Text style={[styles.empty, { color: theme.textSecondary }]}>{emptyMessage ?? t('chart.logFewSessions')}</Text>
         </View>
       </View>
     );
@@ -56,38 +64,60 @@ export function LineChart({ data, title, color = colors.primary, height = 160, u
 
   const polylinePoints = points.map((p) => `${p.x},${p.y}`).join(' ');
   const lastPoint = points[points.length - 1];
+  const baselineY = padding.top + chartH;
+  const areaPoints = `${points[0].x},${baselineY} ${polylinePoints} ${lastPoint.x},${baselineY}`;
 
   return (
     <View style={styles.container}>
       <View style={styles.headerRow}>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={[styles.badge, { color }]}>{Math.round(lastPoint.value)}{unit}</Text>
+        <Text style={[styles.title, { color: theme.textPrimary }]}>{title}</Text>
+        <Text style={[styles.badge, { color: resolvedColor, backgroundColor: theme.surfaceMuted }]}>
+          {Math.round(lastPoint.value)}{unit}
+        </Text>
       </View>
       <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
-        <Line x1={padding.left} y1={padding.top} x2={padding.left + chartW} y2={padding.top} stroke={colors.divider} strokeWidth={1} strokeDasharray="4 6" />
-        <Line x1={padding.left} y1={padding.top + chartH / 2} x2={padding.left + chartW} y2={padding.top + chartH / 2} stroke={colors.divider} strokeWidth={1} strokeDasharray="4 6" />
+        <Defs>
+          <LinearGradient
+            id={gradientId}
+            x1={padding.left}
+            y1={padding.top}
+            x2={padding.left}
+            y2={baselineY}
+            gradientUnits="userSpaceOnUse"
+          >
+            <Stop offset="0" stopColor={resolvedColor} stopOpacity={0.18} />
+            <Stop offset="1" stopColor={resolvedColor} stopOpacity={0} />
+          </LinearGradient>
+        </Defs>
+        <Line x1={padding.left} y1={padding.top} x2={padding.left + chartW} y2={padding.top} stroke={theme.divider} strokeWidth={1} strokeDasharray="4 6" />
+        <Line x1={padding.left} y1={padding.top + chartH / 2} x2={padding.left + chartW} y2={padding.top + chartH / 2} stroke={theme.divider} strokeWidth={1} strokeDasharray="4 6" />
         {/* Y axis labels */}
-        <SvgText x={padding.left - 4} y={padding.top + 4} fontSize={10} fill={colors.textTertiary} textAnchor="end">
+        <SvgText x={padding.left - 4} y={padding.top + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
           {Math.round(maxVal)}{unit}
         </SvgText>
-        <SvgText x={padding.left - 4} y={padding.top + chartH + 4} fontSize={10} fill={colors.textTertiary} textAnchor="end">
+        <SvgText x={padding.left - 4} y={padding.top + chartH + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
           {Math.round(minVal)}{unit}
         </SvgText>
         {/* Baseline */}
-        <Line x1={padding.left} y1={padding.top + chartH} x2={padding.left + chartW} y2={padding.top + chartH} stroke={colors.borderLight} strokeWidth={1} />
+        <Line x1={padding.left} y1={baselineY} x2={padding.left + chartW} y2={baselineY} stroke={theme.borderLight} strokeWidth={1} />
+        {/* Area fill */}
+        <Polygon points={areaPoints} fill={`url(#${gradientId})`} />
         {/* Line */}
-        <Polyline points={polylinePoints} fill="none" stroke={color} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />
+        <Polyline points={polylinePoints} fill="none" stroke={resolvedColor} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />
         {/* End dot */}
-        <Circle cx={lastPoint.x} cy={lastPoint.y} r={7} fill={colors.surface} stroke={color} strokeWidth={3} />
+        <Circle cx={lastPoint.x} cy={lastPoint.y} r={8} fill={resolvedColor} fillOpacity={0.18} />
+        <Circle cx={lastPoint.x} cy={lastPoint.y} r={4.5} fill={resolvedColor} stroke={theme.surface} strokeWidth={2} />
         {/* X labels: first and last */}
-        <SvgText x={points[0].x} y={height - 4} fontSize={9} fill={colors.textTertiary} textAnchor="start">
+        <SvgText x={points[0].x} y={height - 4} fontSize={9} fill={theme.textTertiary} textAnchor="start">
           {data[0].label}
         </SvgText>
-        <SvgText x={lastPoint.x} y={height - 4} fontSize={9} fill={colors.textTertiary} textAnchor="end">
+        <SvgText x={lastPoint.x} y={height - 4} fontSize={9} fill={theme.textTertiary} textAnchor="end">
           {data[data.length - 1].label}
         </SvgText>
       </Svg>
-      <Text style={styles.latest}>{t('chart.latestSample', { label: data[data.length - 1].label })}</Text>
+      <Text style={[styles.latest, { color: theme.textSecondary }]}>
+        {t('chart.latestSample', { label: data[data.length - 1].label })}
+      </Text>
     </View>
   );
 }
@@ -95,9 +125,17 @@ export function LineChart({ data, title, color = colors.primary, height = 160, u
 const styles = StyleSheet.create({
   container: { marginBottom: spacing.md },
   headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, marginBottom: spacing.sm },
-  title: { ...typography.headline, color: colors.textPrimary, flex: 1 },
-  badge: { ...typography.footnote, color: colors.textSecondary, fontWeight: '800', backgroundColor: colors.surfaceMuted, borderRadius: radius.full, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden' },
-  emptyPanel: { backgroundColor: colors.surfaceMuted, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.borderLight, padding: spacing.lg },
-  empty: { ...typography.callout, color: colors.textSecondary, lineHeight: 20 },
-  latest: { ...typography.footnote, color: colors.textSecondary, marginTop: spacing.xs, fontWeight: '600' },
+  title: { ...typography.headline, flex: 1 },
+  badge: {
+    ...typography.footnote,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+    borderRadius: radius.full,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    overflow: 'hidden',
+  },
+  emptyPanel: { borderRadius: radius.lg, borderWidth: 1, padding: spacing.lg },
+  empty: { ...typography.callout, lineHeight: 20 },
+  latest: { ...typography.footnote, marginTop: spacing.xs, fontWeight: '600' },
 });

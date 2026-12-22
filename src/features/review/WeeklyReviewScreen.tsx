@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,7 +18,8 @@ import { getBodyweightByDateRange } from '@/src/repositories/analyticsRepository
 import { getWorkoutExercises, getWorkoutSets } from '@/src/repositories';
 import { isAIConfigured, requestWeeklyReview, type WeeklyReviewResponse } from '@/src/services/aiService';
 import type { WeeklyReview } from '@/src/domain/types';
-import { colors, spacing, typography } from '@/src/theme';
+import { spacing, typography } from '@/src/theme';
+import { useThemeColors } from '@/src/theme/colors';
 
 interface Props {
   initialPeriod?: { start: string; end: string };
@@ -29,6 +30,8 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const router = useRouter();
   const db = useDatabase();
   const insets = useSafeAreaInsets();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [isLoading, setIsLoading] = useState(false);
   const [review, setReview] = useState<WeeklyReviewResponse['data'] | null>(null);
   const [period, setPeriod] = useState<{ start: string; end: string } | null>(null);
@@ -305,7 +308,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
 
         {isLoading && (
           <Card style={styles.card}>
-            <ActivityIndicator color={colors.primary} />
+            <ActivityIndicator color={theme.primary} />
             <Text style={styles.loadingText}>{t('review.analyzing')}</Text>
           </Card>
         )}
@@ -429,63 +432,65 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
-  navBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.sm,
-    paddingBottom: spacing.sm,
-    backgroundColor: colors.background,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.divider,
-  },
-  backButton: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.sm,
-  },
-  backButtonText: {
-    ...typography.body,
-    color: colors.primary,
-    fontWeight: '600',
-  },
-  navTitle: {
-    flex: 1,
-    ...typography.headline,
-    color: colors.textPrimary,
-    textAlign: 'center',
-    paddingRight: spacing.lg,
-  },
-  content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset },
-  title: { ...typography.largeTitle, color: colors.textPrimary },
-  subtitle: { ...typography.body, color: colors.textSecondary, marginTop: spacing.xs, marginBottom: spacing.lg },
-  generatedText: { ...typography.footnote, color: colors.textTertiary, marginBottom: spacing.md },
-  card: { marginBottom: spacing.md },
-  loadingText: { ...typography.callout, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.sm },
-  bodyText: { ...typography.callout, color: colors.textPrimary, lineHeight: 20 },
-  liftRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs },
-  liftName: { ...typography.headline, color: colors.textPrimary },
-  trend: { ...typography.title2, color: colors.textSecondary },
-  trendUp: { color: colors.success },
-  trendDown: { color: colors.danger },
-  bullet: { ...typography.callout, color: colors.textPrimary, lineHeight: 22 },
-  suggestionRow: { marginBottom: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.borderLight, paddingBottom: spacing.sm },
-  suggestionType: { ...typography.caption, color: colors.primary, fontWeight: '700', textTransform: 'uppercase', marginBottom: 2 },
-  deloadStatus: { ...typography.headline, color: colors.success, marginBottom: spacing.xs },
-  deloadNeeded: { color: colors.warning },
-  emptyStateTitle: { ...typography.headline, color: colors.textPrimary, marginBottom: spacing.xs },
-  emptyStateActions: { marginTop: spacing.md, gap: spacing.sm },
-  // History section styles
-  segmentRow: { flexDirection: 'row', backgroundColor: colors.surfaceSecondary, borderRadius: 10, padding: 3 },
-  segment: { flex: 1, paddingVertical: spacing.sm, alignItems: 'center', borderRadius: 8 },
-  segmentActive: { backgroundColor: colors.primary },
-  segmentText: { ...typography.footnote, color: colors.textSecondary, fontWeight: '600' },
-  segmentTextActive: { color: '#fff' },
-  emptyText: { ...typography.callout, color: colors.textSecondary, lineHeight: 20 },
-  historyCard: { marginBottom: spacing.sm },
-  historyRow: { flexDirection: 'row', alignItems: 'center' },
-  historyPeriod: { ...typography.headline, color: colors.textPrimary },
-  historyDate: { ...typography.footnote, color: colors.textTertiary, marginTop: 2 },
-  historyActions: { flexDirection: 'row', gap: spacing.xs },
-});
+function createStyles(theme: ReturnType<typeof useThemeColors>) {
+  return StyleSheet.create({
+    safeArea: { flex: 1, backgroundColor: theme.background },
+    navBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: spacing.sm,
+      paddingBottom: spacing.sm,
+      backgroundColor: theme.background,
+      borderBottomWidth: 1,
+      borderBottomColor: theme.divider,
+    },
+    backButton: {
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: spacing.sm,
+    },
+    backButtonText: {
+      ...typography.body,
+      color: theme.primary,
+      fontWeight: '600',
+    },
+    navTitle: {
+      flex: 1,
+      ...typography.headline,
+      color: theme.textPrimary,
+      textAlign: 'center',
+      paddingRight: spacing.lg,
+    },
+    content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset },
+    title: { ...typography.largeTitle, color: theme.textPrimary },
+    subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.xs, marginBottom: spacing.lg },
+    generatedText: { ...typography.footnote, color: theme.textTertiary, marginBottom: spacing.md },
+    card: { marginBottom: spacing.md },
+    loadingText: { ...typography.callout, color: theme.textSecondary, textAlign: 'center', marginTop: spacing.sm },
+    bodyText: { ...typography.callout, color: theme.textPrimary, lineHeight: 20 },
+    liftRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs },
+    liftName: { ...typography.headline, color: theme.textPrimary },
+    trend: { ...typography.title2, color: theme.textSecondary },
+    trendUp: { color: theme.success },
+    trendDown: { color: theme.danger },
+    bullet: { ...typography.callout, color: theme.textPrimary, lineHeight: 22 },
+    suggestionRow: { marginBottom: spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.borderLight, paddingBottom: spacing.sm },
+    suggestionType: { ...typography.caption, color: theme.primary, fontWeight: '700', textTransform: 'uppercase', marginBottom: 2 },
+    deloadStatus: { ...typography.headline, color: theme.success, marginBottom: spacing.xs },
+    deloadNeeded: { color: theme.warning },
+    emptyStateTitle: { ...typography.headline, color: theme.textPrimary, marginBottom: spacing.xs },
+    emptyStateActions: { marginTop: spacing.md, gap: spacing.sm },
+    // History section styles
+    segmentRow: { flexDirection: 'row', backgroundColor: theme.surfaceSecondary, borderRadius: 10, padding: 3 },
+    segment: { flex: 1, paddingVertical: spacing.sm, alignItems: 'center', borderRadius: 8 },
+    segmentActive: { backgroundColor: theme.primary },
+    segmentText: { ...typography.footnote, color: theme.textSecondary, fontWeight: '600' },
+    segmentTextActive: { color: theme.primaryText },
+    emptyText: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
+    historyCard: { marginBottom: spacing.sm },
+    historyRow: { flexDirection: 'row', alignItems: 'center' },
+    historyPeriod: { ...typography.headline, color: theme.textPrimary },
+    historyDate: { ...typography.footnote, color: theme.textTertiary, marginTop: 2 },
+    historyActions: { flexDirection: 'row', gap: spacing.xs },
+  });
+}

@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 
@@ -13,6 +13,9 @@ interface SectionHeaderProps {
 }
 
 export function SectionHeader({ title, eyebrow, subtitle, action, trailing }: SectionHeaderProps) {
+  const theme = useThemeColors();
+  const styles = createStyles(theme);
+
   return (
     <View style={styles.container}>
       <View style={styles.copy}>
@@ -23,7 +26,11 @@ export function SectionHeader({ title, eyebrow, subtitle, action, trailing }: Se
       <View style={styles.actions}>
         {trailing}
         {action && (
-          <Pressable onPress={action.onPress} accessibilityRole="button">
+          <Pressable
+            onPress={action.onPress}
+            accessibilityRole="button"
+            style={styles.actionButton}
+          >
             <Text style={styles.action}>{action.text}</Text>
           </Pressable>
         )}
@@ -32,28 +39,39 @@ export function SectionHeader({ title, eyebrow, subtitle, action, trailing }: Se
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-  },
-  copy: { flex: 1, paddingRight: spacing.md },
-  eyebrow: { ...typography.overline, color: colors.primary, marginBottom: 2 },
-  title: {
-    ...typography.headline,
-    color: colors.textPrimary,
-  },
-  subtitle: { ...typography.footnote, color: colors.textSecondary, marginTop: 2, lineHeight: 18 },
-  action: {
-    ...typography.subhead,
-    color: colors.primary,
-  },
-  actions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-});
+function createStyles(theme: ReturnType<typeof useThemeColors>) {
+  return StyleSheet.create({
+    container: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      paddingHorizontal: 2,
+      paddingTop: spacing.md,
+      paddingBottom: spacing.xs,
+    },
+    copy: { flex: 1, paddingRight: spacing.md },
+    eyebrow: { ...typography.overline, color: theme.textSecondary, marginBottom: 2 },
+    title: {
+      fontSize: 19,
+      fontWeight: '700',
+      letterSpacing: -0.3,
+      color: theme.textPrimary,
+    },
+    subtitle: { ...typography.footnote, color: theme.textSecondary, marginTop: 2, lineHeight: 18 },
+    actionButton: {
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingLeft: spacing.sm,
+    },
+    action: {
+      ...typography.subhead,
+      color: theme.accent,
+      fontWeight: '700',
+    },
+    actions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+  });
+}

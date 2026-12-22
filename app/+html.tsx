@@ -19,8 +19,8 @@ export default function Root({ children }: { children: ReactNode }) {
 
         {/* PWA manifest */}
         <link rel="manifest" href="/manifest.json" />
-        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F6FA" />
-        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#05070B" />
+        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F3F6FC" />
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080B14" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="IronBase" />
@@ -43,8 +43,10 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background-color: #F4F6FA;
+  background-color: #F3F6FC;
   color-scheme: light dark;
+  -webkit-font-smoothing: antialiased;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
 html,
 body,
@@ -53,23 +55,24 @@ body,
   height: 100%;
 }
 @media (prefers-color-scheme: dark) {
-  html,
-  body {
-    background-color: #05070B;
+  html:not(.powerlog-light),
+  html:not(.powerlog-light) body {
+    background-color: #080B14;
   }
 }
 html.powerlog-dark,
 html.powerlog-dark body {
-  background-color: #05070B;
+  background-color: #080B14;
 }`;
 
 const initialColorSchemeScript = `
 (function() {
   try {
-    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      document.documentElement.classList.add('powerlog-dark');
-      document.documentElement.style.colorScheme = 'dark';
-    }
+    var saved = window.localStorage && window.localStorage.getItem('ironbase-theme-mode');
+    var isDark = saved === 'dark' || (saved !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.classList.toggle('powerlog-dark', isDark);
+    document.documentElement.classList.toggle('powerlog-light', saved === 'light');
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
   } catch (error) {}
 })();`;
 
@@ -77,8 +80,11 @@ const runtimeScripts = `
 var colorSchemeQuery = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
 if (colorSchemeQuery) {
   var syncColorSchemeClass = function(event) {
-    var isDark = event && typeof event.matches === 'boolean' ? event.matches : colorSchemeQuery.matches;
+    var saved = null;
+    try { saved = window.localStorage && window.localStorage.getItem('ironbase-theme-mode'); } catch (e) {}
+    var isDark = saved === 'dark' ? true : saved === 'light' ? false : (event && typeof event.matches === 'boolean' ? event.matches : colorSchemeQuery.matches);
     document.documentElement.classList.toggle('powerlog-dark', isDark);
+    document.documentElement.classList.toggle('powerlog-light', saved === 'light');
     document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
   };
   syncColorSchemeClass();

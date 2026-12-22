@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useThemeColors } from '@/src/theme/colors';
@@ -6,6 +6,7 @@ import i18n from '@/src/i18n';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 import { radius } from '@/src/theme/radius';
+import { ExerciseDemoModal, ExerciseMediaThumb } from './ExerciseMediaPreview';
 
 const categoryLabelsZh: Record<string, string> = {
   barbell: '杠铃',
@@ -51,6 +52,7 @@ interface ExerciseCardProps {
   headerAction?: React.ReactNode;
   children?: React.ReactNode;
   plannedStatusTone?: 'default' | 'warning' | 'success';
+  liftFamily?: string;
 }
 
 type Theme = ReturnType<typeof useThemeColors>;
@@ -67,10 +69,12 @@ export function ExerciseCard({
   headerAction,
   children,
   plannedStatusTone = 'default',
+  liftFamily,
 }: ExerciseCardProps) {
   const { t } = useTranslation();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const [showDemo, setShowDemo] = useState(false);
   const isZh = !!i18n.language?.startsWith('zh');
 
   const normalizeTag = (value: string) => value.trim().toLowerCase().replace(/\s+/g, '_');
@@ -87,6 +91,8 @@ export function ExerciseCard({
     if (translated && translated !== `muscleGroups.${key}`) return translated;
     return muscleLabelsZh[key] ?? value;
   };
+
+  const localizedMuscles = muscleGroups?.map(localizeMuscle) ?? [];
 
   const hasZh = Boolean(exerciseNameZh?.trim());
   const zhIsPrimary = isZh && hasZh;
@@ -115,6 +121,16 @@ export function ExerciseCard({
         accessibilityRole="button"
         accessibilityLabel={`${primaryName} ${isExpanded ? t('exerciseCard.collapse') : t('exerciseCard.expand')}`}
       >
+        <View style={styles.thumbWrap}>
+          <ExerciseMediaThumb
+            nameEn={exerciseNameEn}
+            liftFamily={liftFamily}
+            size={52}
+            showPlayBadge
+            onPress={() => setShowDemo(true)}
+          />
+        </View>
+
         <View style={styles.headerLeft}>
           {(category || muscleGroups?.length) && (
             <View style={styles.metaRow}>
@@ -154,6 +170,15 @@ export function ExerciseCard({
       </Pressable>
 
       {isExpanded && <View style={styles.body}>{children}</View>}
+
+      <ExerciseDemoModal
+        visible={showDemo}
+        onClose={() => setShowDemo(false)}
+        nameEn={exerciseNameEn}
+        nameZh={exerciseNameZh}
+        liftFamily={liftFamily}
+        muscleTags={localizedMuscles}
+      />
     </View>
   );
 }
@@ -179,6 +204,7 @@ const createStyles = (theme: Theme) =>
       padding: spacing.md,
       minHeight: 70,
     },
+    thumbWrap: { marginRight: spacing.md },
     headerLeft: { flex: 1 },
     headerRight: { alignItems: 'flex-end', marginLeft: spacing.md },
     metaRow: {
@@ -189,9 +215,9 @@ const createStyles = (theme: Theme) =>
     },
     metaPill: {
       ...typography.caption,
-      color: theme.primary,
+      color: theme.textPrimary,
       fontWeight: '800',
-      backgroundColor: theme.primarySoft,
+      backgroundColor: theme.surfaceMuted,
       borderRadius: radius.full,
       paddingHorizontal: spacing.sm,
       paddingVertical: 2,
@@ -237,7 +263,7 @@ const createStyles = (theme: Theme) =>
     planSuccess: { color: theme.success },
     progress: {
       ...typography.headline,
-      color: theme.primary,
+      color: theme.textPrimary,
       backgroundColor: theme.primarySoft,
       borderRadius: radius.full,
       paddingHorizontal: spacing.sm,

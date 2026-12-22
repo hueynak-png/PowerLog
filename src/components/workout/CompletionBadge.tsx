@@ -1,7 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { colors } from '@/src/theme/colors';
-import { radius } from '@/src/theme/radius';
+import { useThemeColors } from '@/src/theme/colors';
 
 interface CompletionBadgeProps {
   completed: boolean;
@@ -9,9 +8,21 @@ interface CompletionBadgeProps {
 }
 
 export function CompletionBadge({ completed, size = 'md' }: CompletionBadgeProps) {
+  const theme = useThemeColors();
   const dim = size === 'sm' ? 24 : 32;
   return (
-    <View style={[styles.circle, { width: dim, height: dim, borderRadius: dim / 2 }, completed && styles.completed]}>
+    <View
+      style={[
+        styles.circle,
+        {
+          width: dim,
+          height: dim,
+          borderRadius: dim / 2,
+          borderColor: completed ? theme.success : theme.borderStrong,
+          backgroundColor: completed ? theme.success : 'transparent',
+        },
+      ]}
+    >
       {completed && <Text style={[styles.check, size === 'sm' && styles.checkSm]}>✓</Text>}
     </View>
   );
@@ -19,10 +30,10 @@ export function CompletionBadge({ completed, size = 'md' }: CompletionBadgeProps
 
 const styles = StyleSheet.create({
   circle: {
-    borderWidth: 2, borderColor: colors.border,
-    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  completed: { backgroundColor: colors.success, borderColor: colors.success },
   check: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
   checkSm: { fontSize: 12 },
 });

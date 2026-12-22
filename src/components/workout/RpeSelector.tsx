@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 import { radius } from '@/src/theme/radius';
@@ -14,29 +14,39 @@ interface RpeSelectorProps {
   required?: boolean;
 }
 
-function getRpeColor(rpe: number): string {
-  if (rpe <= 7) return colors.rpeLow;
-  if (rpe <= 8.5) return colors.rpeMedium;
-  return colors.rpeHigh;
+function getRpeColor(rpe: number, theme: ColorPalette): string {
+  if (rpe <= 7) return theme.rpeLow;
+  if (rpe <= 8.5) return theme.rpeMedium;
+  return theme.rpeHigh;
 }
 
 export function RpeSelector({ value, onChange, required }: RpeSelectorProps) {
   const { t } = useTranslation();
+  const theme = useThemeColors();
   return (
     <View style={styles.container}>
-      <Text style={[styles.label, required && styles.labelRequired]}>{required ? t('rpeSelector.rpeRequired') : t('common.rpe')}</Text>
+      <Text style={[styles.label, { color: required ? theme.warning : theme.textSecondary }]}>
+        {required ? t('rpeSelector.rpeRequired') : t('common.rpe')}
+      </Text>
       <View style={styles.grid}>
         {RPE_VALUES.map((rpe) => {
           const isSelected = value === rpe;
-          const rpeColor = getRpeColor(rpe);
+          const rpeColor = getRpeColor(rpe, theme);
           return (
             <Pressable
               key={rpe}
               onPress={() => onChange(rpe)}
+              hitSlop={4}
               accessibilityLabel={t('rpeSelector.rpeValue', { rpe })}
-              style={[styles.chip, isSelected && { backgroundColor: rpeColor, borderColor: rpeColor }]}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: isSelected ? rpeColor : theme.surfaceMuted,
+                  borderColor: isSelected ? rpeColor : theme.borderLight,
+                },
+              ]}
             >
-              <Text style={[styles.chipText, isSelected && styles.chipTextSelected]}>
+              <Text style={[styles.chipText, { color: isSelected ? '#FFFFFF' : theme.textPrimary }, isSelected && styles.chipTextSelected]}>
                 {Number.isInteger(rpe) ? rpe : rpe.toFixed(1)}
               </Text>
             </Pressable>
@@ -49,14 +59,17 @@ export function RpeSelector({ value, onChange, required }: RpeSelectorProps) {
 
 const styles = StyleSheet.create({
   container: { marginVertical: spacing.sm },
-  label: { ...typography.footnote, color: colors.textSecondary, marginBottom: spacing.xs, fontWeight: '700' },
-  labelRequired: { color: colors.warning },
+  label: { ...typography.footnote, marginBottom: spacing.xs, fontWeight: '700' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   chip: {
-    minWidth: 42, height: 38, borderRadius: radius.full,
-    backgroundColor: colors.surfaceMuted, alignItems: 'center', justifyContent: 'center',
-    paddingHorizontal: spacing.sm, borderWidth: 1, borderColor: colors.borderLight,
+    minWidth: 44,
+    height: 40,
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
+    borderWidth: 1,
   },
-  chipText: { ...typography.callout, color: colors.textPrimary },
-  chipTextSelected: { color: '#FFFFFF', fontWeight: '600' },
+  chipText: { ...typography.subhead, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  chipTextSelected: { fontWeight: '700' },
 });

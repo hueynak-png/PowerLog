@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { ExerciseMediaThumb } from '@/src/components/workout/ExerciseMediaPreview';
 import type { Exercise } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { getAllExercises } from '@/src/repositories/exerciseRepository';
@@ -273,6 +274,14 @@ export function ExercisePickerModal({
                         pressed && styles.itemPressed,
                       ]}
                     >
+                      <View style={styles.thumbWrap}>
+                        <ExerciseMediaThumb
+                          nameEn={exercise.nameEn}
+                          liftFamily={exercise.liftFamily}
+                          size={46}
+                        />
+                      </View>
+
                       <View style={styles.itemText}>
                         <Text style={styles.name} numberOfLines={1}>
                           {primaryName}
@@ -408,6 +417,9 @@ const createStyles = (theme: ColorPalette) =>
     },
     pressed: {
       opacity: 0.7,
+    },
+    thumbWrap: {
+      marginRight: spacing.md,
     },
     itemText: {
       flex: 1,
