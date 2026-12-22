@@ -47,7 +47,6 @@
     "cf:dev": "npm run build:web && npm --prefix backend run dev",
     "cf:deploy": "npm run build:web && npm --prefix backend run deploy",
     "cf:deploy:preview": "npm run build:web && npm --prefix backend exec wrangler deploy -- --env preview",
-    "check:vercel-functions": "node scripts/check-vercel-dynamic-functions.mjs",
     "typecheck": "tsc --noEmit",
     "test": "jest"
   },
