@@ -8,29 +8,20 @@ import {
   clearedSessionCookie,
   jsonResponse,
   methodNotAllowed,
-  secretsMatch,
 } from '../lib/webAuth';
+import {
+  DEFAULT_GEMINI_FLASH_MODEL,
+  DEFAULT_GEMINI_PRO_MODEL,
+} from '../services/gemini';
 import { aiRoutes } from './ai';
 import { syncRoutes } from './sync';
-import {
-  AckConflictError,
-  createChatGPTPlanSyncService,
-  DurableStorageUnavailableError,
-  IdempotencyConflictError,
-  InvalidPlanError,
-  SyncPlanNotFoundError,
-} from '../chatgptPlanSync/service';
-import {
-  D1ChatGPTPlanInboxStorage,
-  D1InboxIdempotencyConflictError,
-  D1InboxStorageError,
-} from '../services/chatgptPlanInboxStorage';
 
 type AppEnv = { Bindings: Env };
 
 export const webApiRoutes = new Hono<AppEnv>();
 
 const MAX_AI_BODY_BYTES = 512 * 1024;
+const MAX_SHEETS_BACKUP_BYTES = 2 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
 
 const AI_ENDPOINTS: readonly string[] = [
@@ -64,14 +55,6 @@ const optionalExecutionCtx = (c: Context<AppEnv>): ExecutionContext | undefined 
     return c.executionCtx;
   } catch {
     return undefined;
-  }
-};
-
-const readRequiredJson = async (c: Context<AppEnv>): Promise<unknown> => {
-  try {
-    return await c.req.json();
-  } catch {
-    throw new InvalidPlanError('request', 'request body must be valid JSON');
   }
 };
 
@@ -113,42 +96,6 @@ const readBodyWithLimit = async (
     offset += chunk.byteLength;
   }
   return body;
-};
-
-const planSyncService = (c: Context<AppEnv>) => {
-  const db = c.env.SYNC_DB;
-  if (!db) throw new DurableStorageUnavailableError();
-  return createChatGPTPlanSyncService({
-    storage: new D1ChatGPTPlanInboxStorage(db),
-  });
-};
-
-const syncFailure = (status: number, code: string, message: string, path?: string): Response =>
-  jsonResponse({ success: false, error: { code, message, ...(path ? { path } : {}) } }, status);
-
-const unauthorized = (): Response =>
-  jsonResponse({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }, 401);
-
-const planSyncErrorResponse = (error: unknown): Response => {
-  if (error instanceof InvalidPlanError) {
-    return syncFailure(400, error.code, error.message, error.path);
-  }
-  if (
-    error instanceof IdempotencyConflictError ||
-    error instanceof D1InboxIdempotencyConflictError
-  ) {
-    return syncFailure(409, 'IDEMPOTENCY_CONFLICT', error.message);
-  }
-  if (error instanceof SyncPlanNotFoundError) {
-    return syncFailure(404, 'SYNC_NOT_FOUND', error.message);
-  }
-  if (error instanceof AckConflictError) {
-    return syncFailure(409, 'ACK_CONFLICT', error.message);
-  }
-  if (error instanceof DurableStorageUnavailableError || error instanceof D1InboxStorageError) {
-    return syncFailure(503, 'DURABLE_STORAGE_UNAVAILABLE', 'ChatGPT plan inbox durable storage is not configured');
-  }
-  return syncFailure(503, 'SYNC_UNAVAILABLE', 'ChatGPT plan inbox is temporarily unavailable');
 };
 
 const dispatchSync = async (
@@ -268,6 +215,28 @@ webApiRoutes.all('/auth/session', async (c) => {
   );
 });
 
+webApiRoutes.all('/ai/status', async (c) => {
+  if (c.req.method !== 'GET') return methodNotAllowed('GET');
+
+  const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
+  if (!auth.authenticated) {
+    return jsonResponse(
+      { error: auth.reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason: auth.reason },
+      auth.reason === 'forbidden_email' ? 403 : 401,
+    );
+  }
+
+  return jsonResponse(
+    {
+      configured: Boolean(c.env.GEMINI_API_KEY?.trim()),
+      provider: 'google-ai-studio',
+      proModel: c.env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
+      flashModel: c.env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
+    },
+    200,
+  );
+});
+
 webApiRoutes.all('/ai/:endpoint', async (c) => {
   if (c.req.method !== 'POST') return methodNotAllowed('POST');
 
@@ -315,135 +284,116 @@ webApiRoutes.all('/sync/snapshot/latest/download', (c) =>
   dispatchSync(c, 'GET', '/snapshot/latest/download'),
 );
 
-webApiRoutes.all('/sync/chatgpt/plans', async (c) => {
-  if (c.req.method !== 'POST') return methodNotAllowed('POST');
-
-  const writeSecret = c.env.CHATGPT_SYNC_WRITE_SECRET;
-  const authorization = c.req.header('authorization') ?? '';
-  if (!writeSecret || !(await secretsMatch(authorization, `Bearer ${writeSecret}`))) {
-    return unauthorized();
-  }
-
-  const idempotencyKey = c.req.header('idempotency-key')?.trim();
-  if (!idempotencyKey || idempotencyKey.length < 1 || idempotencyKey.length > 512) {
-    return syncFailure(400, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key is required');
-  }
-
-  try {
-    const service = planSyncService(c);
-    const result = await service.receive(await readRequiredJson(c), idempotencyKey);
-    const { record } = result;
-
-    return jsonResponse(
-      {
-        success: true,
-        syncId: record.syncId,
-        status: record.status,
-        planName:
-          record.payload.kind === 'raw_plan_text'
-            ? record.payload.planName
-            : record.payload.request.plan.name,
-        weekCount:
-          record.payload.kind === 'raw_plan_text'
-            ? record.payload.durationWeeks
-            : record.payload.request.plan.weeks.length,
-        idempotent: result.idempotent,
-      },
-      result.idempotent ? 200 : 201,
-    );
-  } catch (error) {
-    return planSyncErrorResponse(error);
-  }
-});
-
-const authorizeChatGPTPlanRead = async (
-  c: Context<AppEnv>,
-): Promise<{ ok: true } | { ok: false; response: Response }> => {
-  const access = await verifyCloudflareAccessRequest(c.req.raw, c.env);
-  if (access.authenticated) return { ok: true };
-
-  const syncCode = c.req.header('x-ironbase-sync-code') ?? '';
-  if (
-    c.env.IRONBASE_PERSONAL_SYNC_CODE &&
-    (await secretsMatch(syncCode, c.env.IRONBASE_PERSONAL_SYNC_CODE))
-  ) {
-    return { ok: true };
-  }
-
-  if (access.reason === 'forbidden_email') {
-    return { ok: false, response: syncFailure(403, 'FORBIDDEN', 'Forbidden') };
-  }
-
-  return { ok: false, response: unauthorized() };
-};
-
-webApiRoutes.all('/sync/chatgpt/plans/pending', async (c) => {
+webApiRoutes.all('/backup/sheets/status', async (c) => {
   if (c.req.method !== 'GET') return methodNotAllowed('GET');
 
-  const auth = await authorizeChatGPTPlanRead(c);
-  if (!auth.ok) return auth.response;
-
-  try {
-    const service = planSyncService(c);
-    const records = await service.listPending();
-    const items = records.map((record) =>
-      record.payload.kind === 'raw_plan_text'
-        ? {
-            kind: 'raw_plan_text' as const,
-            syncId: record.syncId,
-            sourcePlanId: record.sourcePlanId,
-            createdAt: record.createdAt,
-            status: record.status,
-            planName: record.payload.planName,
-            durationWeeks: record.payload.durationWeeks,
-            planText: record.payload.planText,
-          }
-        : {
-            kind: 'structured_plan' as const,
-            syncId: record.syncId,
-            sourcePlanId: record.sourcePlanId,
-            createdAt: record.createdAt,
-            status: record.status,
-            plan: record.payload.request.plan,
-          },
+  const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
+  if (!auth.authenticated) {
+    return jsonResponse(
+      { error: auth.reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason: auth.reason },
+      auth.reason === 'forbidden_email' ? 403 : 401,
     );
-
-    return jsonResponse({ success: true, items }, 200);
-  } catch (error) {
-    return planSyncErrorResponse(error);
   }
+
+  return jsonResponse(
+    {
+      configured: Boolean(c.env.GOOGLE_SHEETS_WEBHOOK_URL?.trim()),
+    },
+    200,
+  );
 });
 
-webApiRoutes.all('/sync/chatgpt/plans/:syncId/ack', async (c) => {
+webApiRoutes.all('/backup/sheets', async (c) => {
   if (c.req.method !== 'POST') return methodNotAllowed('POST');
 
-  const auth = await authorizeChatGPTPlanRead(c);
-  if (!auth.ok) return auth.response;
-
-  const rawSyncId = c.req.param('syncId') ?? '';
-  let syncId = rawSyncId;
-  try {
-    syncId = decodeURIComponent(rawSyncId);
-  } catch {
-    return syncFailure(404, 'SYNC_NOT_FOUND', 'Plan sync record was not found');
+  const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
+  if (!auth.authenticated) {
+    return jsonResponse(
+      { error: auth.reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason: auth.reason },
+      auth.reason === 'forbidden_email' ? 403 : 401,
+    );
   }
 
+  const webhookUrl = c.env.GOOGLE_SHEETS_WEBHOOK_URL?.trim();
+  if (!webhookUrl) {
+    return jsonResponse(
+      { error: 'Google Sheets backup webhook is not configured yet (set GOOGLE_SHEETS_WEBHOOK_URL)' },
+      503,
+    );
+  }
+
+  const rawBytes = await readBodyWithLimit(c.req.raw, MAX_SHEETS_BACKUP_BYTES);
+  if (!rawBytes) {
+    return jsonResponse({ error: 'Backup payload is too large' }, 413);
+  }
+
+  let parsedPayload: Record<string, unknown>;
   try {
-    const service = planSyncService(c);
-    const result = await service.acknowledge(syncId, await readRequiredJson(c));
+    const decoded = new TextDecoder().decode(rawBytes);
+    const parsed = JSON.parse(decoded);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse({ error: 'Invalid backup payload' }, 400);
+    }
+    parsedPayload = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const outboundBody = JSON.stringify({
+    ...parsedPayload,
+    ...(c.env.GOOGLE_SHEETS_WEBHOOK_TOKEN?.trim()
+      ? { token: c.env.GOOGLE_SHEETS_WEBHOOK_TOKEN.trim() }
+      : {}),
+  });
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30_000);
+
+  try {
+    const response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: outboundBody,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    const text = await response.text();
+    let result: Record<string, unknown> = {};
+    try {
+      const json = JSON.parse(text);
+      if (json && typeof json === 'object' && !Array.isArray(json)) {
+        result = json as Record<string, unknown>;
+      }
+    } catch {
+      result = { raw: text.slice(0, 240) };
+    }
+
+    if (!response.ok || result.ok === false) {
+      const errorMessage =
+        typeof result.error === 'string' && result.error
+          ? result.error
+          : `Google Sheets webhook failed (${response.status})`;
+      return jsonResponse({ error: errorMessage }, 502);
+    }
 
     return jsonResponse(
       {
         success: true,
-        syncId: result.record.syncId,
-        status: result.record.status,
-        localPlanId: result.record.localPlanId,
-        savedWeekCount: result.record.savedWeekCount,
-        idempotent: result.idempotent,
+        syncedAt: new Date().toISOString(),
+        ...result,
       },
       200,
     );
   } catch (error) {
-    return planSyncErrorResponse(error);
+    if (error instanceof Error && error.name === 'AbortError') {
+      return jsonResponse({ error: 'Google Sheets backup timed out' }, 504);
+    }
+    return jsonResponse(
+      { error: error instanceof Error ? error.message : 'Google Sheets backup failed' },
+      502,
+    );
+  } finally {
+    clearTimeout(timeoutId);
   }
 });

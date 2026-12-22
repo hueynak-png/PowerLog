@@ -2,15 +2,15 @@ import type { Context } from 'hono';
 import type { ZodType } from 'zod';
 
 import type { Env } from '../index';
-import type { AIProvider, ChatMessage } from '../services/deepseek';
+import type { AIProvider, ChatMessage } from '../services/gemini';
 
 export interface AIHandlerConfig<T = any> {
   schema: ZodType<T>;
-  createProvider: (apiKey: string) => AIProvider;
+  createProvider: (apiKey: string, env: Env) => AIProvider;
   buildPrompt: (data: T) => ChatMessage[];
   chatOptions?: { temperature?: number; maxTokens?: number };
   transformResponse?: (content: any) => any;
-  envKey: 'DEEPSEEK_API_KEY';
+  envKey: 'GEMINI_API_KEY';
 }
 
 const MAX_REQUEST_BODY_BYTES = 512 * 1024;
@@ -163,19 +163,19 @@ export const createAIHandler = <T = any>(config: AIHandlerConfig<T>) => {
       return c.json({ error: 'Invalid request', details: parsed.error.issues }, 400);
     }
 
-    const apiKey = c.env[config.envKey] as unknown as string;
+    const apiKey = c.env[config.envKey];
     if (!apiKey || apiKey.trim().length === 0) {
-      return c.json({ error: 'AI service is not configured' }, 503);
+      return c.json({ error: 'Google AI Studio (GEMINI_API_KEY) is not configured' }, 503);
     }
 
-    const provider = config.createProvider(apiKey);
+    const provider = config.createProvider(apiKey.trim(), c.env);
     const messages = config.buildPrompt(parsed.data as T);
 
     try {
       const response = await provider.chat(messages, config.chatOptions ?? {});
       const content = parseAIResponse(response.content);
       const data = config.transformResponse ? config.transformResponse(content) : content;
-      return c.json({ success: true, data, usage: response.usage });
+      return c.json({ success: true, data, model: response.model, usage: response.usage });
     } catch (error) {
       console.error('ai_request_failed', {
         envKey: config.envKey,

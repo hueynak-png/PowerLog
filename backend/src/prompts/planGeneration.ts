@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../services/deepseek';
+import type { ChatMessage } from '../services/gemini';
 
 export const buildPlanGenerationPrompt = (data: {
   goalType: 'hypertrophy' | 'strength' | 'maintenance' | 'powerbuilding';

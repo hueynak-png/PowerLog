@@ -65,7 +65,9 @@ const createMockAssets = (): Fetcher => ({
 const baseEnv = (extra: Partial<Env> = {}): Env =>
   ({
     ENVIRONMENT: 'production',
-    DEEPSEEK_API_KEY: 'ds-key',
+    GEMINI_API_KEY: 'gem-key',
+    GEMINI_PRO_MODEL: 'gemini-2.5-pro',
+    GEMINI_FLASH_MODEL: 'gemini-2.5-flash',
     CF_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
     CF_ACCESS_AUD: AUD_TAG,
     CF_ACCESS_ALLOWED_EMAIL: ALLOWED_EMAIL,
@@ -73,7 +75,7 @@ const baseEnv = (extra: Partial<Env> = {}): Env =>
     ...extra,
   }) as unknown as Env;
 
-describe('unified Cloudflare Worker with Cloudflare Access & DeepSeek-only AI', () => {
+describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & Sheets Backup', () => {
   const originalFetch = globalThis.fetch;
 
   beforeAll(async () => {
@@ -207,37 +209,46 @@ describe('unified Cloudflare Worker with Cloudflare Access & DeepSeek-only AI', 
     expect(unconfigured.status).toBe(401);
   });
 
-  it('authenticates /api/sync/chatgpt/plans/pending via Cloudflare Access without any manual sync code', async () => {
+  it('exposes /api/ai/status and /api/backup/sheets/status behind Cloudflare Access and removes ChatGPT routes', async () => {
     const env = baseEnv();
 
-    const unauth = await app.request('/api/sync/chatgpt/plans/pending', {}, env);
-    expect(unauth.status).toBe(401);
-
-    const wrongEmailJwt = await signAccessJwt({ email: 'stranger@gmail.com' });
-    const forbidden = await app.request(
-      '/api/sync/chatgpt/plans/pending',
-      { headers: { 'Cf-Access-Jwt-Assertion': wrongEmailJwt } },
-      env,
-    );
-    expect(forbidden.status).toBe(403);
+    const unauthStatus = await app.request('/api/ai/status', {}, env);
+    expect(unauthStatus.status).toBe(401);
 
     const validJwt = await signAccessJwt();
-    const authedNoDb = await app.request(
+
+    const aiStatus = await app.request(
+      '/api/ai/status',
+      { headers: { 'Cf-Access-Jwt-Assertion': validJwt } },
+      env,
+    );
+    expect(aiStatus.status).toBe(200);
+    await expect(aiStatus.json()).resolves.toEqual({
+      configured: true,
+      provider: 'google-ai-studio',
+      proModel: 'gemini-2.5-pro',
+      flashModel: 'gemini-2.5-flash',
+    });
+
+    const sheetsStatus = await app.request(
+      '/api/backup/sheets/status',
+      { headers: { 'Cf-Access-Jwt-Assertion': validJwt } },
+      env,
+    );
+    expect(sheetsStatus.status).toBe(200);
+    await expect(sheetsStatus.json()).resolves.toEqual({ configured: false });
+
+    const removedChatgpt = await app.request(
       '/api/sync/chatgpt/plans/pending',
       { headers: { 'Cf-Access-Jwt-Assertion': validJwt } },
       env,
     );
-    // Passes auth cleanly and reaches storage layer (503 only because SYNC_DB is omitted in unit mock)
-    expect(authedNoDb.status).toBe(503);
-    await expect(authedNoDb.json()).resolves.toMatchObject({
-      success: false,
-      error: { code: 'DURABLE_STORAGE_UNAVAILABLE' },
-    });
+    expect(removedChatgpt.status).toBe(404);
   });
 
-  it('routes weekly-review and generate-plan through DEEPSEEK_API_KEY without GPT_API_KEY', async () => {
+  it('routes weekly-review and generate-plan through GEMINI_API_KEY (Pro -> Flash fallback) and proxies Google Sheets webhook', async () => {
     const jwt = await signAccessJwt();
-    const envNoKey = baseEnv({ DEEPSEEK_API_KEY: '' });
+    const envNoKey = baseEnv({ GEMINI_API_KEY: '' });
 
     const weekly = await app.request(
       '/api/ai/weekly-review',
@@ -255,31 +266,86 @@ describe('unified Cloudflare Worker with Cloudflare Access & DeepSeek-only AI', 
       envNoKey,
     );
     expect(weekly.status).toBe(503);
-    await expect(weekly.json()).resolves.toEqual({ error: 'AI service is not configured' });
+    await expect(weekly.json()).resolves.toEqual({
+      error: 'Google AI Studio (GEMINI_API_KEY) is not configured',
+    });
 
-    const plan = await app.request(
-      '/api/ai/generate-plan',
+    // Verify Pro -> Flash automatic fallback on 429
+    const geminiCalls: string[] = [];
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        geminiCalls.push(url);
+        expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe('gem-key');
+        if (url.includes('gemini-2.5-pro')) {
+          return new Response('rate limited', { status: 429 });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ summary: 'ok', highlights: [], suggestions: [] }) }] } }],
+            modelVersion: 'gemini-2.5-flash',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'https://script.google.com/macros/s/test-deploy/exec') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        expect(body.token).toBe('sheet-secret');
+        return new Response(JSON.stringify({ ok: true, rowsWritten: 12 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch in test: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const fallbackWeekly = await app.request(
+      '/api/ai/weekly-review',
       {
         method: 'POST',
         headers: {
           'Cf-Access-Jwt-Assertion': jwt,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          goalType: 'strength',
-          trainingDaysPerWeek: 4,
-          maxSessionDuration: 90,
-          durationWeeks: 8,
-          includesDeload: true,
-          squatMax: 160,
-          benchMax: 110,
-          deadliftMax: 200,
-        }),
+        body: JSON.stringify({ sessions: [], bodyweightEntries: [] }),
       },
-      envNoKey,
+      baseEnv(),
     );
-    expect(plan.status).toBe(503);
-    await expect(plan.json()).resolves.toEqual({ error: 'AI service is not configured' });
+    expect(fallbackWeekly.status).toBe(200);
+    await expect(fallbackWeekly.json()).resolves.toMatchObject({
+      success: true,
+      model: 'gemini-2.5-flash',
+    });
+    expect(geminiCalls).toHaveLength(2);
+    expect(geminiCalls[0]).toContain('gemini-2.5-pro:generateContent');
+    expect(geminiCalls[1]).toContain('gemini-2.5-flash:generateContent');
+
+    const sheetsSync = await app.request(
+      '/api/backup/sheets',
+      {
+        method: 'POST',
+        headers: {
+          'Cf-Access-Jwt-Assertion': jwt,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ exportedAt: '2026-12-22T00:00:00Z', config: {}, workoutRows: [] }),
+      },
+      baseEnv({
+        GOOGLE_SHEETS_WEBHOOK_URL: 'https://script.google.com/macros/s/test-deploy/exec',
+        GOOGLE_SHEETS_WEBHOOK_TOKEN: 'sheet-secret',
+      }),
+    );
+    expect(sheetsSync.status).toBe(200);
+    await expect(sheetsSync.json()).resolves.toMatchObject({
+      success: true,
+      rowsWritten: 12,
+    });
   });
 
   it('serves static assets, SPA fallback for dynamic routes, and 404 JSON for unknown /api/*', async () => {

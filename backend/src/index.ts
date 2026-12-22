@@ -4,28 +4,26 @@ import { cors } from 'hono/cors';
 import { jsonResponse } from './lib/webAuth';
 import { authMiddleware } from './middleware/auth';
 import { aiRoutes } from './routes/ai';
-import { chatgptActionRoutes } from './routes/chatgptAction';
-import { chatgptPlanInboxRoutes } from './routes/chatgptPlanInbox';
 import { syncRoutes } from './routes/sync';
 import { webApiRoutes } from './routes/webApi';
 
 export interface Env {
-  DEEPSEEK_API_KEY: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_PRO_MODEL?: string;
+  GEMINI_FLASH_MODEL?: string;
+  GEMINI_API_BASE_URL?: string;
   AUTH_TOKEN?: string;
-  CHATGPT_SYNC_WRITE_SECRET?: string;
-  CHATGPT_SYNC_INTERNAL_SECRET?: string;
   ENVIRONMENT: string;
   SYNC_DB: D1Database;
   SYNC_SNAPSHOTS: R2Bucket;
   ALLOWED_ORIGIN?: string;
-  DEEPSEEK_BASE_URL?: string;
-  DEEPSEEK_MODEL?: string;
   ASSETS?: Fetcher;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   CF_ACCESS_ALLOWED_EMAIL?: string;
   IRONBASE_SYNC_RECOVERY_KEY?: string;
-  IRONBASE_PERSONAL_SYNC_CODE?: string;
+  GOOGLE_SHEETS_WEBHOOK_URL?: string;
+  GOOGLE_SHEETS_WEBHOOK_TOKEN?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -76,8 +74,6 @@ app.use('/ai/*', authMiddleware);
 app.route('/ai', aiRoutes);
 
 app.route('/sync', syncRoutes);
-app.route('/sync/chatgpt/plans', chatgptPlanInboxRoutes);
-app.route('/api/actions', chatgptActionRoutes);
 app.route('/api', webApiRoutes);
 
 app.all('/api/*', () => jsonResponse({ error: 'Not found' }, 404));

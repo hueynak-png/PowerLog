@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { useTranslation } from 'react-i18next';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Button, Card, NumberField, SectionHeader } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, NumberField, SectionHeader } from '@/src/components/ui';
 import type { BodyweightEntry, LiftType } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { addBodyweightEntry, getBodyweightByDate, getLatestBodyweight, updateBodyweightEntry } from '@/src/repositories';
@@ -117,16 +117,19 @@ export function SettingsScreen() {
 
   if (!db) {
     return (
-      <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator color={theme.primary} />
-          <Text style={styles.loadingText}>{t('common.loading')}</Text>
-        </View>
-      </SafeAreaView>
+      <GeminiBackdrop>
+        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator color={theme.primary} />
+            <Text style={styles.loadingText}>{t('common.loading')}</Text>
+          </View>
+        </SafeAreaView>
+      </GeminiBackdrop>
     );
   }
 
   return (
+    <GeminiBackdrop>
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={[styles.hero, { paddingTop: insets.top }]}>
@@ -198,6 +201,7 @@ export function SettingsScreen() {
         <AboutAndVersionSection />
       </ScrollView>
     </SafeAreaView>
+    </GeminiBackdrop>
   );
 }
 
@@ -205,7 +209,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
   StyleSheet.create({
     safeArea: {
       flex: 1,
-      backgroundColor: theme.background,
+      backgroundColor: 'transparent',
     },
     content: {
       padding: spacing.lg,

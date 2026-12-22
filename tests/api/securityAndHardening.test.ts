@@ -5,7 +5,6 @@ import { describe, expect, it } from '@jest/globals';
 import app, { type Env } from '../../backend/src/index';
 import type { PlannedSet } from '../../src/domain/types';
 import { calculateE1rmBrzycki } from '../../src/lib/e1rm';
-import { parseCanonicalChatGPTPlanText } from '../../src/services/parseCanonicalChatGPTPlanText';
 import {
   buildAdjustmentSummary,
   sanitizeAndApplyAdjustments,
@@ -141,22 +140,5 @@ describe('fatigue adjustment hardening', () => {
 
     expect(summary).toContain('0.0%');
     expect(summary).not.toContain('+0.0%');
-  });
-});
-
-describe('parseCanonicalChatGPTPlanText hardening', () => {
-  it('throws when the same week contains duplicate Day 1 sections', () => {
-    const planText = [
-      'Plan: Duplicate Day Regression',
-      'DurationWeeks: 1',
-      'Week 1',
-      'WeekPhase: accumulation',
-      'Day 1 | Upper',
-      'Exercise: Back Squat',
-      'Set: warmup | sets=1 | reps=5 | rpe=8',
-      'Day 1 | Lower',
-    ].join('\n');
-
-    expect(() => parseCanonicalChatGPTPlanText(planText)).toThrow(/Day 1 重复/);
   });
 });

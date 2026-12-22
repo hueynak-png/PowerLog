@@ -9,7 +9,25 @@ import { buildWorkoutSuggestionPrompt, buildNutritionTagsPrompt } from '../promp
 import { buildWeeklyReviewPrompt } from '../prompts/weeklyReview';
 import { buildPlanGenerationPrompt } from '../prompts/planGeneration';
 import { buildPlanParsePrompt } from '../prompts/planParse';
-import { createDeepSeekProvider } from '../services/deepseek';
+import {
+  createGeminiProvider,
+  DEFAULT_GEMINI_FLASH_MODEL,
+  DEFAULT_GEMINI_PRO_MODEL,
+} from '../services/gemini';
+
+const createFlashProvider = (apiKey: string, env: Env) =>
+  createGeminiProvider(apiKey, {
+    baseUrl: env.GEMINI_API_BASE_URL,
+    model: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
+  });
+
+const createProProvider = (apiKey: string, env: Env) =>
+  createGeminiProvider(apiKey, {
+    baseUrl: env.GEMINI_API_BASE_URL,
+    model: env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
+    fallbackModel: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
+    timeoutMs: 90_000,
+  });
 
 export const aiRoutes = new Hono<{ Bindings: Env }>();
 
@@ -132,62 +150,62 @@ const weeklyReviewSchema = z.object({
 /**
  * POST /ai/session-summary
  * Generate AI summary for a completed workout session.
- * Provider: DeepSeek
+ * Provider: Google AI Studio (Gemini Flash)
  */
 aiRoutes.post('/session-summary', createAIHandler({
   schema: sessionSummarySchema,
-  createProvider: createDeepSeekProvider,
+  createProvider: createFlashProvider,
   buildPrompt: buildSessionSummaryPrompt,
-  chatOptions: { temperature: 0.6 },
-  envKey: 'DEEPSEEK_API_KEY',
+  chatOptions: { temperature: 0.5, maxTokens: 2048 },
+  envKey: 'GEMINI_API_KEY',
 }));
 
 aiRoutes.post('/daily-strength-analysis', createAIHandler({
   schema: dailyStrengthAnalysisSchema,
-  createProvider: createDeepSeekProvider,
+  createProvider: createProProvider,
   buildPrompt: buildDailyStrengthAnalysisPrompt,
-  chatOptions: { temperature: 0.45, maxTokens: 3000 },
-  envKey: 'DEEPSEEK_API_KEY',
+  chatOptions: { temperature: 0.45, maxTokens: 4096 },
+  envKey: 'GEMINI_API_KEY',
 }));
 
 /**
  * POST /ai/workout-suggestion
  * Get AI suggestion during workout for next set.
- * Provider: DeepSeek
+ * Provider: Google AI Studio (Gemini Flash)
  */
 aiRoutes.post('/workout-suggestion', createAIHandler({
   schema: workoutSuggestionSchema,
-  createProvider: createDeepSeekProvider,
+  createProvider: createFlashProvider,
   buildPrompt: buildWorkoutSuggestionPrompt,
-  chatOptions: { temperature: 0.5, maxTokens: 500 },
-  envKey: 'DEEPSEEK_API_KEY',
+  chatOptions: { temperature: 0.45, maxTokens: 600 },
+  envKey: 'GEMINI_API_KEY',
 }));
 
 /**
  * POST /ai/nutrition-tags
  * Generate AI tags for nutrition entry.
- * Provider: DeepSeek
+ * Provider: Google AI Studio (Gemini Flash)
  */
 aiRoutes.post('/nutrition-tags', createAIHandler({
   schema: nutritionTagsSchema,
-  createProvider: createDeepSeekProvider,
+  createProvider: createFlashProvider,
   buildPrompt: buildNutritionTagsPrompt,
-  chatOptions: { temperature: 0.4, maxTokens: 200 },
+  chatOptions: { temperature: 0.35, maxTokens: 300 },
   transformResponse: (content) => ({ tags: content }),
-  envKey: 'DEEPSEEK_API_KEY',
+  envKey: 'GEMINI_API_KEY',
 }));
 
 /**
  * POST /ai/weekly-review
  * Generate weekly training review and suggestions.
- * Provider: DeepSeek
+ * Provider: Google AI Studio (Gemini Pro with Flash fallback)
  */
 aiRoutes.post('/weekly-review', createAIHandler({
   schema: weeklyReviewSchema,
-  createProvider: createDeepSeekProvider,
+  createProvider: createProProvider,
   buildPrompt: buildWeeklyReviewPrompt,
-  chatOptions: { temperature: 0.7, maxTokens: 3000 },
-  envKey: 'DEEPSEEK_API_KEY',
+  chatOptions: { temperature: 0.6, maxTokens: 4096 },
+  envKey: 'GEMINI_API_KEY',
 }));
 
 // --- Plan Generation ---
@@ -215,15 +233,14 @@ const planGenerationSchema = z.object({
 
 /**
  * POST /ai/generate-plan
- * Generate a complete training program using DeepSeek.
- * Provider: DeepSeek
+ * Generate a complete training program using Google AI Studio (Gemini Pro).
  */
 aiRoutes.post('/generate-plan', createAIHandler({
   schema: planGenerationSchema,
-  createProvider: createDeepSeekProvider,
+  createProvider: createProProvider,
   buildPrompt: buildPlanGenerationPrompt,
-  chatOptions: { temperature: 0.7, maxTokens: 8000 },
-  envKey: 'DEEPSEEK_API_KEY',
+  chatOptions: { temperature: 0.6, maxTokens: 8192 },
+  envKey: 'GEMINI_API_KEY',
 }));
 
 // --- Plan Parsing ---
@@ -234,13 +251,13 @@ const planParseSchema = z.object({
 
 /**
  * POST /ai/parse-plan
- * Parse a free-text training plan (pasted from external AI) into structured JSON.
- * Provider: DeepSeek (faster response for structured parsing)
+ * Parse a free-text training plan into structured JSON.
+ * Provider: Google AI Studio (Gemini Flash)
  */
 aiRoutes.post('/parse-plan', createAIHandler({
   schema: planParseSchema,
-  createProvider: createDeepSeekProvider,
+  createProvider: createFlashProvider,
   buildPrompt: buildPlanParsePrompt,
-  chatOptions: { temperature: 0.1, maxTokens: 8000 },
-  envKey: 'DEEPSEEK_API_KEY',
+  chatOptions: { temperature: 0.1, maxTokens: 8192 },
+  envKey: 'GEMINI_API_KEY',
 }));

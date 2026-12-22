@@ -216,7 +216,7 @@
     "aiNotConfiguredProgram": "AI Not Configured",
     "importExternalPlan": "Import External Plan",
     "importPlanTitle": "Import External AI Plan",
-    "importPlanDescription": "Paste a training plan from ChatGPT, Claude, or any AI assistant below.",
+    "importPlanDescription": "Paste a training plan from Gemini, a spreadsheet, or any external source below.",
     "pastePlanText": "Paste plan text",
     "pastePlanPlaceholder": "Paste your AI-generated training plan here...",
     "parsePlan": "Parse Plan",
@@ -558,7 +558,7 @@
     "pickDayHint": "Choose which day you want to start from",
     "noTrainingDays": "No training days available",
     "noTrainingDaysHint": "Please generate a full program first or choose another program.",
-    "importPlanHint": "Paste a plan from ChatGPT, Claude, or other AI",
+    "importPlanHint": "Paste a plan from Gemini, a spreadsheet, or any external source",
     "importPlanDescription": "AI can parse free-text training plans into structured weeks, days, and exercises ready for your library."
   },
   "route": {

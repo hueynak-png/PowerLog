@@ -4,7 +4,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, type Href } from 'expo-router';
 
-import { Button, Card, SectionHeader } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, SectionHeader } from '@/src/components/ui';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import {
@@ -226,6 +226,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   };
 
   return (
+    <GeminiBackdrop>
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <View style={[styles.navBar, { paddingTop: insets.top }]}>
         <Pressable
@@ -429,18 +430,19 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         </View>
       </ScrollView>
     </SafeAreaView>
+    </GeminiBackdrop>
   );
 }
 
 function createStyles(theme: ReturnType<typeof useThemeColors>) {
   return StyleSheet.create({
-    safeArea: { flex: 1, backgroundColor: theme.background },
+    safeArea: { flex: 1, backgroundColor: 'transparent' },
     navBar: {
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: spacing.sm,
       paddingBottom: spacing.sm,
-      backgroundColor: theme.background,
+      backgroundColor: 'transparent',
       borderBottomWidth: 1,
       borderBottomColor: theme.divider,
     },

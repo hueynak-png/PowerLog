@@ -113,6 +113,8 @@ export function GeminiBackdrop({ children, style }: GeminiBackdropProps) {
       backgroundImage: isDark ? DARK_AURA : LIGHT_AURA,
       backgroundRepeat: 'no-repeat',
       backgroundSize: 'cover',
+      animation: 'geminiAuraDrift 16s ease-in-out infinite',
+      willChange: 'transform, opacity',
       pointerEvents: 'none',
     } as unknown as ViewStyle;
   }, [isDark]);
@@ -182,8 +184,11 @@ export function GeminiGlassCard({
           },
           isWeb
             ? ({
-                backgroundImage:
-                  'linear-gradient(135deg, rgba(66, 133, 244, 0.48), rgba(139, 114, 248, 0.42), rgba(217, 101, 112, 0.34))',
+                backgroundImage: isDark
+                  ? 'linear-gradient(135deg, rgba(96, 165, 250, 0.56), rgba(167, 139, 250, 0.48), rgba(244, 114, 182, 0.42), rgba(96, 165, 250, 0.52))'
+                  : 'linear-gradient(135deg, rgba(66, 133, 244, 0.52), rgba(139, 114, 248, 0.46), rgba(217, 101, 112, 0.38), rgba(66, 133, 244, 0.48))',
+                backgroundSize: '220% 220%',
+                animation: 'geminiPrismShift 10s ease-in-out infinite',
               } as unknown as ViewStyle)
             : null,
           style,

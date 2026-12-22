@@ -5,7 +5,7 @@ import { useRouter, type Href } from 'expo-router';
 
 import { BarChart } from '@/src/components/charts/BarChart';
 import { LineChart } from '@/src/components/charts/LineChart';
-import { Button, Card, MetricCard, SectionHeader } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, MetricCard, SectionHeader } from '@/src/components/ui';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import {
   getBodyweightTrend,
@@ -95,12 +95,14 @@ export function AnalyticsScreen() {
 
   if (!db || isLoading) {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.loading}>
-          <ActivityIndicator color={theme.primary} />
-          <Text style={styles.loadingText}>{t('common.loadingAnalytics')}</Text>
-        </View>
-      </SafeAreaView>
+      <GeminiBackdrop>
+        <SafeAreaView style={styles.safeArea}>
+          <View style={styles.loading}>
+            <ActivityIndicator color={theme.primary} />
+            <Text style={styles.loadingText}>{t('common.loadingAnalytics')}</Text>
+          </View>
+        </SafeAreaView>
+      </GeminiBackdrop>
     );
   }
 
@@ -121,6 +123,7 @@ export function AnalyticsScreen() {
   };
 
   return (
+    <GeminiBackdrop>
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={[styles.hero, { paddingTop: insets.top }]}>
@@ -287,12 +290,13 @@ export function AnalyticsScreen() {
         </Card>
       </ScrollView>
     </SafeAreaView>
+    </GeminiBackdrop>
   );
 }
 
 const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
   StyleSheet.create({
-    safeArea: { flex: 1, backgroundColor: theme.background },
+    safeArea: { flex: 1, backgroundColor: 'transparent' },
     content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 24, gap: spacing.md },
     loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
     loadingText: { ...typography.subhead, color: theme.textSecondary },

@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter, type Href } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Button, Card, SectionHeader } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, SectionHeader } from '@/src/components/ui';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import {
   getBackupMeta,
@@ -201,17 +201,20 @@ export function BackupRecoveryScreen() {
 
   if (!db) {
     return (
-      <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-        {topNav}
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator color={theme.primary} />
-          <Text style={styles.loadingText}>{t('common.loading')}</Text>
-        </View>
-      </SafeAreaView>
+      <GeminiBackdrop>
+        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+          {topNav}
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator color={theme.primary} />
+            <Text style={styles.loadingText}>{t('common.loading')}</Text>
+          </View>
+        </SafeAreaView>
+      </GeminiBackdrop>
     );
   }
 
   return (
+    <GeminiBackdrop>
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       {topNav}
       <ScrollView
@@ -300,6 +303,7 @@ export function BackupRecoveryScreen() {
         </View>
       </ScrollView>
     </SafeAreaView>
+    </GeminiBackdrop>
   );
 }
 
@@ -307,7 +311,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
   StyleSheet.create({
     safeArea: {
       flex: 1,
-      backgroundColor: theme.background,
+      backgroundColor: 'transparent',
     },
     topNav: {
       flexDirection: 'row',

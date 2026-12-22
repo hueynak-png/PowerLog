@@ -216,7 +216,7 @@
     "aiNotConfiguredProgram": "AI 未配置",
     "importExternalPlan": "导入外部计划",
     "importPlanTitle": "导入外部 AI 计划",
-    "importPlanDescription": "在下方粘贴来自 ChatGPT、Claude 或其他 AI 助手生成的训练计划。",
+    "importPlanDescription": "在下方粘贴来自 Gemini、表格或其他工具生成的训练计划文本。",
     "pastePlanText": "粘贴计划文本",
     "pastePlanPlaceholder": "在此粘贴 AI 生成的训练计划…",
     "parsePlan": "解析计划",
@@ -558,7 +558,7 @@
     "pickDayHint": "选择你希望从哪一天开始执行该计划",
     "noTrainingDays": "该计划暂无可用训练日",
     "noTrainingDaysHint": "请先生成完整计划，或选择其他计划。",
-    "importPlanHint": "粘贴来自 ChatGPT、Claude 或其他 AI 的训练计划",
+    "importPlanHint": "粘贴来自 Gemini、表格或其他外部计划文本",
     "importPlanDescription": "AI 可将自由文本训练计划解析为结构化周数、训练日和动作，直接存入计划库。"
   },
   "route": {

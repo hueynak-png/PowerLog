@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../services/deepseek';
+import type { ChatMessage } from '../services/gemini';
 
 /**
  * Prompt for weekly training review.

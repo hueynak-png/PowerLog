@@ -1,6 +1,6 @@
 import React, { useId, useMemo } from 'react';
 import { Platform, StyleSheet, Text, View, type ViewStyle } from 'react-native';
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import Svg, { Defs, Ellipse, LinearGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useThemeColors } from '@/src/theme/colors';
 import { radius, spacing, typography } from '@/src/theme';
@@ -11,6 +11,8 @@ export type IpfPlate = {
   stroke: string;
   height: number;
   width: number;
+  textColor: string;
+  label?: string;
 };
 
 export type IpfPlateLoad = {
@@ -21,20 +23,23 @@ export type IpfPlateLoad = {
 };
 
 const IPF_PLATES: readonly IpfPlate[] = [
-  { kg: 25, color: '#C82820', stroke: '#961A14', height: 70, width: 13 },
-  { kg: 20, color: '#1A56B8', stroke: '#103B85', height: 70, width: 12 },
-  { kg: 15, color: '#D49B1A', stroke: '#9E700B', height: 62, width: 11 },
-  { kg: 10, color: '#1D7A4C', stroke: '#125333', height: 54, width: 10 },
-  { kg: 5, color: '#F2F4F8', stroke: '#B4BDCC', height: 44, width: 8 },
-  { kg: 2.5, color: '#252A36', stroke: '#0F172A', height: 36, width: 7 },
-  { kg: 1.25, color: '#9AA4B4', stroke: '#64748B', height: 28, width: 6 },
+  { kg: 25, color: '#C82820', stroke: '#961A14', height: 74, width: 15, textColor: '#FFFFFF', label: '25' },
+  { kg: 20, color: '#1A56B8', stroke: '#103B85', height: 74, width: 14, textColor: '#FFFFFF', label: '20' },
+  { kg: 15, color: '#D49B1A', stroke: '#9E700B', height: 65, width: 13, textColor: '#1E293B', label: '15' },
+  { kg: 10, color: '#1D7A4C', stroke: '#125333', height: 56, width: 12, textColor: '#FFFFFF', label: '10' },
+  { kg: 5, color: '#F2F4F8', stroke: '#B4BDCC', height: 46, width: 8.5, textColor: '#0F172A', label: undefined },
+  { kg: 2.5, color: '#252A36', stroke: '#0F172A', height: 38, width: 7, textColor: '#FFFFFF', label: undefined },
+  { kg: 1.25, color: '#9AA4B4', stroke: '#64748B', height: 30, width: 6, textColor: '#1E293B', label: undefined },
 ];
 
 const MAX_PLATES_PER_SIDE = 10;
 const EPSILON = 1e-9;
-const KNURL_X: readonly number[] = [18, 30, 42, 54, 66, 78, 90, 102];
-const FIRST_PLATE_X = 135;
-const PLATE_GAP = 2;
+const KNURL_BANDS = [
+  { start: 16, end: 52 },
+  { start: 68, end: 104 },
+] as const;
+const FIRST_PLATE_X = 128;
+const PLATE_GAP = 1.8;
 const PLATE_CENTER_Y = 44;
 
 export function calculateIpfPlates(totalKg: number, barKg = 20): IpfPlateLoad {
@@ -96,12 +101,13 @@ export function BarbellPlateVisualizer({
 }: BarbellPlateVisualizerProps) {
   const scheme = useColorScheme() ?? 'light';
   const isDark = scheme === 'dark';
-  const gradientId = `steel-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const theme = useThemeColors();
+  const textColor = theme.textPrimary;
+  const mutedColor = theme.textSecondary;
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const shaftGradId = `shaft-${uid}`;
+  const sleeveGradId = `sleeve-${uid}`;
   const accent = accentColor ?? '#C82820';
-
-  const theme = useThemeColors() as unknown as Record<string, string | undefined>;
-  const textColor = theme.text ?? theme.foreground ?? (isDark ? '#F8FAFC' : '#0F172A');
-  const mutedColor = theme.textSecondary ?? theme.textMuted ?? theme.muted ?? (isDark ? '#94A3B8' : '#64748B');
 
   const result = useMemo(
     () => (weightKg == null ? null : calculateIpfPlates(weightKg, barKg)),
@@ -169,61 +175,190 @@ export function BarbellPlateVisualizer({
         </View>
       )}
 
-      <Svg width="100%" height={compact ? 72 : 84} viewBox="0 0 320 88">
+      <Svg width="100%" height={compact ? 84 : 96} viewBox="0 0 320 96">
         <Defs>
-          <LinearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor={isDark ? '#9AA4B4' : '#E2E8F0'} />
-            <Stop offset="0.35" stopColor={isDark ? '#6B7686' : '#B9C3D0'} />
-            <Stop offset="0.62" stopColor={isDark ? '#3B4352' : '#8A95A6'} />
-            <Stop offset="1" stopColor={isDark ? '#222835' : '#6B7686'} />
+          <LinearGradient id={shaftGradId} x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor={isDark ? '#AAB4C4' : '#EDF1F7'} />
+            <Stop offset="0.28" stopColor={isDark ? '#6E7A8C' : '#B8C2D0'} />
+            <Stop offset="0.6" stopColor={isDark ? '#3C4658' : '#7E8A9C'} />
+            <Stop offset="1" stopColor={isDark ? '#1F2634' : '#5F6B7E'} />
+          </LinearGradient>
+          <LinearGradient id={sleeveGradId} x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor={isDark ? '#D4DCE8' : '#FFFFFF'} />
+            <Stop offset="0.22" stopColor={isDark ? '#9AA6B8' : '#DCE3EC'} />
+            <Stop offset="0.52" stopColor={isDark ? '#5B677A' : '#AEB9C7'} />
+            <Stop offset="0.82" stopColor={isDark ? '#303A4B' : '#7B8799'} />
+            <Stop offset="1" stopColor={isDark ? '#171D2A' : '#536070'} />
           </LinearGradient>
         </Defs>
 
-        <Rect x={6} y={40} width={116} height={8} rx={4} fill={isDark ? '#3B4352' : '#9AA4B4'} />
-        {KNURL_X.map((markX) => (
-          <Rect
-            key={markX}
-            x={markX}
-            y={40}
-            width={2}
-            height={8}
-            fill={isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.16)'}
-          />
-        ))}
-        <Rect x={122} y={26} width={10} height={36} rx={3} fill={isDark ? '#4A5262' : '#7C8798'} />
-        <Rect x={132} y={36} width={178} height={16} rx={4} fill={`url(#${gradientId})`} />
+        <Ellipse
+          cx={172}
+          cy={87}
+          rx={118}
+          ry={5}
+          fill={isDark ? 'rgba(0,0,0,0.42)' : 'rgba(15,23,42,0.09)'}
+        />
+
+        <Rect x={120} y={38} width={196} height={12} rx={6} fill={`url(#${sleeveGradId})`} />
+        <Rect
+          x={122}
+          y={39}
+          width={192}
+          height={1.2}
+          rx={0.6}
+          fill={isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.68)'}
+        />
+
+        <Rect x={8} y={40} width={112} height={8} rx={4} fill={`url(#${shaftGradId})`} />
+        <Rect
+          x={9}
+          y={40.6}
+          width={110}
+          height={1}
+          rx={0.5}
+          fill={isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.55)'}
+        />
+
+        {KNURL_BANDS.map((band) => {
+          const tickCount = Math.floor((band.end - band.start) / 3);
+          return (
+            <React.Fragment key={`knurl-${band.start}`}>
+              <Rect
+                x={band.start}
+                y={40}
+                width={band.end - band.start}
+                height={8}
+                rx={2}
+                fill={isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'}
+              />
+              {Array.from({ length: tickCount }).map((_, index) => {
+                const tickX = band.start + 2 + index * 3;
+                const lightTick = index % 2 === 0;
+                return (
+                  <Rect
+                    key={`${band.start}-tick-${index}`}
+                    x={tickX}
+                    y={40.5}
+                    width={lightTick ? 1 : 0.6}
+                    height={7}
+                    rx={0.3}
+                    fill={
+                      lightTick
+                        ? isDark
+                          ? 'rgba(255,255,255,0.20)'
+                          : 'rgba(15,23,42,0.18)'
+                        : isDark
+                          ? 'rgba(0,0,0,0.24)'
+                          : 'rgba(255,255,255,0.34)'
+                    }
+                  />
+                );
+              })}
+            </React.Fragment>
+          );
+        })}
+
+        <Rect
+          x={114}
+          y={27}
+          width={14}
+          height={34}
+          rx={4}
+          fill={isDark ? '#3B4459' : '#6B7686'}
+          stroke={isDark ? '#56627A' : '#4B5568'}
+          strokeWidth={0.8}
+        />
+        <Rect x={114.9} y={28} width={1.6} height={32} rx={0.8} fill="rgba(255,255,255,0.32)" />
+        <Rect x={126.6} y={28} width={1.2} height={32} rx={0.6} fill="rgba(0,0,0,0.22)" />
 
         {laidOut.map((plate, index) => (
           <React.Fragment key={`${plate.kg}-${index}`}>
+            <Rect
+              x={plate.x + plate.width}
+              y={plate.y + 2}
+              width={2}
+              height={plate.height - 4}
+              fill="rgba(0,0,0,0.18)"
+            />
             <Rect
               x={plate.x}
               y={plate.y}
               width={plate.width}
               height={plate.height}
-              rx={2}
+              rx={2.5}
               fill={plate.color}
               stroke={plate.stroke}
               strokeWidth={1}
             />
             <Rect
-              x={plate.x + 1.5}
-              y={plate.y + 3}
-              width={2}
-              height={plate.height - 6}
-              fill="rgba(255,255,255,0.28)"
+              x={plate.x + 1.1}
+              y={plate.y + 2}
+              width={1.7}
+              height={plate.height - 4}
+              rx={0.85}
+              fill="rgba(255,255,255,0.22)"
             />
+            <Rect
+              x={plate.x + 2.4}
+              y={plate.y + plate.height - 2.2}
+              width={Math.max(0, plate.width - 3.2)}
+              height={1.4}
+              rx={0.7}
+              fill="rgba(0,0,0,0.14)"
+            />
+            {plate.label ? (
+              <SvgText
+                x={plate.x + plate.width / 2}
+                y={PLATE_CENTER_Y + 3}
+                fontSize={7.5}
+                fontWeight="800"
+                fill={plate.textColor}
+                textAnchor="middle"
+              >
+                {plate.label}
+              </SvgText>
+            ) : null}
           </React.Fragment>
         ))}
 
         <Rect
           x={collarX}
-          y={31}
-          width={10}
-          height={26}
-          rx={2}
-          fill={isDark ? '#525C6E' : '#8792A4'}
+          y={27}
+          width={12}
+          height={34}
+          rx={3}
+          fill={isDark ? '#2A3142' : '#3B4459'}
+          stroke={isDark ? '#56627A' : '#4A556B'}
+          strokeWidth={0.8}
         />
-        <Rect x={collarX + 2} y={33} width={6} height={4} rx={1.5} fill={accent} />
+        <Rect
+          x={collarX + 1}
+          y={28.2}
+          width={1.5}
+          height={31.6}
+          rx={0.75}
+          fill="rgba(255,255,255,0.18)"
+        />
+        <Rect
+          x={collarX + 3.7}
+          y={38.5}
+          width={4.6}
+          height={11}
+          rx={2.3}
+          fill={isDark ? '#D7DFEA' : '#EEF2F7'}
+          stroke="#8B96A8"
+          strokeWidth={0.5}
+        />
+        <Rect x={collarX + 7.3} y={31} width={4.4} height={4.4} rx={1.4} fill={accent} />
+        <Rect
+          x={collarX + 7.8}
+          y={31.6}
+          width={3.4}
+          height={1.2}
+          rx={0.6}
+          fill="rgba(255,255,255,0.38)"
+        />
       </Svg>
 
       <View style={styles.footer}>

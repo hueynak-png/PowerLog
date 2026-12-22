@@ -31,9 +31,6 @@ export const assertCompleteImportedPlan = (data: ImportedPlanData): void => {
   }
 };
 
-export const chatGPTSyncMarker = (syncId: string): string => `[IronBase ChatGPT Sync: ${syncId}]`;
-export const isChatGPTSyncImport = (program: Program, syncId: string): boolean => program.description?.includes(chatGPTSyncMarker(syncId)) ?? false;
-
 export const saveImportedPlan = async (db: PowerLogDatabase, data: ImportedPlanData, options: { source?: ProgramSource; descriptionSuffix?: string } = {}): Promise<Program> => {
   assertCompleteImportedPlan(data);
   let saved!: Program;

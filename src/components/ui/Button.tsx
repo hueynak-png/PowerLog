@@ -68,11 +68,13 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
     variant === 'primary' && isWeb && !showDisabledStyle
       ? ({
           backgroundImage: isDark
-            ? 'linear-gradient(135deg, #93C5FD 0%, #C4B5FD 58%, #E9D5FF 100%)'
-            : 'linear-gradient(135deg, #1967D2 0%, #4F6AF5 58%, #7C5CFA 100%)',
+            ? 'linear-gradient(135deg, #93C5FD 0%, #C4B5FD 50%, #F0ABFC 100%)'
+            : 'linear-gradient(135deg, #1967D2 0%, #4F6AF5 50%, #8B5CF6 100%)',
+          backgroundSize: '200% 200%',
+          animation: 'geminiPrismShift 9s ease-in-out infinite',
           boxShadow: isDark
-            ? '0 8px 22px rgba(138, 180, 248, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.45)'
-            : '0 8px 20px rgba(25, 103, 210, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+            ? '0 8px 22px rgba(138, 180, 248, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
+            : '0 8px 22px rgba(25, 103, 210, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.30)',
         } as unknown as ViewStyle)
       : undefined;
 

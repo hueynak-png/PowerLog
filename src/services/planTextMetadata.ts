@@ -1,5 +1,39 @@
 import type { ImportedPlanData } from './importedPlanService';
-import { canonicalChatGPTSetRole } from './chatgptPlanAdapter';
+
+type PlanSetRole =
+  | 'warmup'
+  | 'top_single'
+  | 'top_set'
+  | 'backoff'
+  | 'volume'
+  | 'technique'
+  | 'speed'
+  | 'accessory'
+  | 'amrap'
+  | 'deload';
+
+const SET_ROLE_LABELS: Record<PlanSetRole, string> = {
+  warmup: 'Warm-up',
+  top_single: 'Top Single',
+  top_set: 'Top Set',
+  backoff: 'Back-off',
+  volume: 'Volume',
+  technique: 'Technique',
+  speed: 'Speed',
+  accessory: 'Accessory',
+  amrap: 'AMRAP',
+  deload: 'Deload',
+};
+
+const normalizedSetRole = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+const canonicalSetRole = (value?: string): PlanSetRole | undefined => {
+  if (!value?.trim()) return undefined;
+  const target = normalizedSetRole(value);
+  return (Object.keys(SET_ROLE_LABELS) as PlanSetRole[]).find(
+    (role) => normalizedSetRole(role) === target || normalizedSetRole(SET_ROLE_LABELS[role]) === target,
+  );
+};
 
 type MetadataFields = {
   notes?: string;
@@ -44,7 +78,7 @@ const matchesExerciseAnchor = (candidateName: string, sourceName: string): boole
   // The parser may materialize one source action as "Action - Top Set" entries.
   // Accept only a known set-role suffix, not a free-form name similarity.
   const suffix = candidate.slice(source.length).replace(/^[\s:—–\-([\]]+|[\s:—–\-([\]]+$/g, '');
-  return canonicalChatGPTSetRole(suffix) !== undefined;
+  return canonicalSetRole(suffix) !== undefined;
 };
 
 const fieldValue = (value: string, field: string): string | undefined => {
@@ -300,11 +334,11 @@ export const mergePlanTextMetadata = (parsed: ImportedPlanData, planText: string
         // 1. Canonical roles win when one source prescription maps to one compatible AI group.
         for (const rawIndexes of unmatchedGroups()) {
           const rawSet = rawSets[rawIndexes[0]];
-          const role = canonicalChatGPTSetRole(rawSet.setLabel);
+          const role = canonicalSetRole(rawSet.setLabel);
           if (!role) continue;
-          const sameRoleGroups = unmatchedGroups().filter((indexes) => canonicalChatGPTSetRole(rawSets[indexes[0]].setLabel) === role);
+          const sameRoleGroups = unmatchedGroups().filter((indexes) => canonicalSetRole(rawSets[indexes[0]].setLabel) === role);
           const matches = exercise.sets.flatMap((set, parsedIndex) => !usedParsedIndexes.has(parsedIndex)
-            && canonicalChatGPTSetRole(set.setLabel) === role
+            && canonicalSetRole(set.setLabel) === role
             && rawIndexes.every((rawIndex) => compatibleReps(rawSets[rawIndex], set))
             ? [parsedIndex] : []);
           if (sameRoleGroups.length === 1 && matches.length === rawIndexes.length) assignGroup(rawIndexes, matches);

@@ -141,6 +141,7 @@ export function HomeDashboard() {
   const [foodSearch, setFoodSearch] = useState('');
   const [foodQuantities, setFoodQuantities] = useState<Record<string, number>>({});
   const [showFoodList, setShowFoodList] = useState(false);
+  const [nutritionExpanded, setNutritionExpanded] = useState(false);
 
   const todayLabel = useMemo(() => {
     const formatted = new Intl.DateTimeFormat(i18n.language, {
@@ -484,6 +485,45 @@ export function HomeDashboard() {
     return Math.round((liftValues.squat + liftValues.bench + liftValues.deadlift) * 10) / 10;
   }, [liftValues]);
 
+  const hasAnyHeroMetric =
+    sbdTotal != null || lastWorkout?.totalVolume != null || latestBodyweight != null;
+
+  const dailyInsight = useMemo(() => {
+    if (activeUnfinishedSession) {
+      return isZh
+        ? '进行中的训练已自动保存，点击下方即可无缝续练。'
+        : 'Your active workout is safely cached locally and ready to resume.';
+    }
+    if (todayProgramDay && todayPrescriptionLine) {
+      return isZh
+        ? `第 ${cycle?.currentWeek ?? 1} 周主课焦点：${todayPrescriptionLine}`
+        : `Week ${cycle?.currentWeek ?? 1} focus: ${todayPrescriptionLine}`;
+    }
+    if (lastWorkout) {
+      const diffMs = Math.max(0, Date.now() - new Date(lastWorkout.date).getTime());
+      const daysAgo = Math.floor(diffMs / 86_400_000);
+      const volumeText = lastWorkout.totalVolume
+        ? `${Math.round(lastWorkout.totalVolume).toLocaleString()} kg`
+        : '—';
+      if (isZh) {
+        return daysAgo === 0
+          ? `今日已完成训练，累计吨位 ${volumeText}，注意补水与恢复。`
+          : `距离上次训练已过 ${daysAgo} 天（上次吨位 ${volumeText}），状态正好适合开练。`;
+      }
+      return daysAgo === 0
+        ? `Logged ${volumeText} today — prioritize recovery and protein.`
+        : `${daysAgo}d since your last session (${volumeText}) — primed to lift.`;
+    }
+    if (sbdTotal != null) {
+      return isZh
+        ? `当前三大项基准总计 ${sbdTotal} kg，开练即可开始追踪 1RM 曲线。`
+        : `Big-3 baseline total ${sbdTotal} kg — log a session to track your 1RM curve.`;
+    }
+    return isZh
+      ? '先录入三大项 1RM 或直接开练，系统将自动推算配片与训练强度。'
+      : 'Set your Big-3 1RMs or jump straight in for automatic plate & RPE tracking.';
+  }, [activeUnfinishedSession, todayProgramDay, todayPrescriptionLine, cycle, lastWorkout, sbdTotal, isZh]);
+
   if (!db || isLoading) {
     return (
       <GeminiBackdrop>
@@ -515,7 +555,10 @@ export function HomeDashboard() {
               </View>
             </View>
             <Text style={styles.title}>{t('home.trainingCommandCenter')}</Text>
-            <Text style={styles.subtitle}>{t('home.trackBodySignals')}</Text>
+            <View style={styles.insightRow}>
+              <GeminiSparkle size={14} />
+              <Text style={styles.subtitle}>{dailyInsight}</Text>
+            </View>
           </View>
 
           {/* Active Unfinished Session Banner */}
@@ -652,26 +695,42 @@ export function HomeDashboard() {
                   <Text style={styles.cardText}>{t('home.jumpIntoLogging')}</Text>
                 </View>
 
-                <View style={styles.heroMetricsStrip}>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
-                    <Text style={[styles.heroMiniValue, { color: theme.primary }]}>
-                      {sbdTotal != null ? `${sbdTotal}kg` : '—'}
-                    </Text>
+                {hasAnyHeroMetric ? (
+                  <View style={styles.heroMetricsStrip}>
+                    <View style={styles.heroMiniTile}>
+                      <Text style={styles.heroMiniLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
+                      <Text style={[styles.heroMiniValue, { color: theme.primary }]}>
+                        {sbdTotal != null ? `${sbdTotal}kg` : '—'}
+                      </Text>
+                    </View>
+                    <View style={styles.heroMiniTile}>
+                      <Text style={styles.heroMiniLabel}>{isZh ? '最近吨位' : 'Last Volume'}</Text>
+                      <Text style={styles.heroMiniValue}>
+                        {lastWorkout?.totalVolume ? `${Math.round(lastWorkout.totalVolume)}kg` : '—'}
+                      </Text>
+                    </View>
+                    <View style={styles.heroMiniTile}>
+                      <Text style={styles.heroMiniLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
+                      <Text style={styles.heroMiniValue}>
+                        {latestBodyweight ? `${latestBodyweight.bodyweight}kg` : '—'}
+                      </Text>
+                    </View>
                   </View>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '最近吨位' : 'Last Volume'}</Text>
-                    <Text style={styles.heroMiniValue}>
-                      {lastWorkout?.totalVolume ? `${Math.round(lastWorkout.totalVolume)}kg` : '—'}
-                    </Text>
-                  </View>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
-                    <Text style={styles.heroMiniValue}>
-                      {latestBodyweight ? `${latestBodyweight.bodyweight}kg` : '—'}
-                    </Text>
-                  </View>
-                </View>
+                ) : (
+                  <Pressable
+                    onPress={() => router.push('/(tabs)/settings' as Href)}
+                    style={({ pressed }) => [styles.setupPromptBanner, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                  >
+                    <View style={styles.setupPromptLeft}>
+                      <GeminiSparkle size={14} />
+                      <Text style={styles.setupPromptText} numberOfLines={1}>
+                        {isZh ? '录入三大项 1RM，解锁实时配片' : 'Set Big-3 1RMs for live plate math'}
+                      </Text>
+                    </View>
+                    <Text style={styles.setupPromptAction}>{isZh ? '去设置 ›' : 'Setup ›'}</Text>
+                  </Pressable>
+                )}
 
                 <Button
                   title={t('home.startWorkout')}
@@ -690,6 +749,7 @@ export function HomeDashboard() {
             liftTrends={liftTrends}
             selectedLift={selectedLift}
             onSelectLift={setSelectedLift}
+            onConfigureMaxes={() => router.push('/(tabs)/settings' as Href)}
             isZh={isZh}
           />
 
@@ -761,61 +821,120 @@ export function HomeDashboard() {
             )}
           </Card>
 
-          {/* Today's Nutrition */}
-          <SectionHeader title={t('home.todaysNutrition')} subtitle={t('home.trackMealsMacros')} />
-          <Card style={styles.card} variant="glass">
-            <View style={styles.macroRow}>
-              <View style={styles.macroItem}>
-                <Text style={styles.macroValue}>{foodTotals.calories}</Text>
-                <Text style={styles.macroLabel}>{t('settingsExtras.kcal')}</Text>
+          {/* Collapsible Today's Nutrition Capsule */}
+          <Card style={styles.card} variant="glass" padding={spacing.md}>
+            <Pressable
+              onPress={() => setNutritionExpanded((prev) => !prev)}
+              style={styles.nutritionCapsuleHeader}
+              accessibilityRole="button"
+            >
+              <View style={styles.nutritionCapsuleLeft}>
+                <Text style={styles.nutritionCapsuleTitle}>{t('home.todaysNutrition')}</Text>
+                <Text style={styles.nutritionCapsuleSummary} numberOfLines={1}>
+                  {foodTotals.calories > 0 || selectedTags.length > 0
+                    ? `${foodTotals.calories} kcal · ${t('home.protein')} ${foodTotals.protein}g${
+                        selectedTags.length > 0 ? ` · ${selectedTags.slice(0, 2).join(' / ')}` : ''
+                      }`
+                    : isZh
+                      ? '点击记录今日饮食与身体状态标签'
+                      : 'Tap to log meals, protein & status tags'}
+                </Text>
               </View>
-              <View style={styles.macroItem}>
-                <Text style={[styles.macroValue, { color: theme.primary }]}>{`${foodTotals.protein}g`}</Text>
-                <Text style={styles.macroLabel}>{t('home.protein')}</Text>
+              <View style={styles.nutritionTogglePill}>
+                <Text style={styles.nutritionToggleText}>
+                  {nutritionExpanded ? (isZh ? '收起 ▴' : 'Hide ▴') : isZh ? '记录 ▾' : 'Log ▾'}
+                </Text>
               </View>
-              <View style={styles.macroItem}>
-                <Text style={[styles.macroValue, { color: theme.warning }]}>{`${foodTotals.carbs}g`}</Text>
-                <Text style={styles.macroLabel}>{t('home.carbs')}</Text>
-              </View>
-              <View style={styles.macroItem}>
-                <Text style={[styles.macroValue, { color: theme.danger }]}>{`${foodTotals.fat}g`}</Text>
-                <Text style={styles.macroLabel}>{t('home.fat')}</Text>
-              </View>
-            </View>
-
-            {selectedFoods.length > 0 && (
-              <View style={styles.foodList}>
-                {selectedFoods.map((id) => {
-                  const food = commonFoods.find((f) => f.id === id);
-                  if (!food) return null;
-                  const qty = foodQuantities[id] ?? 1;
-                  return (
-                    <View key={id} style={styles.foodRow}>
-                      <Text style={styles.foodName}>
-                        {food.nameZh} {food.serving}
-                      </Text>
-                      <View style={styles.foodQtyRow}>
-                        <Pressable onPress={() => setFoodQty(id, qty - 0.5)} style={styles.qtyBtn}>
-                          <Text style={styles.qtyBtnText}>−</Text>
-                        </Pressable>
-                        <Text style={styles.qtyValue}>{qty}</Text>
-                        <Pressable onPress={() => setFoodQty(id, qty + 0.5)} style={styles.qtyBtn}>
-                          <Text style={styles.qtyBtnText}>+</Text>
-                        </Pressable>
-                      </View>
-                      <Text style={styles.foodKcal}>{Math.round(food.calories * qty)}kcal</Text>
-                      <Pressable onPress={() => removeFood(id)} style={styles.foodRemove}>
-                        <Text style={styles.foodRemoveText}>×</Text>
-                      </Pressable>
-                    </View>
-                  );
-                })}
-              </View>
-            )}
-
-            <Pressable onPress={() => setShowFoodList(!showFoodList)} style={styles.addFoodBtn}>
-              <Text style={styles.addFoodText}>{t('home.addFood')}</Text>
             </Pressable>
+
+            {nutritionExpanded ? (
+              <View style={styles.nutritionExpandedBody}>
+                <View style={styles.macroRow}>
+                  <View style={styles.macroItem}>
+                    <Text style={styles.macroValue}>{foodTotals.calories}</Text>
+                    <Text style={styles.macroLabel}>{t('settingsExtras.kcal')}</Text>
+                  </View>
+                  <View style={styles.macroItem}>
+                    <Text style={[styles.macroValue, { color: theme.primary }]}>{`${foodTotals.protein}g`}</Text>
+                    <Text style={styles.macroLabel}>{t('home.protein')}</Text>
+                  </View>
+                  <View style={styles.macroItem}>
+                    <Text style={[styles.macroValue, { color: theme.warning }]}>{`${foodTotals.carbs}g`}</Text>
+                    <Text style={styles.macroLabel}>{t('home.carbs')}</Text>
+                  </View>
+                  <View style={styles.macroItem}>
+                    <Text style={[styles.macroValue, { color: theme.danger }]}>{`${foodTotals.fat}g`}</Text>
+                    <Text style={styles.macroLabel}>{t('home.fat')}</Text>
+                  </View>
+                </View>
+
+                {selectedFoods.length > 0 && (
+                  <View style={styles.foodList}>
+                    {selectedFoods.map((id) => {
+                      const food = commonFoods.find((f) => f.id === id);
+                      if (!food) return null;
+                      const qty = foodQuantities[id] ?? 1;
+                      return (
+                        <View key={id} style={styles.foodRow}>
+                          <Text style={styles.foodName}>
+                            {food.nameZh} {food.serving}
+                          </Text>
+                          <View style={styles.foodQtyRow}>
+                            <Pressable onPress={() => setFoodQty(id, qty - 0.5)} style={styles.qtyBtn}>
+                              <Text style={styles.qtyBtnText}>−</Text>
+                            </Pressable>
+                            <Text style={styles.qtyValue}>{qty}</Text>
+                            <Pressable onPress={() => setFoodQty(id, qty + 0.5)} style={styles.qtyBtn}>
+                              <Text style={styles.qtyBtnText}>+</Text>
+                            </Pressable>
+                          </View>
+                          <Text style={styles.foodKcal}>{Math.round(food.calories * qty)}kcal</Text>
+                          <Pressable onPress={() => removeFood(id)} style={styles.foodRemove}>
+                            <Text style={styles.foodRemoveText}>×</Text>
+                          </Pressable>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+
+                <Pressable onPress={() => setShowFoodList(!showFoodList)} style={styles.addFoodBtn}>
+                  <Text style={styles.addFoodText}>{t('home.addFood')}</Text>
+                </Pressable>
+
+                <Text style={styles.cardText}>{t('home.statusTags')}</Text>
+                <View style={styles.tagsRow}>
+                  {NUTRITION_STATUS_OPTIONS.map((tag) => (
+                    <Pressable
+                      key={tag}
+                      onPress={() => toggleTag(tag)}
+                      style={[styles.tag, selectedTags.includes(tag) && styles.tagSelected]}
+                    >
+                      <Text style={[styles.tagText, selectedTags.includes(tag) && styles.tagTextSelected]}>{tag}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <TextField
+                  label={t('common.notes')}
+                  value={nutritionNotes}
+                  onChangeText={setNutritionNotes}
+                  placeholder={t('home.notesPlaceholder')}
+                  multiline
+                />
+                {aiTags.length > 0 && (
+                  <View style={styles.aiTagsRow}>
+                    <GeminiSparkle size={12} />
+                    <Text style={styles.aiTagsLabel}>{t('home.aiTags')}</Text>
+                    {aiTags.map((tag) => (
+                      <Text key={tag} style={styles.aiTag}>
+                        {tag}
+                      </Text>
+                    ))}
+                  </View>
+                )}
+                <Button title={t('home.saveNutrition')} onPress={handleSaveNutrition} loading={isSavingNutrition} size="md" />
+              </View>
+            ) : null}
 
             <Modal
               visible={showFoodList}
@@ -860,38 +979,6 @@ export function HomeDashboard() {
                 </ScrollView>
               </SafeAreaView>
             </Modal>
-
-            <Text style={styles.cardText}>{t('home.statusTags')}</Text>
-            <View style={styles.tagsRow}>
-              {NUTRITION_STATUS_OPTIONS.map((tag) => (
-                <Pressable
-                  key={tag}
-                  onPress={() => toggleTag(tag)}
-                  style={[styles.tag, selectedTags.includes(tag) && styles.tagSelected]}
-                >
-                  <Text style={[styles.tagText, selectedTags.includes(tag) && styles.tagTextSelected]}>{tag}</Text>
-                </Pressable>
-              ))}
-            </View>
-            <TextField
-              label={t('common.notes')}
-              value={nutritionNotes}
-              onChangeText={setNutritionNotes}
-              placeholder={t('home.notesPlaceholder')}
-              multiline
-            />
-            {aiTags.length > 0 && (
-              <View style={styles.aiTagsRow}>
-                <GeminiSparkle size={12} />
-                <Text style={styles.aiTagsLabel}>{t('home.aiTags')}</Text>
-                {aiTags.map((tag) => (
-                  <Text key={tag} style={styles.aiTag}>
-                    {tag}
-                  </Text>
-                ))}
-              </View>
-            )}
-            <Button title={t('home.saveNutrition')} onPress={handleSaveNutrition} loading={isSavingNutrition} size="md" />
           </Card>
         </ScrollView>
       </SafeAreaView>
@@ -966,11 +1053,17 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       color: theme.textPrimary,
       letterSpacing: -0.6,
     },
+    insightRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 6,
+      marginTop: 6,
+    },
     subtitle: {
-      ...typography.callout,
+      ...typography.footnote,
       color: theme.textSecondary,
-      marginTop: 4,
-      lineHeight: 20,
+      flex: 1,
+      lineHeight: 19,
     },
     sectionBlock: {
       marginBottom: 2,
@@ -1090,6 +1183,79 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       fontWeight: '700',
       fontVariant: ['tabular-nums'],
       marginTop: 2,
+    },
+    setupPromptBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      minHeight: 44,
+      borderRadius: radius.lg,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      backgroundColor: isDark ? 'rgba(138,180,248,0.10)' : 'rgba(255,255,255,0.72)',
+      borderWidth: 1,
+      borderColor: theme.primaryBorder,
+    },
+    setupPromptLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      flex: 1,
+      minWidth: 0,
+    },
+    setupPromptText: {
+      ...typography.footnote,
+      color: theme.textPrimary,
+      fontWeight: '600',
+      flex: 1,
+    },
+    setupPromptAction: {
+      ...typography.footnote,
+      color: theme.primary,
+      fontWeight: '700',
+    },
+    nutritionCapsuleHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      minHeight: 44,
+    },
+    nutritionCapsuleLeft: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    nutritionCapsuleTitle: {
+      ...typography.headline,
+      color: theme.textPrimary,
+    },
+    nutritionCapsuleSummary: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    nutritionTogglePill: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: 6,
+      borderRadius: radius.full,
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primaryBorder,
+      minHeight: 34,
+      justifyContent: 'center',
+    },
+    nutritionToggleText: {
+      ...typography.caption,
+      color: theme.primary,
+      fontWeight: '700',
+    },
+    nutritionExpandedBody: {
+      marginTop: spacing.md,
+      paddingTop: spacing.md,
+      borderTopWidth: 1,
+      borderTopColor: theme.divider,
     },
     programActions: {
       gap: spacing.xs,

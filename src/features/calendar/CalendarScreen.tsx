@@ -3,7 +3,7 @@ import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View }
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Button, Card, SectionHeader, TextField } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, SectionHeader, TextField } from '@/src/components/ui';
 import type { ProgramDay, WorkoutSession } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
@@ -284,7 +284,7 @@ export function CalendarScreen() {
   const isPastDate = selectedDate < today;
 
   return (
-    <>
+    <GeminiBackdrop>
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={[styles.hero, { paddingTop: insets.top + spacing.xs }]}>
@@ -501,7 +501,7 @@ export function CalendarScreen() {
 
     {/* Custom reschedule date picker modal */}
     <Modal visible={showReschedulePicker} animationType="slide" transparent>
-      <SafeAreaView style={styles.safeArea}>
+      <SafeAreaView style={styles.modalSafeArea}>
         <View style={styles.content}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>选择推迟日期</Text>
@@ -568,13 +568,14 @@ export function CalendarScreen() {
         </View>
       </SafeAreaView>
     </Modal>
-    </>
+    </GeminiBackdrop>
   );
 }
 
 const createStyles = (theme: ThemeColors) =>
   StyleSheet.create({
-    safeArea: { flex: 1, backgroundColor: theme.background },
+    safeArea: { flex: 1, backgroundColor: 'transparent' },
+    modalSafeArea: { flex: 1, backgroundColor: theme.background },
     content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 28, gap: spacing.md },
     hero: { paddingBottom: 2 },
     eyebrow: { ...typography.overline, color: theme.textSecondary, marginBottom: spacing.xs },

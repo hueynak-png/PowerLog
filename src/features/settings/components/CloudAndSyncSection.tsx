@@ -14,8 +14,14 @@ import {
   subscribeToSyncStatus,
 } from '@/src/services/autoSyncService';
 import { countCompletedWorkouts } from '@/src/services/backupRecoveryService';
-import { listPendingChatGPTPlans } from '@/src/services/chatgptPlanSyncClient';
-import { clearChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
+import {
+  buildBackupCsvContent,
+  buildSheetsBackupPayload,
+  getAIProxyStatus,
+  getGoogleSheetsBackupStatus,
+  syncBackupToGoogleSheets,
+  type AIProxyStatus,
+} from '@/src/services/googleSheetsBackupService';
 import {
   getCloudBackupCheckSuccessMessage,
   getCloudBackupStatusLabel,
@@ -45,9 +51,11 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
 
   const [webLocking, setWebLocking] = useState(false);
   const [webLockError, setWebLockError] = useState<string | null>(null);
-  const [chatGPTSyncBusy, setChatGPTSyncBusy] = useState(false);
-  const [chatGPTSyncMessage, setChatGPTSyncMessage] = useState<string | null>(null);
-  const [chatGPTSyncError, setChatGPTSyncError] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<AIProxyStatus | null>(null);
+  const [sheetsConfigured, setSheetsConfigured] = useState<boolean | null>(null);
+  const [sheetsBusy, setSheetsBusy] = useState(false);
+  const [sheetsMessage, setSheetsMessage] = useState<string | null>(null);
+  const [sheetsError, setSheetsError] = useState<string | null>(null);
 
   const [syncExpanded, setSyncExpanded] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
@@ -66,7 +74,15 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   const syncBusyRef = useRef(false);
 
   useEffect(() => {
-    void clearChatGPTSyncCode().catch(() => undefined);
+    let mounted = true;
+    void Promise.all([getAIProxyStatus(), getGoogleSheetsBackupStatus()]).then(([ai, sheets]) => {
+      if (!mounted) return;
+      setAiStatus(ai);
+      setSheetsConfigured(sheets.configured);
+    });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -77,17 +93,48 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     });
   }, []);
 
-  const handleCheckChatGPTPlans = async () => {
-    setChatGPTSyncBusy(true);
-    setChatGPTSyncMessage(null);
-    setChatGPTSyncError(null);
+  const handleSyncToGoogleSheets = async () => {
+    if (!db || sheetsBusy) return;
+    setSheetsBusy(true);
+    setSheetsMessage(null);
+    setSheetsError(null);
     try {
-      const items = await listPendingChatGPTPlans();
-      setChatGPTSyncMessage(`连接成功：发现 ${items.length} 个待导入计划。`);
+      const result = await syncBackupToGoogleSheets(db);
+      const sheetLabel = result.spreadsheetName ? `「${result.spreadsheetName}」` : 'Google 表格';
+      setSheetsMessage(
+        `已同步备份到 ${sheetLabel}（写入 ${result.rowsWritten ?? 0} 条训练组记录 · ${new Date(result.syncedAt).toLocaleTimeString()}）。`,
+      );
     } catch (error) {
-      setChatGPTSyncError(error instanceof Error ? error.message : '无法检查待导入计划。');
+      setSheetsError(error instanceof Error ? error.message : 'Google 表格备份失败。');
     } finally {
-      setChatGPTSyncBusy(false);
+      setSheetsBusy(false);
+    }
+  };
+
+  const handleExportSheetsCsv = async () => {
+    if (!db || sheetsBusy) return;
+    setSheetsBusy(true);
+    setSheetsMessage(null);
+    setSheetsError(null);
+    try {
+      const payload = await buildSheetsBackupPayload(db);
+      const csv = buildBackupCsvContent(payload);
+      if (typeof document !== 'undefined') {
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `ironbase-rpe-backup-${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+      }
+      setSheetsMessage(`已导出 CSV 备份（共 ${payload.workoutRows.length} 条训练组记录）。`);
+    } catch (error) {
+      setSheetsError(error instanceof Error ? error.message : '导出 CSV 失败。');
+    } finally {
+      setSheetsBusy(false);
     }
   };
 
@@ -229,35 +276,71 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
 
   return (
     <>
-      <SectionHeader title={t('workout.aiCoach')} subtitle={t('settingsExtras.aiCoachSubtitle')} />
+      <SectionHeader title={t('workout.aiCoach')} subtitle="Google AI Studio · Gemini 双层智能代理" />
       <Card variant="outlined" style={styles.card}>
         <View style={styles.statusRow}>
-          <View style={styles.statusDot} />
-          <Text style={styles.statusHeadline}>内置 DeepSeek AI 服务已就绪</Text>
+          <View
+            style={[
+              styles.statusDot,
+              aiStatus && !aiStatus.configured ? { backgroundColor: theme.warning } : null,
+            ]}
+          />
+          <Text style={styles.statusHeadline}>
+            {aiStatus == null
+              ? 'Google AI Studio (Gemini) 代理'
+              : aiStatus.configured
+                ? 'Google AI Studio (Gemini) 已就绪'
+                : '待配置 GEMINI_API_KEY'}
+          </Text>
         </View>
         <Text style={styles.cardText}>
-          通过 Cloudflare Access 服务端安全代理连接 AI，无需配置接口地址或密钥。
+          深度规划与周报使用 {aiStatus?.proModel ?? 'gemini-2.5-pro'}（限流自动降级），日常总结与解析使用{' '}
+          {aiStatus?.flashModel ?? 'gemini-2.5-flash'}；通过 Cloudflare Access 服务端安全代理，浏览器不保存任何密钥。
         </Text>
       </Card>
 
       <SectionHeader
-        title="ChatGPT 计划同步"
-        subtitle="通过 Cloudflare Access 自动鉴权，无需填写密钥。"
+        title="Google 表格备份"
+        subtitle="IronBase 主用，Google Sheets 镜像归档备份。"
       />
       <Card variant="outlined" style={styles.card}>
+        <View style={styles.statusRow}>
+          <View
+            style={[
+              styles.statusDot,
+              sheetsConfigured === false ? { backgroundColor: theme.warning } : null,
+            ]}
+          />
+          <Text style={styles.statusHeadline}>
+            {sheetsConfigured === true
+              ? '已连接 Google 表格 Apps Script Webhook'
+              : sheetsConfigured === false
+                ? '待绑定 Apps Script Webhook（可先导出 CSV）'
+                : '检查 Google 表格备份连接中…'}
+          </Text>
+        </View>
         <Text style={styles.cardText}>
-          已由 Cloudflare Access（hueynak@gmail.com）自动验证身份，浏览器不再保存任何同步码或密钥。
+          一键将当前周期摘要、三大项 1RM 与全部已完成训练组/RPE 镜像同步到你的表格专属备份页（不覆盖原有 Config 与历史周次）。
         </Text>
         <Button
-          title="检查待导入计划"
-          onPress={() => void handleCheckChatGPTPlans()}
-          loading={chatGPTSyncBusy}
+          title="立即同步到 Google 表格"
+          onPress={() => void handleSyncToGoogleSheets()}
+          loading={sheetsBusy}
+          disabled={!db || sheetsBusy}
+          variant="primary"
+          size="md"
+          fullWidth
+        />
+        <Button
+          title="导出表格备份 CSV"
+          onPress={() => void handleExportSheetsCsv()}
+          disabled={!db || sheetsBusy}
           variant="secondary"
           size="md"
           fullWidth
         />
-        {chatGPTSyncMessage ? <Text style={styles.savedText}>{chatGPTSyncMessage}</Text> : null}
-        {chatGPTSyncError ? <Text style={styles.errorText}>{chatGPTSyncError}</Text> : null}
+        {sheetsMessage ? <Text style={styles.savedText}>{sheetsMessage}</Text> : null}
+        {sheetsError ? <Text style={styles.errorText}>{sheetsError}</Text> : null}
       </Card>
 
       <SectionHeader title="访问保护" subtitle="Cloudflare Access" />

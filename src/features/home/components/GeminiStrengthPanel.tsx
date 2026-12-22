@@ -35,6 +35,7 @@ export interface GeminiStrengthPanelProps {
   liftTrends: Record<BigLiftKey, LiftTrendPoint[]>;
   selectedLift: BigLiftKey;
   onSelectLift: (lift: BigLiftKey) => void;
+  onConfigureMaxes?: () => void;
   isZh: boolean;
 }
 
@@ -202,6 +203,7 @@ export function GeminiStrengthPanel({
   liftTrends,
   selectedLift,
   onSelectLift,
+  onConfigureMaxes,
   isZh,
 }: GeminiStrengthPanelProps) {
   const theme = useThemeColors();
@@ -314,14 +316,18 @@ export function GeminiStrengthPanel({
     : `${LIFT_NAMES[selectedLift].en} Est. 1RM`;
 
   const heroValue =
-    baseWeight == null ? '—' : `${formatKg(baseWeight)} kg`;
+    baseWeight == null
+      ? isZh
+        ? '未设定 1RM'
+        : '1RM Not Set'
+      : `${formatKg(baseWeight)} kg`;
 
   const strokeStart = isDark ? '#60A5FA' : '#4285F4';
   const strokeMid = isDark ? '#A78BFA' : '#8B72F8';
   const strokeEnd = isDark ? '#F472B6' : '#D96570';
 
   return (
-    <GeminiGlassCard iridescent padding={18} contentStyle={styles.cardContent}>
+    <GeminiGlassCard padding={18} contentStyle={styles.cardContent}>
       <View style={styles.headerRow}>
         <View style={styles.headerLeft}>
           <View style={styles.labelRow}>
@@ -340,7 +346,11 @@ export function GeminiStrengthPanel({
 
           <View style={styles.valueRow}>
             <Text
-              style={[styles.heroValue, { color: theme.textPrimary }]}
+              style={[
+                styles.heroValue,
+                baseWeight == null ? styles.heroValueEmpty : null,
+                { color: baseWeight == null ? theme.textSecondary : theme.textPrimary },
+              ]}
               numberOfLines={1}
             >
               {heroValue}
@@ -426,6 +436,33 @@ export function GeminiStrengthPanel({
               </Text>
             </Text>
           </View>
+        ) : onConfigureMaxes ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={onConfigureMaxes}
+            style={({ pressed }) => [
+              styles.totalPill,
+              {
+                backgroundColor: theme.primarySoft,
+                borderColor: theme.primaryBorder,
+                minHeight: 34,
+                justifyContent: 'center',
+              },
+              WEB_BLUR,
+              pressed ? styles.offsetPressed : null,
+            ]}
+          >
+            <Text
+              style={[
+                styles.totalText,
+                CAPTION_TYPE,
+                { color: theme.primary, fontWeight: '700' },
+              ]}
+              numberOfLines={1}
+            >
+              {isZh ? '录入 1RM ›' : 'Set 1RM ›'}
+            </Text>
+          </Pressable>
         ) : null}
       </View>
 
@@ -605,15 +642,18 @@ export function GeminiStrengthPanel({
               <Text
                 style={[
                   styles.liftPillValue,
+                  value == null ? styles.liftPillEmpty : null,
                   {
                     color: isSelected
                       ? theme.primaryText
-                      : theme.textPrimary,
+                      : value == null
+                        ? theme.textTertiary
+                        : theme.textPrimary,
                   },
                 ]}
                 numberOfLines={1}
               >
-                {value == null ? '—' : formatKg(value)}
+                {value == null ? (isZh ? '未录入' : 'Unset') : formatKg(value)}
               </Text>
             </Pressable>
           );
@@ -769,6 +809,12 @@ const styles = StyleSheet.create({
     letterSpacing: -0.8,
     fontVariant: ['tabular-nums'],
   },
+  heroValueEmpty: {
+    fontSize: 18,
+    lineHeight: 24,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
   trendPill: {
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
@@ -838,6 +884,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
     paddingLeft: 11,
+  },
+  liftPillEmpty: {
+    fontSize: 11,
+    fontWeight: '600',
+    opacity: 0.85,
   },
   plateSection: {
     marginTop: spacing.xs,

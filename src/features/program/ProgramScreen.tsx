@@ -10,7 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 
-import { Button, Card, SectionHeader } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, SectionHeader } from '@/src/components/ui';
 import type { CurrentCycle, CyclePhase, Program, ProgramDay } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
@@ -33,11 +33,7 @@ import {
 } from '@/src/repositories';
 import { requestPlanGeneration, requestPlanParse, isAIConfigured } from '@/src/services/aiService';
 import type { PlanGenerationResponse } from '@/src/services/aiService';
-import { adaptChatGPTPlanToImportedPlan, assertParsedPlanMatchesInboxDuration } from '@/src/services/chatgptPlanAdapter';
-import { ackImportedChatGPTPlan, listPendingChatGPTPlans } from '@/src/services/chatgptPlanSyncClient';
-import type { PendingChatGPTPlan } from '@/src/services/chatgptPlanSyncTypes';
-import { activeCycleId, chatGPTSyncMarker, isChatGPTSyncImport, saveImportedPlan, verifyImportedPlan, type ImportedPlanData } from '@/src/services/importedPlanService';
-import { parseCanonicalChatGPTPlanText } from '@/src/services/parseCanonicalChatGPTPlanText';
+import { saveImportedPlan, verifyImportedPlan } from '@/src/services/importedPlanService';
 import { instantiateAndActivate } from '@/src/services/programInstantiation';
 import { getCurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
@@ -53,7 +49,6 @@ import {
 } from './components/ProgramFormControls';
 import {
   AIProgramGeneratorModal,
-  ChatGPTPendingPlansModal,
   DayPickerModal,
   ExternalPlanImportModal,
   ProgramInstantiateModal,
@@ -112,13 +107,6 @@ export function ProgramScreen() {
   const [importParsing, setImportParsing] = useState(false);
   const [importParsedPlan, setImportParsedPlan] = useState<PlanGenerationResponse | null>(null);
   const [importSaving, setImportSaving] = useState(false);
-  const [showChatGPTPlans, setShowChatGPTPlans] = useState(false);
-  const [chatGPTPlans, setChatGPTPlans] = useState<PendingChatGPTPlan[]>([]);
-  const [chatGPTChecking, setChatGPTChecking] = useState(false);
-  const [selectedChatGPTPlan, setSelectedChatGPTPlan] = useState<PendingChatGPTPlan | null>(null);
-  const [chatGPTSaving, setChatGPTSaving] = useState(false);
-  const [chatGPTParsing, setChatGPTParsing] = useState(false);
-  const [chatGPTParsedPlan, setChatGPTParsedPlan] = useState<ImportedPlanData | null>(null);
 
   const refresh = useCallback(async () => {
     if (!db) return;
@@ -133,18 +121,6 @@ export function ProgramScreen() {
   }, [db]);
 
   useEffect(() => { void refresh(); }, [refresh]);
-
-  useEffect(() => {
-    let mounted = true;
-    void listPendingChatGPTPlans()
-      .then((items) => {
-        if (mounted) setChatGPTPlans(items);
-      })
-      .catch(() => {
-        // Initial detection is intentionally quiet; manual checks show safe diagnostics.
-      });
-    return () => { mounted = false; };
-  }, []);
 
   const handleGenerate = async () => {
     if (!db) return;
@@ -303,78 +279,6 @@ export function ProgramScreen() {
     }
   };
 
-  const checkChatGPTPlans = async (openModal = true) => {
-    setChatGPTChecking(true);
-    try {
-      const items = await listPendingChatGPTPlans();
-      setChatGPTPlans(items);
-      if (openModal) setShowChatGPTPlans(true);
-    } catch (error) {
-      showAlert('无法检查 ChatGPT 计划', error instanceof Error ? error.message : '请稍后重试。');
-    } finally {
-      setChatGPTChecking(false);
-    }
-  };
-
-  const handleSaveChatGPTPlan = async () => {
-    if (!db || !selectedChatGPTPlan) return;
-    const existing = programs.find((program) => isChatGPTSyncImport(program, selectedChatGPTPlan.syncId));
-    const data = selectedChatGPTPlan.kind === 'structured_plan'
-      ? adaptChatGPTPlanToImportedPlan({ schemaVersion: 1, source: 'chatgpt_project', sourcePlanId: selectedChatGPTPlan.sourcePlanId, plan: selectedChatGPTPlan.plan })
-      : chatGPTParsedPlan;
-    if (!data && !existing) {
-      showAlert('请先解析计划', '请先执行 AI 解析并检查完整预览。');
-      return;
-    }
-    setChatGPTSaving(true);
-    try {
-      let localProgram: Program;
-      if (existing) {
-        localProgram = existing;
-        if (data) await verifyImportedPlan(db, existing.id, data);
-      } else {
-        if (!data) throw new Error('该计划尚未完成 AI 解析。');
-        const cycleBefore = await activeCycleId(db);
-        localProgram = await saveImportedPlan(db, data, { source: 'imported_text', descriptionSuffix: chatGPTSyncMarker(selectedChatGPTPlan.syncId) });
-        await verifyImportedPlan(db, localProgram.id, data);
-        const cycleAfter = await activeCycleId(db);
-        if (cycleBefore !== cycleAfter) throw new Error('当前周期状态发生变化，未发送同步确认。请检查后重试。');
-        await refresh();
-      }
-      const savedWeekCount = selectedChatGPTPlan.kind === 'raw_plan_text' ? selectedChatGPTPlan.durationWeeks : data!.weeks.length;
-      await ackImportedChatGPTPlan(selectedChatGPTPlan.syncId, { status: 'imported', localPlanId: localProgram.id, savedWeekCount });
-      setChatGPTPlans((items) => items.filter((item) => item.syncId !== selectedChatGPTPlan.syncId));
-      setSelectedChatGPTPlan(null);
-      setChatGPTParsedPlan(null);
-      showAlert('导入完成', '计划已完整保存到计划库。未替换或激活当前周期。');
-    } catch (error) {
-      showAlert('导入未完全确认', error instanceof Error ? error.message : '本地计划可能已保存；请在此计划中重试确认。');
-    } finally {
-      setChatGPTSaving(false);
-    }
-  };
-
-  const handlePreviewChatGPTPlanText = async () => {
-    if (!selectedChatGPTPlan || selectedChatGPTPlan.kind !== 'raw_plan_text') return;
-    if (programs.some((program) => isChatGPTSyncImport(program, selectedChatGPTPlan.syncId))) return;
-    setChatGPTParsing(true);
-    setChatGPTParsedPlan(null);
-    try {
-      const data = parseCanonicalChatGPTPlanText(selectedChatGPTPlan.planText);
-      assertParsedPlanMatchesInboxDuration(data, selectedChatGPTPlan.durationWeeks);
-      setChatGPTParsedPlan(data);
-    } catch (error) {
-      showAlert('计划解析未完成', error instanceof Error ? error.message : '计划未写入，仍保持待导入状态。');
-    } finally {
-      setChatGPTParsing(false);
-    }
-  };
-
-  const selectChatGPTPlan = (plan: PendingChatGPTPlan) => {
-    setSelectedChatGPTPlan(plan);
-    setChatGPTParsedPlan(null);
-  };
-
   const doSetActive = async (program: Program) => {
     if (!db) return;
     if (program.requiresInstantiation) {
@@ -522,16 +426,19 @@ export function ProgramScreen() {
 
   if (!db || loading) {
     return (
-      <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator color={theme.primary} />
-          <Text style={styles.loadingText}>{t('common.loading')}</Text>
-        </View>
-      </SafeAreaView>
+      <GeminiBackdrop>
+        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator color={theme.primary} />
+            <Text style={styles.loadingText}>{t('common.loading')}</Text>
+          </View>
+        </SafeAreaView>
+      </GeminiBackdrop>
     );
   }
 
   return (
+    <GeminiBackdrop>
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={[styles.hero, { paddingTop: insets.top }]}>
@@ -583,19 +490,6 @@ export function ProgramScreen() {
           <Button
             title={t('program.importExternalPlan')}
             onPress={() => setShowImportModal(true)}
-            variant="secondary"
-            size="md"
-            fullWidth
-          />
-        </Card>
-
-        <SectionHeader title="ChatGPT 待导入计划" subtitle="检查、预览并明确确认后才会保存到计划库。" />
-        <Card variant="outlined" style={styles.card}>
-          <Text style={styles.programDesc}>该计划将保存到计划库，不会自动替换或激活当前周期。</Text>
-          <Button
-            title={chatGPTPlans.length ? `查看 ${chatGPTPlans.length} 个 ChatGPT 待导入计划` : '检查 ChatGPT 待导入计划'}
-            onPress={() => void checkChatGPTPlans()}
-            loading={chatGPTChecking}
             variant="secondary"
             size="md"
             fullWidth
@@ -747,35 +641,14 @@ export function ProgramScreen() {
         importSaving={importSaving}
         onSave={() => void handleSaveImported()}
       />
-
-      <ChatGPTPendingPlansModal
-        visible={showChatGPTPlans}
-        onClose={() => {
-          setShowChatGPTPlans(false);
-          setSelectedChatGPTPlan(null);
-        }}
-        t={t}
-        programs={programs}
-        chatGPTPlans={chatGPTPlans}
-        chatGPTChecking={chatGPTChecking}
-        selectedChatGPTPlan={selectedChatGPTPlan}
-        setSelectedChatGPTPlan={setSelectedChatGPTPlan}
-        chatGPTParsedPlan={chatGPTParsedPlan}
-        setChatGPTParsedPlan={setChatGPTParsedPlan}
-        chatGPTParsing={chatGPTParsing}
-        chatGPTSaving={chatGPTSaving}
-        onRecheck={() => void checkChatGPTPlans(false)}
-        onSelectPlan={selectChatGPTPlan}
-        onPreviewRawText={() => void handlePreviewChatGPTPlanText()}
-        onSavePlan={() => void handleSaveChatGPTPlan()}
-      />
     </SafeAreaView>
+    </GeminiBackdrop>
   );
 }
 
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
-    safeArea: { flex: 1, backgroundColor: theme.background },
+    safeArea: { flex: 1, backgroundColor: 'transparent' },
     content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 24, gap: spacing.md },
     loadingContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
     loadingText: { ...typography.subhead, color: theme.textSecondary },

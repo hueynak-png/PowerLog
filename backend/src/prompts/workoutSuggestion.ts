@@ -1,8 +1,8 @@
-import type { ChatMessage } from '../services/deepseek';
+import type { ChatMessage } from '../services/gemini';
 
 /**
  * Prompt for in-workout AI suggestion.
- * Provider: DeepSeek
+ * Provider: Google AI Studio (Gemini)
  */
 export const buildWorkoutSuggestionPrompt = (data: {
   exerciseNameEn: string;
@@ -53,7 +53,7 @@ ${data.completedSets.map(s => `第${s.setNumber}组：${s.weight}kg × ${s.reps}
 
 /**
  * Prompt for nutrition tag generation.
- * Provider: DeepSeek
+ * Provider: Google AI Studio (Gemini)
  */
 export const buildNutritionTagsPrompt = (data: {
   notes: string;

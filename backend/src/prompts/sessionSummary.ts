@@ -1,8 +1,8 @@
-import type { ChatMessage } from '../services/deepseek';
+import type { ChatMessage } from '../services/gemini';
 
 /**
  * Prompt for generating a single workout session summary.
- * Provider: DeepSeek
+ * Provider: Google AI Studio (Gemini)
  */
 export const buildSessionSummaryPrompt = (data: {
   exercises: Array<{

@@ -30,6 +30,8 @@ jest.mock('@/src/components/ui', () => {
       ),
     Card: ({ children }: { children: unknown }) =>
       React.createElement(View, null, children),
+    GeminiBackdrop: ({ children }: { children: unknown }) =>
+      React.createElement(View, null, children),
     SectionHeader: ({ title, subtitle }: { title: string; subtitle: string }) =>
       React.createElement(
         View,

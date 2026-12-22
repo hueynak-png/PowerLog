@@ -16,6 +16,8 @@ ENVIRONMENT = "production"
 CF_ACCESS_TEAM_DOMAIN = "https://polished-shape-8458.cloudflareaccess.com"
 CF_ACCESS_AUD = "783395b3c71273b6f4b7e0384cd55b7ee630befe59cf17ad7a51e70864c9ce86"
 CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com"
+GEMINI_PRO_MODEL = "gemini-2.5-pro"
+GEMINI_FLASH_MODEL = "gemini-2.5-flash"
 
 [[d1_databases]]
 binding = "SYNC_DB"
@@ -43,14 +45,17 @@ binding = "SYNC_SNAPSHOTS"
 bucket_name = "powerlog-sync-snapshots-preview"
 
 # Active Secrets (set via `wrangler secret put` in backend/):
-# 1. DEEPSEEK_API_KEY            - DeepSeek API key (all AI endpoints)
-# 2. CHATGPT_SYNC_WRITE_SECRET   - Bearer secret for ChatGPT Custom GPT Action (/api/actions/*)
-# 3. IRONBASE_SYNC_RECOVERY_KEY  - Personal cloud backup recovery key (D1 sync_keys lookup)
+# 1. GEMINI_API_KEY               - Google AI Studio API key (powers all Gemini AI endpoints)
+# 2. IRONBASE_SYNC_RECOVERY_KEY   - Personal cloud backup recovery key (D1 sync_keys lookup)
+# 3. GOOGLE_SHEETS_WEBHOOK_URL    - Optional Google Apps Script Web App URL for Sheets backup
+# 4. GOOGLE_SHEETS_WEBHOOK_TOKEN  - Optional shared token verified by your Apps Script Web App
 #
-# Public Cloudflare Access vars (set in [vars] above):
-# - CF_ACCESS_TEAM_DOMAIN        - https://polished-shape-8458.cloudflareaccess.com
-# - CF_ACCESS_AUD                - Application Audience (AUD) Tag from Zero Trust Access
-# - CF_ACCESS_ALLOWED_EMAIL      - hueynak@gmail.com
+# Public Cloudflare Access & Model vars (set in [vars] above):
+# - CF_ACCESS_TEAM_DOMAIN         - https://polished-shape-8458.cloudflareaccess.com
+# - CF_ACCESS_AUD                 - Application Audience (AUD) Tag from Zero Trust Access
+# - CF_ACCESS_ALLOWED_EMAIL       - hueynak@gmail.com
+# - GEMINI_PRO_MODEL              - Deep programming/coaching tier (default: gemini-2.5-pro)
+# - GEMINI_FLASH_MODEL            - Fast structured extraction tier (default: gemini-2.5-flash)
 #
 # Optional vars:
-# - ALLOWED_ORIGIN               - Optional comma-separated CORS allowlist in production
+# - ALLOWED_ORIGIN                - Optional comma-separated CORS allowlist in production
