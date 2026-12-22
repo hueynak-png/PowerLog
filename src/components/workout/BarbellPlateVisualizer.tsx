@@ -23,24 +23,24 @@ export type IpfPlateLoad = {
 };
 
 const IPF_PLATES: readonly IpfPlate[] = [
-  { kg: 25, color: '#C82820', stroke: '#961A14', height: 74, width: 15, textColor: '#FFFFFF', label: '25' },
-  { kg: 20, color: '#1A56B8', stroke: '#103B85', height: 74, width: 14, textColor: '#FFFFFF', label: '20' },
-  { kg: 15, color: '#D49B1A', stroke: '#9E700B', height: 65, width: 13, textColor: '#1E293B', label: '15' },
-  { kg: 10, color: '#1D7A4C', stroke: '#125333', height: 56, width: 12, textColor: '#FFFFFF', label: '10' },
-  { kg: 5, color: '#F2F4F8', stroke: '#B4BDCC', height: 46, width: 8.5, textColor: '#0F172A', label: undefined },
-  { kg: 2.5, color: '#252A36', stroke: '#0F172A', height: 38, width: 7, textColor: '#FFFFFF', label: undefined },
-  { kg: 1.25, color: '#9AA4B4', stroke: '#64748B', height: 30, width: 6, textColor: '#1E293B', label: undefined },
+  { kg: 25, color: '#C82820', stroke: '#961A14', height: 96, width: 9.5, textColor: '#FFFFFF', label: '25' },
+  { kg: 20, color: '#1A56B8', stroke: '#103B85', height: 96, width: 8.8, textColor: '#FFFFFF', label: '20' },
+  { kg: 15, color: '#D49B1A', stroke: '#9E700B', height: 84, width: 8.2, textColor: '#1E293B', label: '15' },
+  { kg: 10, color: '#1D7A4C', stroke: '#125333', height: 70, width: 7.5, textColor: '#FFFFFF', label: '10' },
+  { kg: 5, color: '#F2F4F8', stroke: '#B4BDCC', height: 50, width: 6.0, textColor: '#0F172A', label: undefined },
+  { kg: 2.5, color: '#252A36', stroke: '#0F172A', height: 40, width: 5.0, textColor: '#FFFFFF', label: undefined },
+  { kg: 1.25, color: '#9AA4B4', stroke: '#64748B', height: 32, width: 4.2, textColor: '#1E293B', label: undefined },
 ];
 
 const MAX_PLATES_PER_SIDE = 10;
 const EPSILON = 1e-9;
 const KNURL_BANDS = [
-  { start: 16, end: 52 },
-  { start: 68, end: 104 },
+  { start: 18, end: 54 },
+  { start: 68, end: 106 },
 ] as const;
-const FIRST_PLATE_X = 128;
-const PLATE_GAP = 1.8;
-const PLATE_CENTER_Y = 44;
+const FIRST_PLATE_X = 126;
+const PLATE_GAP = 1.1;
+const PLATE_CENTER_Y = 52;
 
 export function calculateIpfPlates(totalKg: number, barKg = 20): IpfPlateLoad {
   const safeBar = Number.isFinite(barKg) ? Math.max(0, barKg) : 20;
@@ -66,15 +66,39 @@ export function calculateIpfPlates(totalKg: number, barKg = 20): IpfPlateLoad {
   };
 }
 
+export type EquipmentVisualizerMode = 'barbell' | 'dumbbell' | 'bodyweight';
+
 export type BarbellPlateVisualizerProps = {
   weightKg: number | null;
   barKg?: number;
+  equipment?: EquipmentVisualizerMode;
+  bodyweightKg?: number | null;
   title?: string;
   subtitle?: string;
   accentColor?: string;
   compact?: boolean;
   isZh?: boolean;
 };
+
+function getDumbbellTierColor(weightKg: number): string {
+  if (weightKg >= 45) return '#C82820';
+  if (weightKg >= 30) return '#1A56B8';
+  if (weightKg >= 20) return '#D49B1A';
+  return '#1D7A4C';
+}
+
+function calculateSingleStackPlates(loadKg: number): IpfPlate[] {
+  const safe = Number.isFinite(loadKg) ? Math.max(0, loadKg) : 0;
+  const plates: IpfPlate[] = [];
+  let remaining = safe;
+  for (const plate of IPF_PLATES) {
+    while (remaining + EPSILON >= plate.kg && plates.length < 5) {
+      plates.push(plate);
+      remaining -= plate.kg;
+    }
+  }
+  return plates;
+}
 
 type LaidOutPlate = IpfPlate & { x: number; y: number };
 type TypeToken = { fontSize?: number; fontWeight?: '400' | '500' | '600' | '700' };
@@ -93,6 +117,8 @@ function formatKg(value: number): string {
 export function BarbellPlateVisualizer({
   weightKg,
   barKg = 20,
+  equipment = 'barbell',
+  bodyweightKg,
   title,
   subtitle,
   accentColor,
@@ -107,11 +133,23 @@ export function BarbellPlateVisualizer({
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const shaftGradId = `shaft-${uid}`;
   const sleeveGradId = `sleeve-${uid}`;
+  const dbHeadGradId = `db-head-${uid}`;
   const accent = accentColor ?? '#C82820';
 
   const result = useMemo(
-    () => (weightKg == null ? null : calculateIpfPlates(weightKg, barKg)),
-    [weightKg, barKg],
+    () => (equipment === 'barbell' && weightKg != null ? calculateIpfPlates(weightKg, barKg) : null),
+    [equipment, weightKg, barKg],
+  );
+
+  const dipAddedKg = useMemo(() => {
+    if (equipment !== 'bodyweight' || weightKg == null) return 0;
+    const bw = bodyweightKg != null && bodyweightKg > 0 ? bodyweightKg : 0;
+    return bw > 0 && weightKg > bw ? Math.round((weightKg - bw) * 4) / 4 : 0;
+  }, [equipment, weightKg, bodyweightKg]);
+
+  const dipPlates = useMemo(
+    () => (equipment === 'bodyweight' ? calculateSingleStackPlates(dipAddedKg) : []),
+    [equipment, dipAddedKg],
   );
 
   const { laidOut, collarX } = useMemo(() => {
@@ -125,6 +163,26 @@ export function BarbellPlateVisualizer({
   }, [result]);
 
   const perSideLabel = (() => {
+    if (equipment === 'dumbbell') {
+      if (weightKg == null) {
+        return isZh ? '输入单手重量预览哑铃' : 'Enter weight per dumbbell';
+      }
+      const pairKg = Math.round(weightKg * 2 * 10) / 10;
+      return isZh
+        ? `单手 ${formatKg(weightKg)} kg · 双手合计 ${formatKg(pairKg)} kg`
+        : `${formatKg(weightKg)} kg each · ${formatKg(pairKg)} kg pair`;
+    }
+    if (equipment === 'bodyweight') {
+      if (weightKg == null) {
+        return isZh ? '自重 / 负重引体' : 'Bodyweight / Weighted';
+      }
+      if (dipAddedKg > 0 && bodyweightKg != null) {
+        return isZh
+          ? `体重 ${formatKg(bodyweightKg)} + 外挂 ${formatKg(dipAddedKg)} kg`
+          : `BW ${formatKg(bodyweightKg)} + ${formatKg(dipAddedKg)} kg`;
+      }
+      return isZh ? `系统负重 ${formatKg(weightKg)} kg` : `System load ${formatKg(weightKg)} kg`;
+    }
     if (weightKg == null) {
       return isZh ? '输入重量以预览配片' : 'Enter a weight to preview plates';
     }
@@ -135,7 +193,32 @@ export function BarbellPlateVisualizer({
     return isZh ? `单边: ${chain} kg` : `Per side: ${chain} kg`;
   })();
 
-  const barLabel = isZh ? `含 ${formatKg(barKg)}kg 赛杆` : `Incl. ${formatKg(barKg)}kg bar`;
+  const barLabel =
+    equipment === 'dumbbell'
+      ? isZh
+        ? '哑铃单侧标重'
+        : 'Per dumbbell'
+      : equipment === 'bodyweight'
+        ? isZh
+          ? '负重腰带配片'
+          : 'Dip belt load'
+        : isZh
+          ? `含 ${formatKg(barKg)}kg 赛杆`
+          : `Incl. ${formatKg(barKg)}kg bar`;
+
+  const dbWeight = weightKg ?? 25;
+  const dbRatio = Math.min(1, Math.max(0, (dbWeight - 5) / 45));
+  const dbHeadH = Math.round(54 + dbRatio * 28);
+  const dbHeadW = Math.round(30 + dbRatio * 16);
+  const dbTierColor = getDumbbellTierColor(dbWeight);
+  const dbHeadY = PLATE_CENTER_Y - dbHeadH / 2;
+  const dbCapH = Math.round(dbHeadH * 0.62);
+  const dbCapY = PLATE_CENTER_Y - dbCapH / 2;
+  const leftHeadX = 120 - dbHeadW;
+  const leftCapX = leftHeadX - 3.5;
+  const rightHeadX = 200;
+  const rightCapX = rightHeadX + dbHeadW;
+  const dbKnurlX = [132, 138, 144, 150, 156, 162, 168, 174, 180, 186];
 
   return (
     <View
@@ -175,7 +258,7 @@ export function BarbellPlateVisualizer({
         </View>
       )}
 
-      <Svg width="100%" height={compact ? 84 : 96} viewBox="0 0 320 96">
+      <Svg width="100%" height={compact ? 98 : 112} viewBox="0 0 320 112">
         <Defs>
           <LinearGradient id={shaftGradId} x1="0" y1="0" x2="0" y2="1">
             <Stop offset="0" stopColor={isDark ? '#AAB4C4' : '#EDF1F7'} />
@@ -190,34 +273,218 @@ export function BarbellPlateVisualizer({
             <Stop offset="0.82" stopColor={isDark ? '#303A4B' : '#7B8799'} />
             <Stop offset="1" stopColor={isDark ? '#171D2A' : '#536070'} />
           </LinearGradient>
+          <LinearGradient id={dbHeadGradId} x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor={isDark ? '#545F75' : '#4A5468'} />
+            <Stop offset="0.28" stopColor={isDark ? '#343D4F' : '#2C3445'} />
+            <Stop offset="0.68" stopColor={isDark ? '#1E2431' : '#1A202E'} />
+            <Stop offset="1" stopColor={isDark ? '#0E121B' : '#10141F'} />
+          </LinearGradient>
         </Defs>
 
+        {equipment === 'dumbbell' ? (
+          <React.Fragment>
+            {/* Floating ground shadows under both monolithic heads */}
+            <Ellipse
+              cx={leftHeadX + dbHeadW / 2}
+              cy={102}
+              rx={dbHeadW * 0.72}
+              ry={4.5}
+              fill={isDark ? 'rgba(0,0,0,0.44)' : 'rgba(15,23,42,0.10)'}
+            />
+            <Ellipse
+              cx={rightHeadX + dbHeadW / 2}
+              cy={102}
+              rx={dbHeadW * 0.72}
+              ry={4.5}
+              fill={isDark ? 'rgba(0,0,0,0.44)' : 'rgba(15,23,42,0.10)'}
+            />
+
+            {/* Contoured chrome knurled handle */}
+            <Rect x={120} y={48} width={80} height={8} rx={4} fill={`url(#${sleeveGradId})`} />
+            <Rect
+              x={124}
+              y={48.8}
+              width={72}
+              height={1.3}
+              rx={0.65}
+              fill={isDark ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.82)'}
+            />
+            {dbKnurlX.map((kx) => (
+              <Rect
+                key={kx}
+                x={kx}
+                y={49}
+                width={1.8}
+                height={6}
+                rx={0.5}
+                fill={isDark ? 'rgba(15,23,42,0.34)' : 'rgba(15,23,42,0.18)'}
+              />
+            ))}
+
+            {/* Sleek tapered steel neck collars */}
+            <Rect x={118} y={44} width={4.5} height={16} rx={1.8} fill={`url(#${shaftGradId})`} />
+            <Rect x={197.5} y={44} width={4.5} height={16} rx={1.8} fill={`url(#${shaftGradId})`} />
+
+            {/* Left solid monolithic cast urethane head */}
+            <Rect
+              x={leftHeadX}
+              y={dbHeadY}
+              width={dbHeadW}
+              height={dbHeadH}
+              rx={9}
+              fill={`url(#${dbHeadGradId})`}
+              stroke={isDark ? '#475569' : '#1E293B'}
+              strokeWidth={1}
+            />
+            {/* Top specular sheen across monolithic body */}
+            <Rect
+              x={leftHeadX + 5}
+              y={dbHeadY + 2.5}
+              width={dbHeadW - 10}
+              height={2.2}
+              rx={1.1}
+              fill="rgba(255,255,255,0.20)"
+            />
+            {/* Flush inlaid tier accent stripe near inner shoulder */}
+            <Rect
+              x={leftHeadX + dbHeadW - 5.5}
+              y={dbHeadY + 6}
+              width={2.6}
+              height={dbHeadH - 12}
+              rx={1.3}
+              fill={dbTierColor}
+            />
+            <SvgText
+              x={leftHeadX + (dbHeadW - 3) / 2}
+              y={PLATE_CENTER_Y + 4.5}
+              fontSize={12.5}
+              fontWeight="800"
+              fill="#FFFFFF"
+              textAnchor="middle"
+            >
+              {formatKg(dbWeight)}
+            </SvgText>
+            <Rect x={leftCapX} y={dbCapY} width={3.5} height={dbCapH} rx={1.8} fill={`url(#${sleeveGradId})`} />
+
+            {/* Right solid monolithic cast urethane head */}
+            <Rect
+              x={rightHeadX}
+              y={dbHeadY}
+              width={dbHeadW}
+              height={dbHeadH}
+              rx={9}
+              fill={`url(#${dbHeadGradId})`}
+              stroke={isDark ? '#475569' : '#1E293B'}
+              strokeWidth={1}
+            />
+            <Rect
+              x={rightHeadX + 5}
+              y={dbHeadY + 2.5}
+              width={dbHeadW - 10}
+              height={2.2}
+              rx={1.1}
+              fill="rgba(255,255,255,0.20)"
+            />
+            <Rect
+              x={rightHeadX + 2.9}
+              y={dbHeadY + 6}
+              width={2.6}
+              height={dbHeadH - 12}
+              rx={1.3}
+              fill={dbTierColor}
+            />
+            <SvgText
+              x={rightHeadX + (dbHeadW + 3) / 2}
+              y={PLATE_CENTER_Y + 4.5}
+              fontSize={12.5}
+              fontWeight="800"
+              fill="#FFFFFF"
+              textAnchor="middle"
+            >
+              {formatKg(dbWeight)}
+            </SvgText>
+            <Rect x={rightCapX} y={dbCapY} width={3.5} height={dbCapH} rx={1.8} fill={`url(#${sleeveGradId})`} />
+          </React.Fragment>
+        ) : equipment === 'bodyweight' ? (
+          <React.Fragment>
+            <Ellipse
+              cx={160}
+              cy={102}
+              rx={88}
+              ry={4.5}
+              fill={isDark ? 'rgba(0,0,0,0.42)' : 'rgba(15,23,42,0.09)'}
+            />
+            {/* Pull-up overhead steel bar */}
+            <Rect x={56} y={16} width={208} height={7} rx={3.5} fill={`url(#${sleeveGradId})`} />
+            <Rect x={92} y={16} width={28} height={7} rx={2} fill={isDark ? '#2A3346' : '#334155'} />
+            <Rect x={200} y={16} width={28} height={7} rx={2} fill={isDark ? '#2A3346' : '#334155'} />
+            {/* Dip belt chrome chain links */}
+            <Rect x={158.5} y={23} width={3} height={18} rx={1.5} fill={`url(#${shaftGradId})`} />
+            <Rect x={155.5} y={38} width={9} height={7} rx={2.5} fill={`url(#${sleeveGradId})`} stroke="#64748B" strokeWidth={0.8} />
+            {/* Hanging IPF calibrated plates */}
+            {dipPlates.length > 0 ? (
+              (() => {
+                const totalW = dipPlates.reduce((sum, p) => sum + p.width + 1.5, -1.5);
+                let cx = 160 - totalW / 2;
+                return dipPlates.map((p, idx) => {
+                  const px = cx;
+                  cx += p.width + 1.5;
+                  const ph = Math.min(54, Math.round(p.height * 0.56));
+                  const py = 43;
+                  return (
+                    <React.Fragment key={`dip-${p.kg}-${idx}`}>
+                      <Rect x={px} y={py} width={p.width} height={ph} rx={2} fill={p.color} stroke={p.stroke} strokeWidth={0.9} />
+                      <Rect x={px + 1} y={py + 3} width={1.4} height={ph - 6} rx={0.7} fill="rgba(255,255,255,0.24)" />
+                      {p.label ? (
+                        <SvgText
+                          x={px + p.width / 2}
+                          y={py + ph / 2 + 2.5}
+                          fontSize={6.5}
+                          fontWeight="800"
+                          fill={p.textColor}
+                          textAnchor="middle"
+                        >
+                          {p.label}
+                        </SvgText>
+                      ) : null}
+                    </React.Fragment>
+                  );
+                });
+              })()
+            ) : (
+              <Rect x={144} y={48} width={32} height={32} rx={16} fill={`url(#${dbHeadGradId})`} stroke={accent} strokeWidth={1.5} />
+            )}
+          </React.Fragment>
+        ) : (
+          <React.Fragment>
         <Ellipse
-          cx={172}
-          cy={87}
-          rx={118}
-          ry={5}
+          cx={166}
+          cy={104}
+          rx={116}
+          ry={4.5}
           fill={isDark ? 'rgba(0,0,0,0.42)' : 'rgba(15,23,42,0.09)'}
         />
 
-        <Rect x={120} y={38} width={196} height={12} rx={6} fill={`url(#${sleeveGradId})`} />
+        {/* Authentic slim Olympic chrome sleeve (50mm scale) */}
+        <Rect x={122} y={48.2} width={190} height={7.6} rx={3.8} fill={`url(#${sleeveGradId})`} />
         <Rect
-          x={122}
-          y={39}
-          width={192}
-          height={1.2}
-          rx={0.6}
-          fill={isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.68)'}
+          x={124}
+          y={49}
+          width={186}
+          height={1.1}
+          rx={0.55}
+          fill={isDark ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.72)'}
         />
 
-        <Rect x={8} y={40} width={112} height={8} rx={4} fill={`url(#${shaftGradId})`} />
+        {/* Authentic slim 29mm Olympic steel shaft */}
+        <Rect x={8} y={49.7} width={114} height={4.6} rx={2.3} fill={`url(#${shaftGradId})`} />
         <Rect
           x={9}
-          y={40.6}
-          width={110}
-          height={1}
-          rx={0.5}
-          fill={isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.55)'}
+          y={50.2}
+          width={112}
+          height={0.8}
+          rx={0.4}
+          fill={isDark ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.62)'}
         />
 
         {KNURL_BANDS.map((band) => {
@@ -226,28 +493,28 @@ export function BarbellPlateVisualizer({
             <React.Fragment key={`knurl-${band.start}`}>
               <Rect
                 x={band.start}
-                y={40}
+                y={49.7}
                 width={band.end - band.start}
-                height={8}
-                rx={2}
-                fill={isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'}
+                height={4.6}
+                rx={1.4}
+                fill={isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.06)'}
               />
               {Array.from({ length: tickCount }).map((_, index) => {
-                const tickX = band.start + 2 + index * 3;
+                const tickX = band.start + 1.5 + index * 3;
                 const lightTick = index % 2 === 0;
                 return (
                   <Rect
                     key={`${band.start}-tick-${index}`}
                     x={tickX}
-                    y={40.5}
-                    width={lightTick ? 1 : 0.6}
-                    height={7}
+                    y={50.1}
+                    width={lightTick ? 0.9 : 0.6}
+                    height={3.8}
                     rx={0.3}
                     fill={
                       lightTick
                         ? isDark
-                          ? 'rgba(255,255,255,0.20)'
-                          : 'rgba(15,23,42,0.18)'
+                          ? 'rgba(255,255,255,0.22)'
+                          : 'rgba(15,23,42,0.20)'
                         : isDark
                           ? 'rgba(0,0,0,0.24)'
                           : 'rgba(255,255,255,0.34)'
@@ -259,59 +526,60 @@ export function BarbellPlateVisualizer({
           );
         })}
 
+        {/* Machined sleeve shoulder flange (true proportional 75mm) */}
         <Rect
-          x={114}
-          y={27}
-          width={14}
-          height={34}
-          rx={4}
+          x={118}
+          y={44}
+          width={7}
+          height={16}
+          rx={2}
           fill={isDark ? '#3B4459' : '#6B7686'}
           stroke={isDark ? '#56627A' : '#4B5568'}
-          strokeWidth={0.8}
+          strokeWidth={0.7}
         />
-        <Rect x={114.9} y={28} width={1.6} height={32} rx={0.8} fill="rgba(255,255,255,0.32)" />
-        <Rect x={126.6} y={28} width={1.2} height={32} rx={0.6} fill="rgba(0,0,0,0.22)" />
+        <Rect x={118.8} y={45} width={1.2} height={14} rx={0.6} fill="rgba(255,255,255,0.34)" />
+        <Rect x={123.9} y={45} width={0.9} height={14} rx={0.45} fill="rgba(0,0,0,0.22)" />
 
         {laidOut.map((plate, index) => (
           <React.Fragment key={`${plate.kg}-${index}`}>
             <Rect
               x={plate.x + plate.width}
               y={plate.y + 2}
-              width={2}
+              width={1.3}
               height={plate.height - 4}
-              fill="rgba(0,0,0,0.18)"
+              fill="rgba(0,0,0,0.20)"
             />
             <Rect
               x={plate.x}
               y={plate.y}
               width={plate.width}
               height={plate.height}
-              rx={2.5}
+              rx={1.8}
               fill={plate.color}
               stroke={plate.stroke}
-              strokeWidth={1}
+              strokeWidth={0.8}
             />
             <Rect
-              x={plate.x + 1.1}
+              x={plate.x + 0.9}
               y={plate.y + 2}
-              width={1.7}
+              width={1.3}
               height={plate.height - 4}
-              rx={0.85}
-              fill="rgba(255,255,255,0.22)"
+              rx={0.65}
+              fill="rgba(255,255,255,0.24)"
             />
             <Rect
-              x={plate.x + 2.4}
-              y={plate.y + plate.height - 2.2}
-              width={Math.max(0, plate.width - 3.2)}
-              height={1.4}
-              rx={0.7}
-              fill="rgba(0,0,0,0.14)"
+              x={plate.x + 1.8}
+              y={plate.y + plate.height - 2}
+              width={Math.max(0, plate.width - 2.6)}
+              height={1.2}
+              rx={0.6}
+              fill="rgba(0,0,0,0.16)"
             />
             {plate.label ? (
               <SvgText
                 x={plate.x + plate.width / 2}
-                y={PLATE_CENTER_Y + 3}
-                fontSize={7.5}
+                y={PLATE_CENTER_Y + 2.4}
+                fontSize={6.2}
                 fontWeight="800"
                 fill={plate.textColor}
                 textAnchor="middle"
@@ -322,43 +590,38 @@ export function BarbellPlateVisualizer({
           </React.Fragment>
         ))}
 
+        {/* Compact competition lock collar (true proportional scale) */}
         <Rect
           x={collarX}
-          y={27}
-          width={12}
-          height={34}
-          rx={3}
+          y={43.5}
+          width={8.5}
+          height={17}
+          rx={2.2}
           fill={isDark ? '#2A3142' : '#3B4459'}
           stroke={isDark ? '#56627A' : '#4A556B'}
-          strokeWidth={0.8}
+          strokeWidth={0.7}
         />
         <Rect
-          x={collarX + 1}
-          y={28.2}
-          width={1.5}
-          height={31.6}
-          rx={0.75}
-          fill="rgba(255,255,255,0.18)"
+          x={collarX + 0.9}
+          y={44.4}
+          width={1.1}
+          height={15.2}
+          rx={0.55}
+          fill="rgba(255,255,255,0.20)"
         />
         <Rect
-          x={collarX + 3.7}
-          y={38.5}
-          width={4.6}
-          height={11}
-          rx={2.3}
+          x={collarX + 2.7}
+          y={48.8}
+          width={3.1}
+          height={6.4}
+          rx={1.5}
           fill={isDark ? '#D7DFEA' : '#EEF2F7'}
           stroke="#8B96A8"
-          strokeWidth={0.5}
+          strokeWidth={0.45}
         />
-        <Rect x={collarX + 7.3} y={31} width={4.4} height={4.4} rx={1.4} fill={accent} />
-        <Rect
-          x={collarX + 7.8}
-          y={31.6}
-          width={3.4}
-          height={1.2}
-          rx={0.6}
-          fill="rgba(255,255,255,0.38)"
-        />
+        <Rect x={collarX + 5.1} y={45} width={3.1} height={3.1} rx={1} fill={accent} />
+          </React.Fragment>
+        )}
       </Svg>
 
       <View style={styles.footer}>

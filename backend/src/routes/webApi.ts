@@ -276,6 +276,10 @@ webApiRoutes.all('/ai/:endpoint', async (c) => {
 });
 
 webApiRoutes.all('/sync/status', (c) => dispatchSync(c, 'GET', '/status'));
+webApiRoutes.all('/sync/snapshots', (c) => dispatchSync(c, 'GET', '/snapshots'));
+webApiRoutes.all('/sync/snapshots/:snapshotId/download', (c) =>
+  dispatchSync(c, 'GET', `/snapshots/${encodeURIComponent(c.req.param('snapshotId'))}/download`),
+);
 webApiRoutes.all('/sync/snapshot/latest', (c) => dispatchSync(c, 'POST', '/snapshot/latest'));
 webApiRoutes.all('/sync/snapshot/latest/meta', (c) =>
   dispatchSync(c, 'GET', '/snapshot/latest/meta'),

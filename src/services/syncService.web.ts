@@ -91,8 +91,7 @@ export const uploadSnapshot = async (bytes: Uint8Array, meta: { sha256: string; 
   setStatus({ latestSnapshot: uploaded, lastSyncedSha256: uploaded.sha256.toLowerCase(), lastSyncedAt: now, pending: false, conflict: false, state: 'synced', ...(mode === 'auto' ? { lastAutoUploadAt: now } : { lastManualUploadAt: now }) });
   return uploaded;
 };
-export const downloadLatestSnapshot = async (): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> => {
-  const response = await fetch(`${API_BASE}/snapshot/latest/download`, { credentials: 'same-origin' });
+const parseDownloadedSnapshot = async (response: Response): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> => {
   if (!response.ok) {
     const payload = await response.json().catch(() => ({})) as { error?: string; message?: string };
     if (response.status === 503) setStatus({ state: 'unavailable', lastError: payload.message ?? payload.error });
@@ -103,6 +102,20 @@ export const downloadLatestSnapshot = async (): Promise<{ bytes: Uint8Array; met
   if (!Number.isSafeInteger(schemaVersion) || schemaVersion <= 0 || !/^[a-f0-9]{64}$/i.test(sha256)) throw new Error('Invalid cloud snapshot metadata');
   const bytes = new Uint8Array(await response.arrayBuffer());
   return { bytes, meta: { id: response.headers.get('X-PowerLog-Snapshot-Id') ?? '', createdAt: response.headers.get('X-PowerLog-Created-At') ?? '', sizeBytes: bytes.byteLength, sha256, schemaVersion } };
+};
+export const downloadLatestSnapshot = async (): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> => {
+  const response = await fetch(`${API_BASE}/snapshot/latest/download`, { credentials: 'same-origin' });
+  return parseDownloadedSnapshot(response);
+};
+export const listCloudSnapshots = async (): Promise<RemoteSnapshotMeta[]> => {
+  const response = await fetch(`${API_BASE}/snapshots`, { credentials: 'same-origin' });
+  if (response.status === 404) return [];
+  const data = await readJsonResponse<RemoteSnapshotMeta[]>(response);
+  return Array.isArray(data) ? data : [];
+};
+export const downloadSnapshotById = async (snapshotId: string): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> => {
+  const response = await fetch(`${API_BASE}/snapshots/${encodeURIComponent(snapshotId)}/download`, { credentials: 'same-origin' });
+  return parseDownloadedSnapshot(response);
 };
 export const markSnapshotRestored = (meta: RemoteSnapshotMeta) => setStatus({ lastRestoreAt: new Date().toISOString(), latestSnapshot: meta, lastSyncedSha256: meta.sha256.toLowerCase(), lastSyncedAt: new Date().toISOString(), pending: false, conflict: false, state: 'synced' });
 export const updateCloudBackupStatus = (updates: Partial<SyncStatusMeta>) => setStatus(updates);

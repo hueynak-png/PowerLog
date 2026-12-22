@@ -191,5 +191,22 @@ CREATE TABLE IF NOT EXISTS current_cycle (
   is_active INTEGER NOT NULL DEFAULT 1,
   FOREIGN KEY (program_id) REFERENCES programs(id)
 );
+
+CREATE TABLE IF NOT EXISTS rest_days (
+  date TEXT PRIMARY KEY NOT NULL,
+  reason TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS program_day_reschedules (
+  id TEXT PRIMARY KEY NOT NULL,
+  program_id TEXT NOT NULL,
+  program_day_id TEXT NOT NULL,
+  from_date TEXT NOT NULL,
+  to_date TEXT NOT NULL,
+  operation_type TEXT NOT NULL,
+  affected_count INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
 `);
 };

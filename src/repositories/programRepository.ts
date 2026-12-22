@@ -11,7 +11,7 @@ import type {
   CyclePhase,
 } from '@/src/domain/types';
 import generateId from '@/src/lib/uuid';
-import { formatLocalDate, parseLocalDate, getFirstTrainingOffset } from '@/src/lib/date';
+import { formatLocalDate, parseLocalDate, getFirstTrainingOffset, getWeekStart } from '@/src/lib/date';
 
 // --- Row types ---
 
@@ -593,6 +593,137 @@ export const deactivateCurrentCycle = async (
   await db.runAsync('UPDATE current_cycle SET is_active = 0 WHERE is_active = 1');
 };
 
+// --- Rest Days ---
+
+export interface RestDayEntry {
+  date: string;
+  reason: string | null;
+  createdAt: string;
+}
+
+interface RestDayRow {
+  date: string;
+  reason: string | null;
+  created_at: string;
+}
+
+const toRestDayEntry = (row: RestDayRow): RestDayEntry => ({
+  date: row.date,
+  reason: row.reason ?? null,
+  createdAt: row.created_at,
+});
+
+export const getDefaultScheduleOffsets = (trainingDaysPerWeek?: number | null): number[] => {
+  switch (trainingDaysPerWeek) {
+    case 2:
+      return [0, 3];
+    case 3:
+      return [0, 2, 4];
+    case 5:
+      return [0, 1, 2, 3, 4];
+    case 6:
+      return [0, 1, 2, 3, 4, 5];
+    case 7:
+      return [0, 1, 2, 3, 4, 5, 6];
+    case 4:
+    default:
+      return [0, 1, 3, 4];
+  }
+};
+
+export const getRestDaysByMonth = async (
+  db: SQLiteDatabase,
+  year: number,
+  month: number,
+): Promise<RestDayEntry[]> => {
+  const monthStr = `${year}-${String(month).padStart(2, '0')}`;
+  const start = `${monthStr}-01`;
+  const end = `${monthStr}-31`;
+  try {
+    const rows = await db.getAllAsync<RestDayRow>(
+      'SELECT date, reason, created_at FROM rest_days WHERE date >= ? AND date <= ? ORDER BY date ASC',
+      [start, end],
+    );
+    return rows.map(toRestDayEntry);
+  } catch {
+    return [];
+  }
+};
+
+export const getRestDayByDate = async (
+  db: SQLiteDatabase,
+  date: string,
+): Promise<RestDayEntry | null> => {
+  try {
+    const row = await db.getFirstAsync<RestDayRow>(
+      'SELECT date, reason, created_at FROM rest_days WHERE date = ? LIMIT 1',
+      [date],
+    );
+    return row ? toRestDayEntry(row) : null;
+  } catch {
+    return null;
+  }
+};
+
+export const getAllRestDayDates = async (db: SQLiteDatabase): Promise<Set<string>> => {
+  try {
+    const rows = await db.getAllAsync<{ date: string }>(
+      'SELECT date FROM rest_days ORDER BY date ASC',
+    );
+    return new Set(rows.map((row) => row.date));
+  } catch {
+    return new Set();
+  }
+};
+
+export const setRestDay = async (
+  db: SQLiteDatabase,
+  date: string,
+  reason?: string | null,
+): Promise<void> => {
+  const now = new Date().toISOString();
+  try {
+    await db.runAsync(
+      `INSERT INTO rest_days (date, reason, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(date) DO UPDATE SET reason = excluded.reason, created_at = excluded.created_at`,
+      [date, reason ?? null, now],
+    );
+  } catch {
+    // Ignore when legacy mock DBs lack the rest_days table.
+  }
+};
+
+export const removeRestDay = async (
+  db: SQLiteDatabase,
+  date: string,
+): Promise<void> => {
+  try {
+    await db.runAsync('DELETE FROM rest_days WHERE date = ?', [date]);
+  } catch {
+    // Ignore when legacy mock DBs lack the rest_days table.
+  }
+};
+
+export const getUncompletedScheduledDates = async (
+  db: SQLiteDatabase,
+  programId: string,
+): Promise<Set<string>> => {
+  try {
+    const rows = await db.getAllAsync<{ scheduled_date: string }>(
+      `SELECT DISTINCT pd.scheduled_date
+       FROM program_days pd
+       INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+       LEFT JOIN workout_sessions ws ON ws.program_day_id = pd.id
+         AND ws.ended_at IS NOT NULL AND ws.duration_seconds > 0
+       WHERE pw.program_id = ? AND pd.scheduled_date IS NOT NULL AND ws.id IS NULL`,
+      [programId],
+    );
+    return new Set(rows.map((row) => row.scheduled_date));
+  } catch {
+    return new Set();
+  }
+};
+
 // --- Cycle Day Navigation ---
 
 export const getProgramWeek = async (
@@ -677,6 +808,181 @@ export const scheduleProgramDays = async (
   else await writeSchedule();
 
   return updates.length;
+};
+
+interface ScheduleRow {
+  id: string;
+  week_number: number;
+  day_number: number;
+  scheduled_date: string | null;
+}
+
+export const scheduleProgramFromDate = async (
+  db: SQLiteDatabase,
+  programId: string,
+  startDate: string,
+  trainingDaysPerWeek?: number | null,
+  options?: { scheduleOffsets?: number[]; fromWeekNumber?: number; fromDayNumber?: number },
+): Promise<number> => {
+  const fromWeekNumber = options?.fromWeekNumber;
+  const fromDayNumber = options?.fromDayNumber ?? 1;
+
+  let rows: ScheduleRow[];
+  if (fromWeekNumber != null) {
+    rows = await db.getAllAsync<ScheduleRow>(
+      `SELECT pd.id, pw.week_number, pd.day_number, pd.scheduled_date
+       FROM program_days pd
+       INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+       LEFT JOIN workout_sessions ws ON ws.program_day_id = pd.id
+         AND ws.ended_at IS NOT NULL AND ws.duration_seconds > 0
+       WHERE pw.program_id = ?
+         AND (pw.week_number > ? OR (pw.week_number = ? AND pd.day_number >= ?))
+         AND ws.id IS NULL
+       ORDER BY pw.week_number ASC, pd.day_number ASC`,
+      [programId, fromWeekNumber, fromWeekNumber, fromDayNumber],
+    );
+  } else {
+    rows = await db.getAllAsync<ScheduleRow>(
+      `SELECT pd.id, pw.week_number, pd.day_number, pd.scheduled_date
+       FROM program_days pd
+       INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+       LEFT JOIN workout_sessions ws ON ws.program_day_id = pd.id
+         AND ws.ended_at IS NOT NULL AND ws.duration_seconds > 0
+       WHERE pw.program_id = ? AND ws.id IS NULL
+       ORDER BY pw.week_number ASC, pd.day_number ASC`,
+      [programId],
+    );
+  }
+
+  if (rows.length === 0) return 0;
+
+  const restDates = await getAllRestDayDates(db);
+
+  let offsets = [
+    ...(options?.scheduleOffsets ?? getDefaultScheduleOffsets(trainingDaysPerWeek)),
+  ].sort((a, b) => a - b);
+  if (offsets.length === 0) offsets = [0, 1, 3, 4];
+
+  const minGapDays = offsets.length <= 3 ? 2 : 1;
+
+  const anchorDate = parseLocalDate(startDate);
+  let anchorGuard = 0;
+  while (restDates.has(formatLocalDate(anchorDate)) && anchorGuard < 30) {
+    anchorDate.setDate(anchorDate.getDate() + 1);
+    anchorGuard++;
+  }
+
+  const baseWeekMonday = getWeekStart(anchorDate);
+  const firstWeekNum = rows[0].week_number;
+  const firstSlotOffset = offsets[(rows[0].day_number - 1) % offsets.length] ?? 0;
+
+  const updates: Array<{ id: string; scheduledDate: string; oldDate: string | null }> = [];
+  let lastDate: Date | null = null;
+
+  for (const row of rows) {
+    const weekDiff = row.week_number - firstWeekNum;
+    const slotOffset = offsets[(row.day_number - 1) % offsets.length] ?? (row.day_number - 1);
+
+    let candidate: Date;
+    if (weekDiff === 0) {
+      candidate = new Date(anchorDate);
+      candidate.setDate(candidate.getDate() + Math.max(0, slotOffset - firstSlotOffset));
+    } else {
+      candidate = new Date(baseWeekMonday);
+      candidate.setDate(candidate.getDate() + weekDiff * 7 + slotOffset);
+    }
+
+    if (lastDate !== null) {
+      const minAllowed = new Date(lastDate);
+      minAllowed.setDate(minAllowed.getDate() + minGapDays);
+      if (candidate.getTime() < minAllowed.getTime()) {
+        candidate = minAllowed;
+      }
+    }
+
+    let restGuard = 0;
+    while (restDates.has(formatLocalDate(candidate)) && restGuard < 30) {
+      candidate.setDate(candidate.getDate() + 1);
+      restGuard++;
+    }
+
+    lastDate = new Date(candidate);
+    updates.push({
+      id: row.id,
+      scheduledDate: formatLocalDate(candidate),
+      oldDate: row.scheduled_date,
+    });
+  }
+
+  const writeSchedule = async () => {
+    for (const update of updates) {
+      await db.runAsync(
+        'UPDATE program_days SET scheduled_date = ? WHERE id = ?',
+        [update.scheduledDate, update.id],
+      );
+    }
+  };
+
+  if (db.withBatchAsync) await db.withBatchAsync(writeSchedule);
+  else await writeSchedule();
+
+  return updates.length;
+};
+
+export const markDateAsRestDayAndShift = async (
+  db: SQLiteDatabase,
+  date: string,
+  options?: { reason?: string | null },
+): Promise<{ restDate: string; shiftedCount: number; nextDate: string | null }> => {
+  await setRestDay(db, date, options?.reason ?? null);
+
+  const activeCycle = await getCurrentCycle(db);
+  if (!activeCycle) {
+    return { restDate: date, shiftedCount: 0, nextDate: null };
+  }
+
+  const hit = await db.getFirstAsync<{
+    id: string;
+    week_number: number;
+    day_number: number;
+    scheduled_date: string | null;
+  }>(
+    `SELECT pd.id, pw.week_number, pd.day_number, pd.scheduled_date
+     FROM program_days pd
+     INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+     LEFT JOIN workout_sessions ws ON ws.program_day_id = pd.id
+       AND ws.ended_at IS NOT NULL AND ws.duration_seconds > 0
+     WHERE pw.program_id = ? AND pd.scheduled_date = ? AND ws.id IS NULL
+     ORDER BY pw.week_number ASC, pd.day_number ASC
+     LIMIT 1`,
+    [activeCycle.programId, date],
+  );
+
+  if (!hit) {
+    return { restDate: date, shiftedCount: 0, nextDate: null };
+  }
+
+  const nextDayObj = parseLocalDate(date);
+  nextDayObj.setDate(nextDayObj.getDate() + 1);
+
+  const shiftedCount = await scheduleProgramFromDate(
+    db,
+    activeCycle.programId,
+    formatLocalDate(nextDayObj),
+    activeCycle.trainingDaysPerWeek,
+    { fromWeekNumber: hit.week_number, fromDayNumber: hit.day_number },
+  );
+
+  const updated = await db.getFirstAsync<{ scheduled_date: string | null }>(
+    'SELECT scheduled_date FROM program_days WHERE id = ?',
+    [hit.id],
+  );
+
+  return {
+    restDate: date,
+    shiftedCount,
+    nextDate: updated?.scheduled_date ?? null,
+  };
 };
 
 export const getProgramDaysForWeek = async (
@@ -769,6 +1075,74 @@ export interface RescheduleResult {
   firstChanges: Array<{ programDayId: string; from: string; to: string; label: string }>;
 }
 
+export const rescheduleSingleProgramDay = async (
+  db: SQLiteDatabase,
+  params: {
+    programDayId: string;
+    targetDate: string;
+  },
+): Promise<RescheduleResult> => {
+  const dayRow = await db.getFirstAsync<{
+    id: string; program_week_id: string; day_number: number; scheduled_date: string | null; title: string;
+  }>(
+    `SELECT pd.id, pd.program_week_id, pd.day_number, pd.scheduled_date, pd.title
+     FROM program_days pd WHERE pd.id = ?`,
+    [params.programDayId],
+  );
+  if (!dayRow) throw new Error(`Program day not found: ${params.programDayId}`);
+
+  const completedCheck = await db.getFirstAsync<{ id: string }>(
+    `SELECT ws.id FROM workout_sessions ws
+     WHERE ws.program_day_id = ? AND ws.ended_at IS NOT NULL AND ws.duration_seconds > 0 LIMIT 1`,
+    [params.programDayId],
+  );
+  if (completedCheck) throw new Error('该训练已完成，不能调整日期。');
+
+  const weekRow = await db.getFirstAsync<{ program_id: string; week_number: number }>(
+    `SELECT program_id, week_number FROM program_weeks WHERE id = ?`,
+    [dayRow.program_week_id],
+  );
+  if (!weekRow) throw new Error('Program week not found');
+
+  const targetDate = formatLocalDate(parseLocalDate(params.targetDate));
+  const now = new Date().toISOString();
+
+  const applyReschedule = async () => {
+    try {
+      await db.runAsync('DELETE FROM rest_days WHERE date = ?', [targetDate]);
+    } catch {
+      // Ignore when legacy mock DBs lack the rest_days table.
+    }
+
+    await db.runAsync(
+      `UPDATE program_days SET scheduled_date = ? WHERE id = ?`,
+      [targetDate, dayRow.id],
+    );
+
+    await db.runAsync(
+      `INSERT INTO program_day_reschedules (id, program_id, program_day_id, from_date, to_date, operation_type, affected_count, created_at)
+       VALUES (?, ?, ?, ?, ?, 'single', ?, ?)`,
+      [generateId(), weekRow.program_id, dayRow.id, dayRow.scheduled_date ?? '?', targetDate, 1, now],
+    );
+  };
+
+  if (db.withBatchAsync) await db.withBatchAsync(applyReschedule);
+  else await applyReschedule();
+
+  return {
+    affectedCount: 1,
+    historyCreatedCount: 1,
+    firstChanges: [
+      {
+        programDayId: dayRow.id,
+        from: dayRow.scheduled_date ?? '?',
+        to: params.targetDate,
+        label: `W${weekRow.week_number}D${dayRow.day_number}`,
+      },
+    ],
+  };
+};
+
 /**
  * Generate consecutive training dates following a weekly schedule.
  * scheduleOffsets: day-of-week offsets (0=Mon, 1=Tue, 3=Thu, 4=Fri)
@@ -801,7 +1175,14 @@ export const rescheduleProgramDayCascade = async (
     scheduleOffsets?: number[];
   },
 ): Promise<RescheduleResult> => {
-  const scheduleOffsets = params.scheduleOffsets ?? [0, 1, 3, 4];
+  const providedOffsets = params.scheduleOffsets;
+  let scheduleOffsets: number[];
+  if (providedOffsets) {
+    scheduleOffsets = providedOffsets;
+  } else {
+    const activeCycle = await getCurrentCycle(db);
+    scheduleOffsets = getDefaultScheduleOffsets(activeCycle?.trainingDaysPerWeek);
+  }
 
   // Get the program day with its week info
   const dayRow = await db.getFirstAsync<{
@@ -844,41 +1225,90 @@ export const rescheduleProgramDayCascade = async (
 
   if (rows.length === 0) return { affectedCount: 0, historyCreatedCount: 0, firstChanges: [] };
 
+  const restDates = await getAllRestDayDates(db);
+
   // Determine target start date
   let targetStartDate: string;
   if (params.mode === 'next_training_day') {
-    const d = parseLocalDate(dayRow.scheduled_date ?? new Date().toISOString().slice(0, 10));
+    const d = parseLocalDate(dayRow.scheduled_date ?? formatLocalDate(new Date()));
     d.setDate(d.getDate() + 1);
     targetStartDate = formatLocalDate(d);
   } else {
-    targetStartDate = params.targetDate ?? new Date().toISOString().slice(0, 10);
+    targetStartDate = params.targetDate ?? formatLocalDate(new Date());
   }
 
-  // Check if target date is a training day
-  const targetObj = parseLocalDate(targetStartDate);
-  const targetDow = targetObj.getDay();
-  const targetMonBased = targetDow === 0 ? 6 : targetDow - 1;
-  if (!scheduleOffsets.includes(targetMonBased)) {
-    // Advance to next training day
-    let advance = 0;
-    let found = false;
-    while (advance < 7) {
-      advance++;
-      const check = new Date(targetObj);
-      check.setDate(check.getDate() + advance);
-      const cd = check.getDay();
-      const cm = cd === 0 ? 6 : cd - 1;
-      if (scheduleOffsets.includes(cm)) {
-        targetStartDate = formatLocalDate(check);
-        found = true;
-        break;
+  // Honor an explicitly chosen custom date even if it was marked as a rest day.
+  if (params.mode === 'custom_date' && restDates.has(targetStartDate)) {
+    await removeRestDay(db, targetStartDate);
+    restDates.delete(targetStartDate);
+  }
+
+  // Only snap to default weekday pattern for 'next_training_day'; honor explicit 'custom_date'
+  if (params.mode === 'next_training_day') {
+    const targetObj = parseLocalDate(targetStartDate);
+    const targetDow = targetObj.getDay();
+    const targetMonBased = targetDow === 0 ? 6 : targetDow - 1;
+    if (!scheduleOffsets.includes(targetMonBased)) {
+      let advance = 0;
+      let found = false;
+      while (advance < 7) {
+        advance++;
+        const check = new Date(targetObj);
+        check.setDate(check.getDate() + advance);
+        const cd = check.getDay();
+        const cm = cd === 0 ? 6 : cd - 1;
+        if (scheduleOffsets.includes(cm)) {
+          targetStartDate = formatLocalDate(check);
+          found = true;
+          break;
+        }
+      }
+      if (!found) throw new Error('Cannot find next training day');
+    }
+  }
+
+  // Generate new dates and shift past any rest days while preserving rest spacing.
+  const minGapDays = scheduleOffsets.length <= 3 ? 2 : 1;
+  const rawDates =
+    params.mode === 'custom_date'
+      ? (() => {
+          const anchor = parseLocalDate(targetStartDate);
+          const anchorWeekMonday = getWeekStart(anchor);
+          const firstWeekNum = rows[0].week_number;
+          const sortedOffsets = [...scheduleOffsets].sort((a, b) => a - b);
+          const firstSlotOffset = sortedOffsets[(rows[0].day_number - 1) % sortedOffsets.length] ?? 0;
+          return rows.map((row) => {
+            const weekDiff = row.week_number - firstWeekNum;
+            const slotOffset = sortedOffsets[(row.day_number - 1) % sortedOffsets.length] ?? (row.day_number - 1);
+            const candidate = weekDiff === 0 ? new Date(anchor) : new Date(anchorWeekMonday);
+            if (weekDiff === 0) {
+              candidate.setDate(candidate.getDate() + Math.max(0, slotOffset - firstSlotOffset));
+            } else {
+              candidate.setDate(candidate.getDate() + weekDiff * 7 + slotOffset);
+            }
+            return formatLocalDate(candidate);
+          });
+        })()
+      : generateTrainingDates(targetStartDate, rows.length, scheduleOffsets);
+  const newDates: string[] = [];
+  let lastScheduled: Date | null = null;
+  for (const raw of rawDates) {
+    let candidate = parseLocalDate(raw);
+    if (lastScheduled) {
+      const minAllowed = new Date(lastScheduled);
+      minAllowed.setDate(minAllowed.getDate() + minGapDays);
+      if (candidate.getTime() < minAllowed.getTime()) {
+        candidate = minAllowed;
       }
     }
-    if (!found) throw new Error('Cannot find next training day');
+    let restGuard = 0;
+    while (restDates.has(formatLocalDate(candidate)) && restGuard < 60) {
+      candidate.setDate(candidate.getDate() + 1);
+      restGuard++;
+    }
+    lastScheduled = new Date(candidate);
+    newDates.push(formatLocalDate(candidate));
   }
-
-  // Generate new dates
-  const newDates = generateTrainingDates(targetStartDate, rows.length, scheduleOffsets);
 
   // Update all in transaction
   const firstChanges: RescheduleResult['firstChanges'] = [];

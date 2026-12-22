@@ -1,6 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
 
-import calculateE1rm, { calculateE1rmBrzycki, calculateE1rmEpley } from '@/src/lib/e1rm';
+import calculateE1rm, {
+  calculateE1rmBrzycki,
+  calculateE1rmEpley,
+  calculateE1rmRpe,
+} from '@/src/lib/e1rm';
 
 describe('e1rm', () => {
   it('calculates Epley 1RM for 100kg x 5', () => {
@@ -23,5 +27,12 @@ describe('e1rm', () => {
 
   it('calculates approximate 1RM for 140kg x 3', () => {
     expect(calculateE1rm(140, 3)).toBeCloseTo(154, 0);
+  });
+
+  it('adjusts single-rep e1RM using RIR when RPE < 10', () => {
+    expect(calculateE1rmRpe(127.5, 1, 8)).toBeCloseTo(136, 1);
+    expect(calculateE1rmRpe(127.5, 1, 10)).toBe(127.5);
+    expect(calculateE1rmRpe(127.5, 1, null)).toBe(127.5);
+    expect(calculateE1rmRpe(115, 4, 7.5)).toBeCloseTo(139.92, 2);
   });
 });

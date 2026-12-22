@@ -15,6 +15,7 @@ import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { getSetLoadGuidance } from '@/src/lib/setGuidance';
 import { uploadCompletedWorkoutSnapshot } from '@/src/services/autoSyncService';
+import { triggerAutoSheetsBackupAfterWorkout } from '@/src/services/googleSheetsBackupService';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useTimerStore } from '@/src/stores/useTimerStore';
 import { useThemeColors } from '@/src/theme/colors';
@@ -334,6 +335,7 @@ export function WorkoutRecordingScreen() {
       await Promise.allSettled(Array.from(pendingWritesRef.current));
       await completeWorkout(db);
       void uploadCompletedWorkoutSnapshot().catch(() => undefined);
+      void triggerAutoSheetsBackupAfterWorkout(db).catch(() => undefined);
       resetTimer();
       router.push(`/workout/${session.id}/summary` as Href);
     } catch (error) {

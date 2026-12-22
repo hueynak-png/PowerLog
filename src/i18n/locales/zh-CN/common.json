@@ -439,7 +439,26 @@
     "Lower Back": "下背",
     "Upper Back": "上背",
     "Full Body": "全身",
-    "Abs": "腹肌"
+    "Abs": "腹肌",
+    "chest": "胸",
+    "back": "背",
+    "lats": "背阔",
+    "upper_back": "上背",
+    "lower_back": "下背",
+    "traps": "斜方",
+    "shoulders": "肩",
+    "front_delt": "前束",
+    "side_delt": "中束",
+    "rear_delt": "后束",
+    "biceps": "二头",
+    "triceps": "三头",
+    "forearms": "前臂",
+    "quads": "股四",
+    "hamstrings": "腘绳",
+    "glutes": "臀",
+    "calves": "小腿",
+    "core": "核心",
+    "abs": "腹肌"
   },
   "seedPrograms": {
     "seed-program-brad-full-cycle": {

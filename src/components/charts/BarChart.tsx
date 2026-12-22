@@ -40,7 +40,7 @@ export function BarChart({ data, title, height = 140 }: BarChartProps) {
   }
 
   const width = 320;
-  const padding = { top: 10, right: 8, bottom: 24, left: 8 };
+  const padding = { top: 20, right: 8, bottom: 24, left: 8 };
   const chartW = width - padding.left - padding.right;
   const chartH = height - padding.top - padding.bottom;
   const maxVal = Math.max(...data.map((d) => d.value), 1);
@@ -68,11 +68,11 @@ export function BarChart({ data, title, height = 140 }: BarChartProps) {
           return (
             <React.Fragment key={d.label}>
               <Rect x={x} y={y} width={barWidth} height={barH} rx={6} fill={d.color ?? (isPeak ? theme.accent : theme.primary)} />
-              <SvgText x={x + barWidth / 2} y={Math.max(y - 6, padding.top + 8)} fontSize={9} fill={theme.textSecondary} textAnchor="middle" fontWeight="700">
+              <SvgText x={x + barWidth / 2} y={Math.max(y - 5, 11)} fontSize={9} fill={theme.textSecondary} textAnchor="middle" fontWeight="700">
                 {Math.round(d.value)}
               </SvgText>
-              <SvgText x={x + barWidth / 2} y={height - 4} fontSize={9} fill={theme.textTertiary} textAnchor="middle">
-                {d.label}
+              <SvgText x={x + barWidth / 2} y={height - 5} fontSize={9.5} fill={theme.textTertiary} textAnchor="middle">
+                {d.label.length > 6 ? `${d.label.slice(0, 5)}…` : d.label}
               </SvgText>
             </React.Fragment>
           );

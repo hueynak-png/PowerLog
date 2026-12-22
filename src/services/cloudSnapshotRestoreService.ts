@@ -11,6 +11,7 @@ import {
 
 import {
   downloadLatestSnapshot,
+  downloadSnapshotById,
   markSnapshotRestored,
   type RemoteSnapshotMeta,
 } from './syncService';
@@ -94,3 +95,12 @@ export const restoreLatestCloudSnapshot = async (
     throw restoreError;
   }
 };
+
+export const restoreCloudSnapshotById = async (
+  snapshotId: string,
+  overrides: Partial<CloudSnapshotRestoreDependencies> = {},
+): Promise<{ meta: RemoteSnapshotMeta; backupId: string }> =>
+  restoreLatestCloudSnapshot({
+    ...overrides,
+    downloadLatestSnapshot: () => downloadSnapshotById(snapshotId),
+  });

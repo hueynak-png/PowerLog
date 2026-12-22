@@ -56,11 +56,13 @@ export function LineChart({ data, title, color, height = 160, unit = '', emptyMe
   const maxVal = Math.max(...values);
   const range = maxVal - minVal || 1;
 
-  const points = data.map((d, i) => {
-    const x = padding.left + (i / Math.max(data.length - 1, 1)) * chartW;
-    const y = padding.top + chartH - ((d.value - minVal) / range) * chartH;
-    return { x, y, ...d };
-  });
+  const points = data.length === 1
+    ? [{ ...data[0], x: padding.left + chartW / 2, y: padding.top + chartH / 2 }]
+    : data.map((d, i) => {
+        const x = padding.left + (i / Math.max(data.length - 1, 1)) * chartW;
+        const y = padding.top + chartH - ((d.value - minVal) / range) * chartH;
+        return { x, y, ...d };
+      });
 
   const polylinePoints = points.map((p) => `${p.x},${p.y}`).join(' ');
   const lastPoint = points[points.length - 1];
@@ -92,28 +94,49 @@ export function LineChart({ data, title, color, height = 160, unit = '', emptyMe
         <Line x1={padding.left} y1={padding.top} x2={padding.left + chartW} y2={padding.top} stroke={theme.divider} strokeWidth={1} strokeDasharray="4 6" />
         <Line x1={padding.left} y1={padding.top + chartH / 2} x2={padding.left + chartW} y2={padding.top + chartH / 2} stroke={theme.divider} strokeWidth={1} strokeDasharray="4 6" />
         {/* Y axis labels */}
-        <SvgText x={padding.left - 4} y={padding.top + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
-          {Math.round(maxVal)}{unit}
-        </SvgText>
-        <SvgText x={padding.left - 4} y={padding.top + chartH + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
-          {Math.round(minVal)}{unit}
-        </SvgText>
+        {maxVal === minVal ? (
+          <SvgText x={padding.left - 4} y={padding.top + chartH / 2 + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
+            {Math.round(maxVal)}{unit}
+          </SvgText>
+        ) : (
+          <>
+            <SvgText x={padding.left - 4} y={padding.top + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
+              {Math.round(maxVal)}{unit}
+            </SvgText>
+            {Math.round(minVal) !== Math.round(maxVal) && (
+              <SvgText x={padding.left - 4} y={padding.top + chartH + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
+                {Math.round(minVal)}{unit}
+              </SvgText>
+            )}
+          </>
+        )}
         {/* Baseline */}
         <Line x1={padding.left} y1={baselineY} x2={padding.left + chartW} y2={baselineY} stroke={theme.borderLight} strokeWidth={1} />
-        {/* Area fill */}
-        <Polygon points={areaPoints} fill={`url(#${gradientId})`} />
-        {/* Line */}
-        <Polyline points={polylinePoints} fill="none" stroke={resolvedColor} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />
+        {/* Area fill and line */}
+        {data.length >= 2 && (
+          <>
+            <Polygon points={areaPoints} fill={`url(#${gradientId})`} />
+            <Polyline points={polylinePoints} fill="none" stroke={resolvedColor} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />
+          </>
+        )}
         {/* End dot */}
         <Circle cx={lastPoint.x} cy={lastPoint.y} r={8} fill={resolvedColor} fillOpacity={0.18} />
         <Circle cx={lastPoint.x} cy={lastPoint.y} r={4.5} fill={resolvedColor} stroke={theme.surface} strokeWidth={2} />
-        {/* X labels: first and last */}
-        <SvgText x={points[0].x} y={height - 4} fontSize={9} fill={theme.textTertiary} textAnchor="start">
-          {data[0].label}
-        </SvgText>
-        <SvgText x={lastPoint.x} y={height - 4} fontSize={9} fill={theme.textTertiary} textAnchor="end">
-          {data[data.length - 1].label}
-        </SvgText>
+        {/* X labels */}
+        {data.length === 1 ? (
+          <SvgText x={points[0].x} y={height - 4} fontSize={9} fill={theme.textTertiary} textAnchor="middle">
+            {data[0].label}
+          </SvgText>
+        ) : (
+          <>
+            <SvgText x={points[0].x} y={height - 4} fontSize={9} fill={theme.textTertiary} textAnchor="start">
+              {data[0].label}
+            </SvgText>
+            <SvgText x={lastPoint.x} y={height - 4} fontSize={9} fill={theme.textTertiary} textAnchor="end">
+              {data[data.length - 1].label}
+            </SvgText>
+          </>
+        )}
       </Svg>
       <Text style={[styles.latest, { color: theme.textSecondary }]}>
         {t('chart.latestSample', { label: data[data.length - 1].label })}

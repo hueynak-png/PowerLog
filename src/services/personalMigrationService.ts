@@ -1,5 +1,5 @@
 import type { PowerLogDatabase } from '@/src/db/types';
-import { formatLocalDate } from '@/src/lib/date';
+import { formatLocalDate, getWeekStart } from '@/src/lib/date';
 import generateId from '@/src/lib/uuid';
 import {
   addBodyweightEntry,
@@ -10,6 +10,10 @@ import {
   setCurrentCycle,
   upsertMax,
 } from '@/src/repositories';
+import {
+  scheduleProgramFromDate,
+  setRestDay,
+} from '@/src/repositories/programRepository';
 import {
   DEFAULT_ATHLETE_COACH_PROFILE,
   saveAthleteCoachProfile,
@@ -587,6 +591,32 @@ export async function importPersonalConfigAndHistory(
     isActive: true,
   });
 
+  // 3b. Immediately schedule the V2 W20-W23 3-day cycle starting today.
+  //     If the V2 program has no completed sessions yet and this week's Monday
+  //     has already passed with no workout logged, mark it as a Rest Day.
+  const completedV2Session = await db.getFirstAsync<{ id: string }>(
+    `SELECT ws.id FROM workout_sessions ws
+     INNER JOIN program_days pd ON pd.id = ws.program_day_id
+     INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+     WHERE pw.program_id = ? AND ws.ended_at IS NOT NULL AND ws.duration_seconds > 0
+     LIMIT 1`,
+    [v2Program.id],
+  );
+
+  if (!completedV2Session) {
+    const weekMonday = formatLocalDate(getWeekStart(new Date()));
+    if (weekMonday < today) {
+      const mondaySession = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM workout_sessions WHERE date = ? LIMIT 1',
+        [weekMonday],
+      );
+      if (!mondaySession) {
+        await setRestDay(db, weekMonday, '周一未练 · 设为休息日');
+      }
+    }
+    await scheduleProgramFromDate(db, v2Program.id, today, 3);
+  }
+
   // 4. Import W19 completed sessions idempotently
   const exercises = await getAllExercises(db);
   const byNameEn = new Map(exercises.map((e) => [e.nameEn.toLowerCase(), e]));
@@ -617,7 +647,7 @@ export async function importPersonalConfigAndHistory(
       `INSERT INTO workout_sessions (
         id, program_day_id, date, started_at, ended_at,
         duration_seconds, completion_rate, total_volume, notes, ai_summary_status
-      ) VALUES (?, NULL, ?, ?, ?, ?, 100, ?, ?, 'not_requested')`,
+      ) VALUES (?, NULL, ?, ?, ?, ?, 1.0, ?, ?, 'not_requested')`,
       [sessionId, sessionDate, startedAt, endedAt, spec.durationSeconds, Math.round(totalVolume), spec.notes],
     );
 

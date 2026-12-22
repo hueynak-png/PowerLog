@@ -3,13 +3,99 @@ import { createTables } from './schema';
 import { seedExercises } from './seedExercises';
 import { seedProgramSummaries } from './seedProgramSummaries';
 import { seedPrograms } from './seedPrograms';
+import { formatLocalDate, getWeekStart, parseLocalDate } from '@/src/lib/date';
+import { scheduleProgramFromDate, setRestDay } from '@/src/repositories/programRepository';
 
-export const CURRENT_SCHEMA_VERSION = 11;
+export const CURRENT_SCHEMA_VERSION = 13;
 
 const ensureColumn = async (db: PowerLogDatabase, tableName: string, columnName: string, alterSql: string): Promise<void> => {
   const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${tableName})`);
   if (!columns.some((column) => column.name === columnName)) {
     await db.execAsync(alterSql);
+  }
+};
+
+type ActiveCycleRow = {
+  program_id: string;
+  training_days_per_week: number;
+};
+
+type Week1DayRow = {
+  id: string;
+  day_number: number;
+  scheduled_date: string | null;
+  completed: number | boolean;
+};
+
+const repairV11ToV12ThreeDayCycle = async (db: PowerLogDatabase): Promise<void> => {
+  try {
+    const activeCycle = await db.getFirstAsync<ActiveCycleRow>(
+      `SELECT program_id, training_days_per_week FROM current_cycle WHERE is_active = 1 LIMIT 1`,
+    );
+
+    if (!activeCycle || activeCycle.training_days_per_week !== 3) {
+      return;
+    }
+
+    const week1Days = await db.getAllAsync<Week1DayRow>(
+      `SELECT pd.id, pd.day_number, pd.scheduled_date,
+              EXISTS(
+                SELECT 1 FROM workout_sessions ws
+                WHERE ws.program_day_id = pd.id AND ws.ended_at IS NOT NULL AND ws.duration_seconds > 0
+              ) AS completed
+       FROM program_days pd
+       INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+       WHERE pw.program_id = ? AND pw.week_number = 1
+       ORDER BY pd.day_number ASC`,
+      [activeCycle.program_id],
+    );
+
+    if (!(week1Days.length >= 2 && week1Days.every((day) => !day.completed))) {
+      return;
+    }
+
+    const today = formatLocalDate(new Date());
+    const d1 = week1Days[0]?.scheduled_date ?? null;
+    const d2 = week1Days[1]?.scheduled_date ?? null;
+
+    const isUnscheduled = !d1;
+    const isBrokenNextWeekConsecutive = (() => {
+      if (!d1 || !d2 || d1 <= today) {
+        return false;
+      }
+
+      const differenceInDays = Math.round(
+        (parseLocalDate(d2).getTime() - parseLocalDate(d1).getTime()) / 86400000,
+      );
+
+      return differenceInDays === 1;
+    })();
+
+    if (!isUnscheduled && !isBrokenNextWeekConsecutive) {
+      return;
+    }
+
+    const weekMonday = formatLocalDate(getWeekStart(new Date()));
+
+    if (weekMonday < today) {
+      const workoutOnWeekMonday = await db.getFirstAsync<{ id: string }>(
+        `SELECT id FROM workout_sessions WHERE date = ? LIMIT 1`,
+        [weekMonday],
+      );
+
+      if (!workoutOnWeekMonday) {
+        await setRestDay(db, weekMonday, '周一未练 · 设为休息日');
+      }
+    }
+
+    await scheduleProgramFromDate(
+      db,
+      activeCycle.program_id,
+      today,
+      activeCycle.training_days_per_week,
+    );
+  } catch {
+    // Best-effort repair: ignore unexpected shapes/databases and keep migrating.
   }
 };
 
@@ -148,6 +234,20 @@ CREATE TABLE IF NOT EXISTS schema_version (
         requires_instantiation = 1
       WHERE id = 'seed-program-brad-full-cycle'
         AND (template_key IS NULL OR requires_instantiation = 0)`,
+    );
+  }
+
+  // v11→v12: Repair 3-day cycles mis-scheduled by the old next-Monday [0, 1, 3, 4] bug.
+  if (fromVersion > 0 && fromVersion < 12) {
+    await repairV11ToV12ThreeDayCycle(db);
+  }
+
+  // v12→v13: Normalize migrated completion_rate values written on 0-100 scale back to 0-1.
+  if (fromVersion > 0 && fromVersion < 13) {
+    await db.runAsync(
+      `UPDATE workout_sessions
+       SET completion_rate = completion_rate / 100.0
+       WHERE completion_rate > 1`,
     );
   }
 

@@ -33,6 +33,44 @@ interface MuscleGroupVolumeRow {
   actual_reps: number;
 }
 
+export const normalizeMajorMuscleGroup = (raw: string): string | null => {
+  const key = raw.trim().toLowerCase().replace(/\s+/g, '_');
+  switch (key) {
+    case 'chest':
+      return 'Chest';
+    case 'back':
+    case 'lats':
+    case 'upper_back':
+    case 'lower_back':
+    case 'traps':
+      return 'Back';
+    case 'shoulders':
+    case 'front_delt':
+    case 'side_delt':
+    case 'rear_delt':
+    case 'delts':
+      return 'Shoulders';
+    case 'biceps':
+    case 'forearms':
+      return 'Biceps';
+    case 'triceps':
+      return 'Triceps';
+    case 'quads':
+      return 'Quads';
+    case 'hamstrings':
+      return 'Hamstrings';
+    case 'glutes':
+      return 'Glutes';
+    case 'calves':
+      return 'Calves';
+    case 'abs':
+    case 'core':
+      return 'Abs';
+    default:
+      return null;
+  }
+};
+
 export const getWeeklyVolume = async (
   db: SQLiteDatabase,
   weeks: number,
@@ -161,7 +199,7 @@ export const getWeeklyCompletionRate = async (
   const rows = await db.getAllAsync<WeeklyCompletionRow>(
     `SELECT
       date(ws.date, 'weekday 0', '-6 days') AS weekStart,
-      AVG(ws.completion_rate) AS rate
+      AVG(CASE WHEN ws.completion_rate > 1 THEN ws.completion_rate / 100.0 ELSE ws.completion_rate END) AS rate
     FROM workout_sessions ws
     WHERE ws.date >= date('now', ? || ' days')
       AND ws.completion_rate IS NOT NULL
@@ -170,7 +208,7 @@ export const getWeeklyCompletionRate = async (
     [String(-weeks * 7)],
   );
 
-  return rows.map((r) => ({ weekStart: r.weekStart, rate: Math.round(r.rate * 10) / 10 }));
+  return rows.map((r) => ({ weekStart: r.weekStart, rate: Math.round(r.rate * 100) / 100 }));
 };
 
 export const getBodyweightTrend = async (
@@ -238,7 +276,11 @@ export const getMuscleGroupVolume = async (
       continue;
     }
     for (const mg of muscleGroups) {
-      volumeMap.set(mg, (volumeMap.get(mg) ?? 0) + volume);
+      const key = String(mg).trim().toLowerCase().replace(/\s+/g, '_');
+      if (!key) {
+        continue;
+      }
+      volumeMap.set(key, (volumeMap.get(key) ?? 0) + volume);
     }
   }
 
@@ -266,7 +308,7 @@ export const getWeeklyMuscleHeatmap = async (
   );
 
   const volumeMap = new Map<string, number>();
-  
+
   const majorGroups = ['Chest', 'Back', 'Shoulders', 'Biceps', 'Triceps', 'Quads', 'Hamstrings', 'Glutes', 'Calves', 'Abs'];
   for (const mg of majorGroups) {
     volumeMap.set(mg, 0);
@@ -286,8 +328,14 @@ export const getWeeklyMuscleHeatmap = async (
     if (!Array.isArray(muscleGroups)) {
       continue;
     }
+    const seen = new Set<string>();
     for (const mg of muscleGroups) {
-      volumeMap.set(mg, (volumeMap.get(mg) ?? 0) + volume);
+      const normalized = normalizeMajorMuscleGroup(String(mg));
+      if (!normalized || seen.has(normalized)) {
+        continue;
+      }
+      seen.add(normalized);
+      volumeMap.set(normalized, (volumeMap.get(normalized) ?? 0) + volume);
     }
   }
 

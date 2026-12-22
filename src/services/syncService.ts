@@ -243,3 +243,39 @@ export const downloadLatestSnapshot = async (): Promise<{ bytes: Uint8Array; met
     },
   };
 };
+
+export const listCloudSnapshots = async (): Promise<RemoteSnapshotMeta[]> => {
+  if (!isSyncConfigured()) return [];
+  const data = await syncRequest<RemoteSnapshotMeta[]>('/snapshots');
+  return Array.isArray(data) ? data : [];
+};
+
+export const downloadSnapshotById = async (
+  snapshotId: string,
+): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> => {
+  if (!isSyncConfigured()) throw new Error('Cloud Sync is not configured.');
+
+  const response = await fetch(
+    `${config.baseUrl}/sync/snapshots/${encodeURIComponent(snapshotId)}/download`,
+    {
+      headers: { Authorization: `Bearer ${config.recoveryKey}` },
+    },
+  );
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({})) as { error?: string; message?: string };
+    throw new Error(error.message ?? error.error ?? `HTTP ${response.status}`);
+  }
+
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  return {
+    bytes,
+    meta: {
+      id: response.headers.get('X-PowerLog-Snapshot-Id') ?? '',
+      createdAt: response.headers.get('X-PowerLog-Created-At') ?? '',
+      sizeBytes: bytes.byteLength,
+      sha256: response.headers.get('X-PowerLog-Snapshot-Sha256') ?? '',
+      schemaVersion: Number(response.headers.get('X-PowerLog-Schema-Version') ?? 1),
+    },
+  };
+};

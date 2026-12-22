@@ -65,6 +65,22 @@ export interface SheetsSyncResult {
   spreadsheetName?: string;
 }
 
+const SHEETS_BACKUP_PREFS_KEY = 'ironbase-sheets-backup-prefs-v1';
+
+export interface SheetsBackupPrefs {
+  autoSyncOnWorkoutComplete: boolean;
+  lastSyncedAt: string | null;
+  lastRowsWritten: number | null;
+  lastError: string | null;
+}
+
+const DEFAULT_SHEETS_BACKUP_PREFS: SheetsBackupPrefs = {
+  autoSyncOnWorkoutComplete: true,
+  lastSyncedAt: null,
+  lastRowsWritten: null,
+  lastError: null,
+};
+
 interface WorkoutSetQueryRow {
   session_id: string;
   session_date: string;
@@ -159,6 +175,58 @@ export async function getGoogleSheetsBackupStatus(): Promise<SheetsBackupStatus>
   } catch {
     return { configured: false };
   }
+}
+
+export function getSheetsBackupPrefs(): SheetsBackupPrefs {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { ...DEFAULT_SHEETS_BACKUP_PREFS };
+    }
+
+    const raw = localStorage.getItem(SHEETS_BACKUP_PREFS_KEY);
+    if (!raw) {
+      return { ...DEFAULT_SHEETS_BACKUP_PREFS };
+    }
+
+    const parsed = JSON.parse(raw) as Partial<SheetsBackupPrefs> | null;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_SHEETS_BACKUP_PREFS };
+    }
+
+    return {
+      autoSyncOnWorkoutComplete:
+        typeof parsed.autoSyncOnWorkoutComplete === 'boolean'
+          ? parsed.autoSyncOnWorkoutComplete
+          : DEFAULT_SHEETS_BACKUP_PREFS.autoSyncOnWorkoutComplete,
+      lastSyncedAt:
+        typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+      lastRowsWritten:
+        typeof parsed.lastRowsWritten === 'number' && Number.isFinite(parsed.lastRowsWritten)
+          ? parsed.lastRowsWritten
+          : null,
+      lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+    };
+  } catch {
+    return { ...DEFAULT_SHEETS_BACKUP_PREFS };
+  }
+}
+
+function saveSheetsBackupPrefs(patch: Partial<SheetsBackupPrefs>): SheetsBackupPrefs {
+  const next = { ...getSheetsBackupPrefs(), ...patch };
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SHEETS_BACKUP_PREFS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore storage errors; preferences remain available for this session.
+  }
+
+  return next;
+}
+
+export function setSheetsAutoSyncEnabled(enabled: boolean): SheetsBackupPrefs {
+  return saveSheetsBackupPrefs({ autoSyncOnWorkoutComplete: enabled });
 }
 
 export async function buildSheetsBackupPayload(
@@ -267,27 +335,60 @@ export async function buildSheetsBackupPayload(
 export async function syncBackupToGoogleSheets(
   db: PowerLogDatabase,
 ): Promise<SheetsSyncResult> {
-  const payload = await buildSheetsBackupPayload(db);
-  const response = await fetch('/api/backup/sheets', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  try {
+    const payload = await buildSheetsBackupPayload(db);
+    const response = await fetch('/api/backup/sheets', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
 
-  const data = (await response.json().catch(() => ({}))) as Partial<SheetsSyncResult> & {
-    error?: string;
-  };
-  if (!response.ok || !data.success) {
-    throw new Error(data.error || `Google 表格备份失败（HTTP ${response.status}）`);
+    const data = (await response.json().catch(() => ({}))) as Partial<SheetsSyncResult> & {
+      error?: string;
+    };
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || `Google 表格备份失败（HTTP ${response.status}）`);
+    }
+
+    const result: SheetsSyncResult = {
+      success: true,
+      syncedAt: data.syncedAt ?? new Date().toISOString(),
+      rowsWritten: data.rowsWritten ?? payload.workoutRows.length,
+      spreadsheetName: data.spreadsheetName,
+    };
+
+    saveSheetsBackupPrefs({
+      lastSyncedAt: result.syncedAt,
+      lastRowsWritten: result.rowsWritten ?? payload.workoutRows.length,
+      lastError: null,
+    });
+
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    saveSheetsBackupPrefs({ lastError: message });
+    throw error;
+  }
+}
+
+export async function triggerAutoSheetsBackupAfterWorkout(
+  db: PowerLogDatabase,
+): Promise<SheetsSyncResult | null> {
+  if (!getSheetsBackupPrefs().autoSyncOnWorkoutComplete) {
+    return null;
   }
 
-  return {
-    success: true,
-    syncedAt: data.syncedAt ?? new Date().toISOString(),
-    rowsWritten: data.rowsWritten ?? payload.workoutRows.length,
-    spreadsheetName: data.spreadsheetName,
-  };
+  try {
+    const status = await getGoogleSheetsBackupStatus();
+    if (!status.configured) {
+      return null;
+    }
+
+    return await syncBackupToGoogleSheets(db);
+  } catch {
+    return null;
+  }
 }
 
 const escapeCsvCell = (value: string | number | null | undefined): string => {

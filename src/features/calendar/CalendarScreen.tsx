@@ -4,11 +4,28 @@ import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button, Card, GeminiBackdrop, SectionHeader, TextField } from '@/src/components/ui';
-import type { ProgramDay, WorkoutSession } from '@/src/domain/types';
+import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
+import type { CurrentCycle, ProgramDay, WorkoutSession } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { deleteWorkoutSession, getWorkoutsByDate, getWorkoutsByMonth } from '@/src/repositories';
-import { getScheduledProgramDaysByDate, getCurrentCycle, scheduleProgramDays, getProgramWeeks, getProgramDays, rescheduleProgramDayCascade } from '@/src/repositories/programRepository';
+import {
+  getCurrentCycle,
+  getDefaultScheduleOffsets,
+  getProgramDays,
+  getProgramWeeks,
+  getRestDayByDate,
+  getRestDaysByMonth,
+  getScheduledProgramDaysByDate,
+  getUncompletedScheduledDates,
+  markDateAsRestDayAndShift,
+  removeRestDay,
+  rescheduleProgramDayCascade,
+  rescheduleSingleProgramDay,
+  scheduleProgramFromDate,
+  setRestDay,
+  type RestDayEntry,
+} from '@/src/repositories/programRepository';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
@@ -19,7 +36,7 @@ import { radius } from '@/src/theme/radius';
 
 const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 
-const getToday = () => new Date().toISOString().slice(0, 10);
+const getToday = () => formatLocalDate(new Date());
 
 const getDaysInMonth = (year: number, month: number): number =>
   new Date(year, month, 0).getDate();
@@ -35,6 +52,12 @@ const formatMonthYear = (year: number, month: number): string =>
 const formatDuration = (seconds: number): string => {
   const m = Math.round(seconds / 60);
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+};
+
+const shiftDateByDays = (dateStr: string, delta: number): string => {
+  const date = parseLocalDate(dateStr);
+  date.setDate(date.getDate() + delta);
+  return formatLocalDate(date);
 };
 
 type ThemeColors = ReturnType<typeof useThemeColors>;
@@ -54,10 +77,12 @@ export function CalendarScreen() {
   const [month, setMonth] = useState(() => new Date().getMonth() + 1);
   const [selectedDate, setSelectedDate] = useState<string>(today);
   const [monthWorkouts, setMonthWorkouts] = useState<WorkoutSession[]>([]);
+  const [monthRestDays, setMonthRestDays] = useState<RestDayEntry[]>([]);
   const [dayWorkouts, setDayWorkouts] = useState<WorkoutSession[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [activeCycle, setActiveCycle] = useState<CurrentCycle | null>(null);
+  const [selectedRestDay, setSelectedRestDay] = useState<RestDayEntry | null>(null);
   const [scheduledDays, setScheduledDays] = useState<Array<ProgramDay & { programName: string; programId: string; weekNumber: number; exerciseCount: number }>>([]);
-  const [scheduledTotal, setScheduledTotal] = useState(0);
 
   // Range selection state
   const [isRangeMode, setIsRangeMode] = useState(false);
@@ -66,18 +91,28 @@ export function CalendarScreen() {
   const [showReschedulePicker, setShowReschedulePicker] = useState(false);
   const [rescheduleDayId, setRescheduleDayId] = useState<string | null>(null);
   const [customRescheduleDate, setCustomRescheduleDate] = useState('');
+  const [rescheduleDayLabel, setRescheduleDayLabel] = useState('');
+  const [rescheduleOriginalDate, setRescheduleOriginalDate] = useState('');
+  const [rescheduleScope, setRescheduleScope] = useState<'single' | 'cascade'>('single');
 
-  // Load workouts for current month
+  // Load workouts + rest days for current month
   useEffect(() => {
     if (!db) return;
-    getWorkoutsByMonth(db, year, month).then(setMonthWorkouts);
-  }, [db, year, month]);
+    Promise.all([
+      getWorkoutsByMonth(db, year, month),
+      getRestDaysByMonth(db, year, month),
+    ]).then(([workouts, restDays]) => {
+      setMonthWorkouts(workouts);
+      setMonthRestDays(restDays);
+    });
+  }, [db, year, month, refreshKey]);
 
-  // Refresh month workouts when tab regains focus (after completing a workout)
+  // Refresh month workouts when tab regains focus (after completing a workout or setting a Rest Day on Home)
   useFocusEffect(
     useCallback(() => {
       if (!db) return;
       getWorkoutsByMonth(db, year, month).then(setMonthWorkouts);
+      setRefreshKey((k) => k + 1);
     }, [db, year, month]),
   );
 
@@ -85,69 +120,50 @@ export function CalendarScreen() {
   useEffect(() => {
     if (!db) return;
     (async () => {
-      const activeCycle = await getCurrentCycle(db);
-      if (activeCycle) {
+      const cycle = await getCurrentCycle(db);
+      setActiveCycle(cycle);
+      if (cycle) {
         // Auto-repair: schedule if needed
-        const weeks = await getProgramWeeks(db, activeCycle.programId);
+        const weeks = await getProgramWeeks(db, cycle.programId);
         if (weeks.length > 0) {
           const firstWeekDays = await getProgramDays(db, weeks[0].id);
           if (firstWeekDays.length > 0 && !firstWeekDays[0].scheduledDate) {
-            const startDate = new Date().toISOString().slice(0, 10);
-            const count = await scheduleProgramDays(db, activeCycle.programId, startDate, [0, 1, 3, 4]);
-            console.log(`[Calendar] Auto-scheduled ${count} days`);
+            await scheduleProgramFromDate(db, cycle.programId, getToday(), cycle.trainingDaysPerWeek);
+            setRefreshKey((k) => k + 1);
           }
         }
       }
     })();
   }, [db]);
 
-  // Load workouts + scheduled program days for selected date
+  // Load workouts + scheduled program days + rest day for selected date
   useEffect(() => {
     if (!db || !selectedDate) return;
     Promise.all([
       getWorkoutsByDate(db, selectedDate),
       getScheduledProgramDaysByDate(db, selectedDate),
-    ]).then(([workouts, scheduled]) => {
+      getRestDayByDate(db, selectedDate),
+    ]).then(([workouts, scheduled, restDay]) => {
       setDayWorkouts(workouts);
       setScheduledDays(scheduled);
+      setSelectedRestDay(restDay ?? null);
       console.log(`[Calendar] ${selectedDate}: ${workouts.length} completed, ${scheduled.length} scheduled`);
     });
   }, [db, selectedDate, monthWorkouts, refreshKey]);
 
-  // Count total scheduled days (single query per program)
-  useEffect(() => {
-    if (!db) return;
-    getCurrentCycle(db).then(async (cycle) => {
-      if (!cycle) { setScheduledTotal(0); return; }
-      const weeks = await getProgramWeeks(db, cycle.programId);
-      let total = 0;
-      for (const w of weeks) {
-        const days = await getProgramDays(db, w.id);
-        total += days.filter(d => d.scheduledDate != null).length;
-      }
-      setScheduledTotal(total);
-    });
-  }, [db, dayWorkouts, scheduledDays, refreshKey]);
-
-  // Collect dates with scheduled days for calendar dots (from the current active program)
+  // Collect dates with uncompleted scheduled days for calendar dots (from the current active program)
   const [scheduledMonthDates, setScheduledMonthDates] = useState<Set<string>>(new Set());
   useEffect(() => {
     if (!db) return;
     getCurrentCycle(db).then(async (cycle) => {
       if (!cycle) { setScheduledMonthDates(new Set()); return; }
-      const weeks = await getProgramWeeks(db, cycle.programId);
-      const dates = new Set<string>();
-      for (const w of weeks) {
-        const days = await getProgramDays(db, w.id);
-        for (const d of days) {
-          if (d.scheduledDate) dates.add(d.scheduledDate);
-        }
-      }
-      setScheduledMonthDates(dates);
+      const dates = await getUncompletedScheduledDates(db, cycle.programId);
+      setScheduledMonthDates(new Set(dates));
     });
   }, [db, dayWorkouts, scheduledDays, refreshKey]);
 
   const workoutDates = new Set(monthWorkouts.map((w) => w.date));
+  const restDates = new Set(monthRestDays.map((r) => r.date));
   const scheduledDates = scheduledMonthDates;
   const daysInMonth = getDaysInMonth(year, month);
   const firstDayOffset = getFirstDayOffset(year, month);
@@ -160,6 +176,8 @@ export function CalendarScreen() {
     if (month === 12) { setYear(year + 1); setMonth(1); }
     else setMonth(month + 1);
   };
+
+  const isPastDate = selectedDate < today;
 
   const handleDatePress = (dateStr: string) => {
     if (!isRangeMode) {
@@ -244,27 +262,107 @@ export function CalendarScreen() {
     if (sessionId) router.push(`/workout/${sessionId}` as Href);
   }, [db, router, startWorkoutFromProgram]);
 
-  const handleReschedule = useCallback(async (programDayId: string, label: string) => {
+  const closeRescheduleModal = useCallback(() => {
+    setShowReschedulePicker(false);
+    setRescheduleDayId(null);
+    setCustomRescheduleDate('');
+    setRescheduleDayLabel('');
+    setRescheduleOriginalDate('');
+    setRescheduleScope('single');
+  }, []);
+
+  const handleReschedule = useCallback((sd: ProgramDay & { weekNumber: number }) => {
+    setRescheduleDayId(sd.id);
+    setRescheduleDayLabel(`第 ${sd.weekNumber} 周 第 ${sd.dayNumber} 天 · ${sd.title}`);
+    const orig = sd.scheduledDate ?? selectedDate;
+    setRescheduleOriginalDate(orig);
+    setCustomRescheduleDate(orig);
+    setRescheduleScope('single');
+    setShowReschedulePicker(true);
+  }, [selectedDate]);
+
+  const handleConfirmReschedule = useCallback(async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(customRescheduleDate)) {
+      showAlert('日期格式错误', '请输入 YYYY-MM-DD 格式');
+      return;
+    }
+    if (!db || !rescheduleDayId) return;
+
+    const targetDate = customRescheduleDate;
+    try {
+      let message = `已将「${rescheduleDayLabel}」从 ${rescheduleOriginalDate} 调整到 ${targetDate}。`;
+
+      if (rescheduleScope === 'single') {
+        await rescheduleSingleProgramDay(db, {
+          programDayId: rescheduleDayId,
+          targetDate,
+        });
+      } else {
+        const r = await rescheduleProgramDayCascade(db, {
+          programDayId: rescheduleDayId,
+          mode: 'custom_date',
+          targetDate,
+          scheduleOffsets: getDefaultScheduleOffsets(activeCycle?.trainingDaysPerWeek),
+        });
+        const changeLines = r.firstChanges
+          .slice(0, 4)
+          .map((c) => `${c.label}: ${c.from} → ${c.to}`)
+          .join('\n');
+        message = `已按每周 ${activeCycle?.trainingDaysPerWeek ?? 3} 练节奏联动重排 ${r.affectedCount} 个训练日${r.historyCreatedCount ? `（${r.historyCreatedCount} 条记录）` : ''}。${changeLines ? `\n${changeLines}` : ''}`;
+      }
+
+      const target = parseLocalDate(targetDate);
+      const targetYear = target.getFullYear();
+      const targetMonth = target.getMonth() + 1;
+      if (targetYear !== year || targetMonth !== month) {
+        setYear(targetYear);
+        setMonth(targetMonth);
+      }
+      setSelectedDate(targetDate);
+      setRefreshKey((k) => k + 1);
+      closeRescheduleModal();
+      showAlert('已调整日期', message);
+    } catch (e) {
+      showAlert('调期失败', e instanceof Error ? e.message : 'Unknown error');
+    }
+  }, [
+    activeCycle?.trainingDaysPerWeek,
+    closeRescheduleModal,
+    customRescheduleDate,
+    db,
+    month,
+    rescheduleDayId,
+    rescheduleDayLabel,
+    rescheduleOriginalDate,
+    rescheduleScope,
+    year,
+  ]);
+
+  const handleMarkRestDay = useCallback(async () => {
     if (!db) return;
-    Alert.alert(
-      '推迟训练',
-      `${label}`,
-      [
-        { text: '推迟到下一个训练日', onPress: async () => {
-          try {
-            const r = await rescheduleProgramDayCascade(db, { programDayId, mode: 'next_training_day' });
-            showAlert('已顺延', `已顺延 ${r.affectedCount} 个训练日（${r.historyCreatedCount} 条记录）\n${r.firstChanges.map(c => `${c.label}: ${c.from} → ${c.to}`).join('\n')}`);
-            setRefreshKey(k => k + 1);
-          } catch (e) { showAlert('推迟失败', e instanceof Error ? e.message : 'Unknown error'); }
-        }},
-        { text: '选择日期', onPress: () => {
-          setRescheduleDayId(programDayId);
-          setShowReschedulePicker(true);
-        }},
-        { text: '取消', style: 'cancel', onPress: () => {} },
-      ],
-    );
-  }, [db]);
+    if (scheduledDays.length > 0) {
+      confirmAction(
+        '设为休息日',
+        `将 ${selectedDate} 设为休息日，并自动把当天及后续未完成计划顺延？`,
+        async () => {
+          const res = await markDateAsRestDayAndShift(db, selectedDate, { reason: '主动设为休息日' });
+          if (res.shiftedCount > 0 && res.nextDate) {
+            showAlert('已设为休息日', `已将该课次及后续共 ${res.shiftedCount} 个训练日顺延，下一练为 ${res.nextDate}。`);
+          }
+          setRefreshKey((k) => k + 1);
+        },
+      );
+    } else {
+      await setRestDay(db, selectedDate, isPastDate ? '未练 · 设为休息日' : '计划休息日');
+      setRefreshKey((k) => k + 1);
+    }
+  }, [db, isPastDate, scheduledDays.length, selectedDate]);
+
+  const handleRemoveRestDay = useCallback(async () => {
+    if (!db) return;
+    await removeRestDay(db, selectedDate);
+    setRefreshKey((k) => k + 1);
+  }, [db, selectedDate]);
 
   const handleDeleteWorkout = useCallback(async (session: WorkoutSession) => {
     if (!db) return;
@@ -281,7 +379,6 @@ export function CalendarScreen() {
 
   const completedCount = dayWorkouts.filter((w) => Boolean(w.endedAt || w.durationSeconds)).length;
   const inProgressCount = dayWorkouts.length - completedCount;
-  const isPastDate = selectedDate < today;
 
   return (
     <GeminiBackdrop>
@@ -325,6 +422,7 @@ export function CalendarScreen() {
               const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
               const hasWorkout = workoutDates.has(dateStr);
               const hasScheduled = scheduledDates.has(dateStr);
+              const isRestDay = restDates.has(dateStr);
               const isSelected = dateStr === selectedDate;
               const isToday = dateStr === today;
               return (
@@ -359,9 +457,31 @@ export function CalendarScreen() {
                       (!isRangeMode && isSelected) && styles.dotSelected,
                     ]} />
                   )}
+                  {!hasWorkout && !hasScheduled && isRestDay && (
+                    <View style={[
+                      styles.restDot,
+                      (!isRangeMode && isSelected) && styles.dotSelected,
+                    ]} />
+                  )}
                 </Pressable>
               );
             })}
+          </View>
+
+          {/* Legend */}
+          <View style={styles.legendRow}>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: theme.success }]} />
+              <Text style={styles.legendLabel}>已完成</Text>
+            </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: theme.accent }]} />
+              <Text style={styles.legendLabel}>计划训练</Text>
+            </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: theme.warning }]} />
+              <Text style={styles.legendLabel}>休息日</Text>
+            </View>
           </View>
         </Card>
 
@@ -420,11 +540,11 @@ export function CalendarScreen() {
                       <View style={{ flex: 1 }}>
                         <Text style={styles.workoutTime}>{sd.programName}</Text>
                         <Text style={styles.workoutMeta}>
-                          Week {sd.weekNumber} Day {sd.dayNumber} · {sd.title}{' '}
-                          {sd.exerciseCount > 0 ? `· ${sd.exerciseCount} exercises` : ''}
+                          第 {sd.weekNumber} 周第 {sd.dayNumber} 天 · {sd.title}
+                          {sd.exerciseCount > 0 ? ` · ${sd.exerciseCount} 个动作` : ''}
                         </Text>
                         {sd.mainFocus && <Text style={styles.workoutMeta}>{sd.mainFocus}</Text>}
-                        {sd.estimatedDuration && <Text style={styles.workoutMeta}>~{sd.estimatedDuration} min</Text>}
+                        {sd.estimatedDuration && <Text style={styles.workoutMeta}>约 {sd.estimatedDuration} 分钟</Text>}
                       </View>
                       <View style={styles.workoutActions}>
                         <Button
@@ -435,11 +555,11 @@ export function CalendarScreen() {
                           onPress={() => void handleStartScheduledWorkout(sd.id)}
                         />
                         <Button
-                          title="推迟"
+                          title="调期"
                           size="sm"
                           variant="secondary"
                           testID="scheduled-card-reschedule-btn"
-                          onPress={() => void handleReschedule(sd.id, `W${sd.weekNumber}D${sd.dayNumber} ${sd.title}`)}
+                          onPress={() => handleReschedule(sd)}
                         />
                       </View>
                     </View>
@@ -453,6 +573,24 @@ export function CalendarScreen() {
               title={selectedDate === today ? t('common.today') : selectedDate}
               subtitle={`${completedCount} 已完成${inProgressCount > 0 ? ` · ${inProgressCount} 进行中` : ''} · ${scheduledDays.length} 计划`}
             />
+            {selectedRestDay && (
+              <Card variant="tonal" style={styles.workoutCard}>
+                <View style={styles.workoutRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.workoutTime, styles.restDayBadgeText]}>休息日 · 主动恢复</Text>
+                    <Text style={styles.workoutMeta}>
+                      {selectedRestDay.reason || '按计划休整，保持日常步数与蛋白摄入。'}
+                    </Text>
+                  </View>
+                  <Button
+                    title="取消休息日"
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => void handleRemoveRestDay()}
+                  />
+                </View>
+              </Card>
+            )}
             {dayWorkouts.length > 0 ? (
               dayWorkouts.map((workout) => (
                 <Card key={workout.id} variant="outlined" style={styles.workoutCard}>
@@ -476,7 +614,7 @@ export function CalendarScreen() {
                   </View>
                 </Card>
               ))
-            ) : scheduledDays.length === 0 ? (
+            ) : scheduledDays.length === 0 && !selectedRestDay ? (
               <Card variant="tonal" style={styles.workoutCard}>
                 <Text style={styles.emptyText}>当天无训练安排</Text>
               </Card>
@@ -494,44 +632,92 @@ export function CalendarScreen() {
               disabled={!db}
               fullWidth
             />
+
+            {completedCount === 0 && !selectedRestDay && (
+              <Button
+                title={scheduledDays.length > 0 ? '将当天设为休息日（自动顺延计划）' : '将该日标记为休息日'}
+                variant="secondary"
+                fullWidth
+                onPress={() => void handleMarkRestDay()}
+              />
+            )}
           </>
         )}
       </ScrollView>
     </SafeAreaView>
 
-    {/* Custom reschedule date picker modal */}
-    <Modal visible={showReschedulePicker} animationType="slide" transparent>
-      <SafeAreaView style={styles.modalSafeArea}>
-        <View style={styles.content}>
+    {/* Reschedule modal */}
+    <Modal
+      visible={showReschedulePicker}
+      animationType="fade"
+      transparent
+      onRequestClose={closeRescheduleModal}
+    >
+      <SafeAreaView style={styles.modalOverlay}>
+        <Pressable
+          accessibilityRole="button"
+          style={StyleSheet.absoluteFill}
+          onPress={closeRescheduleModal}
+        />
+        <View style={styles.rescheduleCard}>
           <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>选择推迟日期</Text>
+            <Text style={styles.modalTitle}>调整训练日期</Text>
             <Pressable
               style={{ minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' }}
-              onPress={() => { setShowReschedulePicker(false); setRescheduleDayId(null); setCustomRescheduleDate(''); }}
+              onPress={closeRescheduleModal}
             >
               <Text style={styles.cancelText}>取消</Text>
             </Pressable>
           </View>
-          <Text style={{ ...typography.body, color: theme.textSecondary, marginBottom: spacing.sm }}>
-            输入目标日期 (YYYY-MM-DD):
-          </Text>
+
+          <View style={styles.rescheduleContext}>
+            <Text style={styles.rescheduleContextTitle}>{rescheduleDayLabel}</Text>
+            <Text style={styles.rescheduleContextMeta}>原定日期：{rescheduleOriginalDate}</Text>
+          </View>
+
+          {rescheduleOriginalDate ? (
+            <View style={styles.quickShiftRow}>
+              {[
+                { label: '提前 1 天', delta: -1 },
+                { label: '延后 1 天', delta: 1 },
+                { label: '延后 2 天', delta: 2 },
+              ].map(({ label, delta }) => {
+                const shifted = shiftDateByDays(rescheduleOriginalDate, delta);
+                const active = customRescheduleDate === shifted;
+                return (
+                  <Pressable
+                    key={label}
+                    style={[styles.quickShiftChip, active && styles.quickShiftChipActive]}
+                    onPress={() => setCustomRescheduleDate(shifted)}
+                  >
+                    <Text style={[styles.quickShiftChipText, active && styles.quickShiftChipTextActive]}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+
           {Platform.OS === 'web' ? (
-            createElement('input', {
-              type: 'date',
-              value: customRescheduleDate,
-              onChange: (e: { target: { value: string } }) => setCustomRescheduleDate(e.target.value),
-              style: {
-                width: '100%',
-                boxSizing: 'border-box',
-                padding: 12,
-                borderRadius: radius.md,
-                border: `1px solid ${theme.primarySoft}`,
-                backgroundColor: theme.background,
-                color: theme.textPrimary,
-                fontSize: 16,
-                marginBottom: spacing.sm,
-              },
-            } as any)
+            <>
+              <Text style={styles.formLabel}>目标日期</Text>
+              {createElement('input', {
+                type: 'date',
+                value: customRescheduleDate,
+                onChange: (e: { target: { value: string } }) => setCustomRescheduleDate(e.target.value),
+                style: {
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: 12,
+                  borderRadius: radius.md,
+                  border: `1px solid ${theme.primarySoft}`,
+                  backgroundColor: theme.background,
+                  color: theme.textPrimary,
+                  fontSize: 16,
+                },
+              } as any)}
+            </>
           ) : (
             <TextField
               label="目标日期"
@@ -540,29 +726,35 @@ export function CalendarScreen() {
               placeholder="2026-07-01"
             />
           )}
+
+          <Text style={styles.formLabel}>调整方式</Text>
+          <View style={styles.scopeRow}>
+            <Pressable
+              style={[styles.scopePill, rescheduleScope === 'single' && styles.scopePillActive]}
+              onPress={() => setRescheduleScope('single')}
+            >
+              <Text style={[styles.scopePillText, rescheduleScope === 'single' && styles.scopePillTextActive]}>
+                仅调这一天
+              </Text>
+            </Pressable>
+            <Pressable
+              style={[styles.scopePill, rescheduleScope === 'cascade' && styles.scopePillActive]}
+              onPress={() => setRescheduleScope('cascade')}
+            >
+              <Text style={[styles.scopePillText, rescheduleScope === 'cascade' && styles.scopePillTextActive]}>
+                联动后续课次
+              </Text>
+            </Pressable>
+          </View>
+          <Text style={styles.scopeHint}>
+            {rescheduleScope === 'single'
+              ? '只修改本课次日期，其余训练日保持原排期不变。'
+              : `按每周 ${activeCycle?.trainingDaysPerWeek ?? 3} 练节奏，自动重排本课次及后续未完成训练。`}
+          </Text>
+
           <Button
-            title="确认推迟"
-            onPress={async () => {
-              if (!/^\d{4}-\d{2}-\d{2}$/.test(customRescheduleDate)) {
-                showAlert('日期格式错误', '请输入 YYYY-MM-DD 格式');
-                return;
-              }
-              if (!db || !rescheduleDayId) return;
-              try {
-                const r = await rescheduleProgramDayCascade(db, {
-                  programDayId: rescheduleDayId,
-                  mode: 'custom_date',
-                  targetDate: customRescheduleDate,
-                });
-                showAlert('已推迟', `已推迟到 ${customRescheduleDate}`);
-                setRefreshKey(k => k + 1);
-                setShowReschedulePicker(false);
-                setCustomRescheduleDate('');
-                setRescheduleDayId(null);
-              } catch (e) {
-                showAlert('推迟失败', e instanceof Error ? e.message : 'Unknown error');
-              }
-            }}
+            title="确认调期"
+            onPress={() => void handleConfirmReschedule()}
             fullWidth
           />
         </View>
@@ -575,7 +767,6 @@ export function CalendarScreen() {
 const createStyles = (theme: ThemeColors) =>
   StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: 'transparent' },
-    modalSafeArea: { flex: 1, backgroundColor: theme.background },
     content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 28, gap: spacing.md },
     hero: { paddingBottom: 2 },
     eyebrow: { ...typography.overline, color: theme.textSecondary, marginBottom: spacing.xs },
@@ -600,6 +791,12 @@ const createStyles = (theme: ThemeColors) =>
     dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.success, marginTop: 2 },
     dotSelected: { backgroundColor: theme.primaryText },
     scheduledDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.accent, marginTop: 2 },
+    restDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.warning, marginTop: 2 },
+    legendRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: spacing.md, paddingTop: spacing.xs },
+    legendItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    legendDot: { width: 6, height: 6, borderRadius: 3 },
+    legendLabel: { ...typography.caption, color: theme.textSecondary },
+    restDayBadgeText: { ...typography.headline, color: theme.warning },
     workoutCard: { marginBottom: spacing.sm, gap: spacing.sm },
     workoutRow: { flexDirection: 'row', alignItems: 'center' },
     workoutTime: { ...typography.headline, color: theme.textPrimary },
@@ -614,7 +811,60 @@ const createStyles = (theme: ThemeColors) =>
     clearRangeText: { ...typography.footnote, color: theme.primary, fontWeight: '600' },
     dayCellInRange: { backgroundColor: theme.primary, opacity: 0.25 },
     // Modal styles
-    modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.lg },
-    modalTitle: { ...typography.title2, color: theme.textPrimary, marginBottom: spacing.md },
+    modalOverlay: {
+      flex: 1,
+      justifyContent: 'center',
+      alignItems: 'center',
+      padding: spacing.lg,
+      backgroundColor: 'rgba(0,0,0,0.45)',
+    },
+    rescheduleCard: {
+      width: '100%',
+      maxWidth: 480,
+      backgroundColor: theme.background,
+      borderRadius: radius.md,
+      padding: spacing.lg,
+      gap: spacing.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.primarySoft,
+    },
+    modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    modalTitle: { ...typography.title2, color: theme.textPrimary },
     cancelText: { ...typography.body, color: theme.primary },
+    rescheduleContext: {
+      backgroundColor: theme.primarySoft,
+      borderRadius: radius.md,
+      padding: spacing.sm,
+      gap: 2,
+    },
+    rescheduleContextTitle: { ...typography.callout, color: theme.textPrimary, fontWeight: '700' },
+    rescheduleContextMeta: { ...typography.footnote, color: theme.textSecondary },
+    quickShiftRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+    quickShiftChip: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.full,
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: 'transparent',
+    },
+    quickShiftChipActive: {
+      backgroundColor: theme.primary,
+      borderColor: theme.primary,
+    },
+    quickShiftChipText: { ...typography.footnote, color: theme.primary, fontWeight: '700' },
+    quickShiftChipTextActive: { color: theme.primaryText },
+    formLabel: { ...typography.footnote, color: theme.textSecondary, fontWeight: '700' },
+    scopeRow: {
+      flexDirection: 'row',
+      gap: spacing.xs,
+      backgroundColor: theme.primarySoft,
+      borderRadius: radius.full,
+      padding: 4,
+    },
+    scopePill: { flex: 1, alignItems: 'center', paddingVertical: spacing.xs, borderRadius: radius.full },
+    scopePillActive: { backgroundColor: theme.primary },
+    scopePillText: { ...typography.footnote, color: theme.primary, fontWeight: '700' },
+    scopePillTextActive: { color: theme.primaryText },
+    scopeHint: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18 },
   });

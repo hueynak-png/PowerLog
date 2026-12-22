@@ -439,7 +439,26 @@
     "Lower Back": "Lower Back",
     "Upper Back": "Upper Back",
     "Full Body": "Full Body",
-    "Abs": "Abs"
+    "Abs": "Abs",
+    "chest": "Chest",
+    "back": "Back",
+    "lats": "Lats",
+    "upper_back": "Up Back",
+    "lower_back": "Lo Back",
+    "traps": "Traps",
+    "shoulders": "Delts",
+    "front_delt": "F.Delt",
+    "side_delt": "S.Delt",
+    "rear_delt": "R.Delt",
+    "biceps": "Biceps",
+    "triceps": "Triceps",
+    "forearms": "Arms",
+    "quads": "Quads",
+    "hamstrings": "Hams",
+    "glutes": "Glutes",
+    "calves": "Calves",
+    "core": "Core",
+    "abs": "Abs"
   },
   "seedPrograms": {
     "seed-program-brad-full-cycle": {

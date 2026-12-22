@@ -6,6 +6,7 @@ import type { Env } from '../index';
 export const syncRoutes = new Hono<{ Bindings: Env }>();
 
 const MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
+const MAX_HISTORY_SNAPSHOTS = 10;
 
 const uploadHeadersSchema = z.object({
   schemaVersion: z.coerce.number().int().positive(),
@@ -144,6 +145,32 @@ const toSnapshotMeta = (row: SnapshotManifestRow) => ({
   clientId: row.client_id ?? undefined,
 });
 
+const pruneOldSnapshots = async (
+  env: Env,
+  syncKeyId: string,
+  keepCount = MAX_HISTORY_SNAPSHOTS,
+): Promise<void> => {
+  try {
+    const result = await env.SYNC_DB.prepare(
+      `SELECT id, r2_key FROM snapshot_manifests
+       WHERE sync_key_id = ?
+       ORDER BY created_at DESC
+       LIMIT 100`,
+    ).bind(syncKeyId).all<{ id: string; r2_key: string }>();
+
+    const staleSnapshots = (result.results ?? []).slice(keepCount);
+    for (const row of staleSnapshots) {
+      await env.SYNC_SNAPSHOTS.delete(row.r2_key).catch(() => undefined);
+      await env.SYNC_DB.prepare('DELETE FROM snapshot_manifests WHERE id = ? AND sync_key_id = ?')
+        .bind(row.id, syncKeyId)
+        .run()
+        .catch(() => undefined);
+    }
+  } catch {
+    // best-effort cleanup
+  }
+};
+
 syncRoutes.post('/create', async (c) => {
   const recoveryKey = generateRecoveryKey();
   const keyHash = await sha256Hex(recoveryKey);
@@ -181,6 +208,55 @@ syncRoutes.get('/snapshot/latest/meta', async (c) => {
 
   const latest = await latestSnapshotForKey(c.env, syncKey.id);
   return c.json({ success: true, data: latest ? toSnapshotMeta(latest) : null });
+});
+
+syncRoutes.get('/snapshots', async (c) => {
+  const syncKey = await getAuthorizedSyncKey(c.env, c.req.header('Authorization'));
+  if (!syncKey) return c.json({ error: 'Invalid recovery key' }, 401);
+
+  const result = await c.env.SYNC_DB.prepare(
+    `SELECT id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id
+     FROM snapshot_manifests
+     WHERE sync_key_id = ?
+     ORDER BY created_at DESC
+     LIMIT ?`,
+  ).bind(syncKey.id, MAX_HISTORY_SNAPSHOTS).all<SnapshotManifestRow>();
+
+  return c.json({ success: true, data: (result.results ?? []).map(toSnapshotMeta) });
+});
+
+syncRoutes.get('/snapshots/:snapshotId/download', async (c) => {
+  const syncKey = await getAuthorizedSyncKey(c.env, c.req.header('Authorization'));
+  if (!syncKey) return c.json({ error: 'Invalid recovery key' }, 401);
+
+  const snapshotId = c.req.param('snapshotId');
+  if (!snapshotId || snapshotId.length === 0 || snapshotId.length > 128) {
+    return c.json({ error: 'Invalid snapshot id' }, 400);
+  }
+
+  const row = await c.env.SYNC_DB.prepare(
+    `SELECT id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id
+     FROM snapshot_manifests
+     WHERE id = ? AND sync_key_id = ?
+     LIMIT 1`,
+  ).bind(snapshotId, syncKey.id).first<SnapshotManifestRow>();
+
+  if (!row) return c.json({ error: 'No snapshot found' }, 404);
+
+  const object = await c.env.SYNC_SNAPSHOTS.get(row.r2_key);
+  if (!object) return c.json({ error: 'Snapshot object missing' }, 404);
+
+  return new Response(object.body, {
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(row.size_bytes),
+      'Cache-Control': 'no-store',
+      'X-PowerLog-Created-At': row.created_at,
+      'X-PowerLog-Schema-Version': String(row.schema_version),
+      'X-PowerLog-Snapshot-Id': row.id,
+      'X-PowerLog-Snapshot-Sha256': row.sha256,
+    },
+  });
 });
 
 syncRoutes.post('/snapshot/latest', async (c) => {
@@ -274,6 +350,8 @@ syncRoutes.post('/snapshot/latest', async (c) => {
     await c.env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
     throw error;
   }
+
+  await pruneOldSnapshots(c.env, syncKey.id);
 
   return c.json({ success: true, data: toSnapshotMeta(inserted) }, 201);
 });

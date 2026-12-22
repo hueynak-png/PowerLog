@@ -11,6 +11,7 @@ import {
   getBodyweightTrend,
   getCurrentE1rmForLift,
   getE1RMHistory,
+  getMaxes,
   getMuscleGroupVolume,
   getRPEDistribution,
   getWeeklyCompletionRate,
@@ -52,6 +53,9 @@ export function AnalyticsScreen() {
 
   const [e1rmData, setE1rmData] = useState<Record<string, { date: string; e1rm: number }[]>>({});
   const [currentE1rm, setCurrentE1rm] = useState<Record<string, number | null>>({});
+  const [savedMaxes, setSavedMaxes] = useState<
+    Partial<Record<'squat' | 'bench' | 'deadlift', number>>
+  >({});
   const [weeklyVolume, setWeeklyVolume] = useState<{ weekStart: string; totalVolume: number }[]>([]);
   const [rpe, setRpe] = useState<{ low: number; medium: number; high: number }>({ low: 0, medium: 0, high: 0 });
   const [completionRate, setCompletionRate] = useState<{ weekStart: string; rate: number }[]>([]);
@@ -65,7 +69,21 @@ export function AnalyticsScreen() {
 
     const load = async () => {
       setIsLoading(true);
-      const [vol, sqE1rm, bnE1rm, dlE1rm, rpeD, comp, bw, mv, hm, sqCur, bnCur, dlCur] = await Promise.all([
+      const [
+        vol,
+        sqE1rm,
+        bnE1rm,
+        dlE1rm,
+        rpeD,
+        comp,
+        bw,
+        mv,
+        hm,
+        sqCur,
+        bnCur,
+        dlCur,
+        maxes,
+      ] = await Promise.all([
         getWeeklyVolume(db, 12),
         getE1RMHistory(db, 'squat', 20),
         getE1RMHistory(db, 'bench', 20),
@@ -78,10 +96,37 @@ export function AnalyticsScreen() {
         getCurrentE1rmForLift(db, 'squat'),
         getCurrentE1rmForLift(db, 'bench'),
         getCurrentE1rmForLift(db, 'deadlift'),
+        getMaxes(db),
       ]);
+
+      // Track the first valid positive oneRm per main lift so the strength board
+      // can fall back to the user's saved reference baselines.
+      const resolvedMaxes: Partial<Record<'squat' | 'bench' | 'deadlift', number>> = {};
+      for (const row of maxes ?? []) {
+        const record = row as unknown as Record<string, unknown>;
+        const rawLift =
+          record.liftType ??
+          record.lift_type ??
+          record.liftFamily ??
+          record.lift_family ??
+          '';
+        const liftKey = String(rawLift).trim().toLowerCase();
+        if (liftKey !== 'squat' && liftKey !== 'bench' && liftKey !== 'deadlift') {
+          continue;
+        }
+        const oneRm = Number(record.oneRm ?? record.one_rm ?? record.oneRmKg ?? 0);
+        if (!Number.isFinite(oneRm) || oneRm <= 0) {
+          continue;
+        }
+        if (resolvedMaxes[liftKey] == null) {
+          resolvedMaxes[liftKey] = oneRm;
+        }
+      }
+
       setWeeklyVolume(vol);
       setE1rmData({ squat: sqE1rm, bench: bnE1rm, deadlift: dlE1rm });
       setCurrentE1rm({ squat: sqCur, bench: bnCur, deadlift: dlCur });
+      setSavedMaxes(resolvedMaxes);
       setRpe(rpeD);
       setCompletionRate(comp);
       setBodyweight(bw);
@@ -106,20 +151,29 @@ export function AnalyticsScreen() {
     );
   }
 
+  const language = (i18n.resolvedLanguage ?? i18n.language ?? '').toLowerCase();
+  const isChinese = language.startsWith('zh');
+
   const rpeTotal = rpe.low + rpe.medium + rpe.high;
   const latestVolume = weeklyVolume.at(-1)?.totalVolume ?? 0;
   const latestCompletion = completionRate.at(-1)?.rate ?? 0;
+  const latestCompletionPct = Math.min(
+    100,
+    Math.round(latestCompletion > 1 ? latestCompletion : latestCompletion * 100),
+  );
   const latestBodyweight = bodyweight.at(-1)?.bodyweight;
 
   const getMuscleGroupLabel = (muscleGroup: string) => {
-    const normalized = muscleGroup.trim().toLowerCase();
-    const language = (i18n.resolvedLanguage ?? i18n.language ?? '').toLowerCase();
+    const normalized = muscleGroup.trim().toLowerCase().replace(/\s+/g, '_');
 
-    if (normalized === 'abs' && language.startsWith('zh')) {
+    if ((normalized === 'abs' || normalized === 'core') && isChinese) {
       return '腹肌';
     }
 
-    return t(`muscleGroups.${muscleGroup}`, { defaultValue: muscleGroup });
+    return (
+      t(`muscleGroups.${normalized}`, { defaultValue: '' }) ||
+      t(`muscleGroups.${muscleGroup}`, { defaultValue: muscleGroup })
+    );
   };
 
   return (
@@ -147,7 +201,7 @@ export function AnalyticsScreen() {
             <MetricCard label={t('analytics.thisWeek')} value={latestVolume ? Math.round(latestVolume).toLocaleString() : '—'} unit={latestVolume ? 'kg' : undefined} color={theme.volume} tone="default" />
           </View>
           <View style={styles.metricWrap}>
-            <MetricCard label={t('common.complete')} value={`${Math.round(latestCompletion * 100)}`} unit="%" color={theme.success} tone="success" />
+            <MetricCard label={t('common.complete')} value={`${latestCompletionPct}`} unit="%" color={theme.success} tone="success" />
           </View>
           <View style={styles.metricWrap}>
             <MetricCard label={t('analytics.bodyweight')} value={latestBodyweight ? String(latestBodyweight) : '—'} unit={latestBodyweight ? 'kg' : undefined} color={theme.textPrimary} tone="coach" />
@@ -155,14 +209,35 @@ export function AnalyticsScreen() {
         </View>
 
         {/* Current 1RM */}
-        <SectionHeader title={t('analytics.strengthBoard')} subtitle={t('analytics.currentEstimated1RM')} />
+        <SectionHeader
+          title={t('analytics.strengthBoard')}
+          subtitle={
+            isChinese
+              ? '实测按 RPE 修正 Epley 推算，暂无实测时显示基准 1RM。'
+              : t('analytics.currentEstimated1RM')
+          }
+        />
         <Card variant="elevated" style={styles.card}>
           <View style={styles.metricsRowCompact}>
             {mainLifts.map((lift) => {
-              const value = currentE1rm[lift.liftFamily];
+              const liveValue = currentE1rm[lift.liftFamily];
+              const hasLive = liveValue != null && liveValue > 0;
+              const baseline = savedMaxes[lift.liftFamily];
+              const hasBaseline = baseline != null && baseline > 0;
+              const displayValue = hasLive ? liveValue : hasBaseline ? baseline : null;
+              const baseLabel = t(`analytics.${lift.liftFamily}`);
+              const label =
+                hasLive || !hasBaseline
+                  ? baseLabel
+                  : `${baseLabel} · ${isChinese ? '基准' : 'Base'}`;
               return (
                 <View key={lift.liftFamily} style={styles.metricWrap}>
-                  <MetricCard label={t(`analytics.${lift.liftFamily}`)} value={value != null ? String(value) : '—'} unit={value != null ? 'kg' : undefined} color={lift.color} />
+                  <MetricCard
+                    label={label}
+                    value={displayValue != null ? String(Math.round(displayValue * 10) / 10) : '—'}
+                    unit={displayValue != null ? 'kg' : undefined}
+                    color={lift.color}
+                  />
                 </View>
               );
             })}
@@ -199,7 +274,10 @@ export function AnalyticsScreen() {
         <Card style={styles.card}>
           <LineChart
             title={t('analytics.avgCompletionPct')}
-            data={completionRate.map((d) => ({ label: d.weekStart.slice(5), value: d.rate * 100 }))}
+            data={completionRate.map((d) => ({
+              label: d.weekStart.slice(5),
+              value: Math.min(100, Math.round(d.rate > 1 ? d.rate : d.rate * 100)),
+            }))}
             color={theme.success}
             unit="%"
           />
@@ -236,7 +314,7 @@ export function AnalyticsScreen() {
         <Card style={styles.card}>
           <BarChart
             title={t('analytics.volumeByMuscleGroup')}
-            data={muscleVolume.slice(0, 8).map((d) => ({ label: getMuscleGroupLabel(d.muscleGroup), value: Math.round(d.volume) }))}
+            data={muscleVolume.slice(0, 7).map((d) => ({ label: getMuscleGroupLabel(d.muscleGroup), value: Math.round(d.volume) }))}
           />
         </Card>
 

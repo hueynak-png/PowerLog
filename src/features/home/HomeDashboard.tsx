@@ -26,7 +26,10 @@ import {
   SectionHeader,
   TextField,
 } from '@/src/components/ui';
-import { BarbellPlateVisualizer } from '@/src/components/workout/BarbellPlateVisualizer';
+import {
+  BarbellPlateVisualizer,
+  type EquipmentVisualizerMode,
+} from '@/src/components/workout/BarbellPlateVisualizer';
 import type {
   BodyweightEntry,
   CurrentCycle,
@@ -47,14 +50,28 @@ import {
   getWorkoutSession,
   updateNutritionEntry,
 } from '@/src/repositories';
-import { getCurrentCycle, getProgramDayByWeekDay } from '@/src/repositories/programRepository';
+import {
+  getCurrentCycle,
+  getProgramDayByWeekDay,
+  getRestDayByDate,
+  markDateAsRestDayAndShift,
+  removeRestDay,
+  type RestDayEntry,
+} from '@/src/repositories/programRepository';
 import { isAIConfigured, requestNutritionTags } from '@/src/services/aiService';
+import { restoreLatestCloudSnapshot } from '@/src/services/cloudSnapshotRestoreService';
+import {
+  getLocalSyncStatus,
+  subscribeToSyncStatus,
+  type SyncStatusMeta,
+} from '@/src/services/syncService';
 import {
   clearPersistedActiveSession,
   getPersistedActiveSession,
   useActiveWorkoutStore,
 } from '@/src/stores/useActiveWorkoutStore';
-import { confirmAction } from '@/src/lib/alert';
+import { confirmAction, showAlert } from '@/src/lib/alert';
+import { formatLocalDate } from '@/src/lib/date';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 import { commonFoods } from '@/src/data/foodDatabase';
@@ -67,13 +84,25 @@ import {
 interface TopPlannedLift {
   nameZh: string;
   nameEn: string;
-  isBarbell: boolean;
+  equipmentMode: EquipmentVisualizerMode | null;
   targetSets: number | null;
   targetReps: number | null;
   targetRepRange: string | null;
   targetLoad: number | null;
   targetRpe: number | null;
 }
+
+const resolveEquipmentMode = (
+  category: string,
+  equipment: string | null,
+): EquipmentVisualizerMode | null => {
+  const c = category.toLowerCase();
+  const e = (equipment ?? '').toLowerCase();
+  if (c === 'dumbbell' || e === 'dumbbell') return 'dumbbell';
+  if (c === 'barbell' || e === 'barbell') return 'barbell';
+  if (c === 'bodyweight' || e === 'bodyweight') return 'bodyweight';
+  return null;
+};
 
 const formatPhaseLabel = (phase: string, isZh: boolean): string => {
   if (!isZh) return phase;
@@ -144,6 +173,10 @@ export function HomeDashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [isStarting, setIsStarting] = useState(false);
   const [activeUnfinishedSession, setActiveUnfinishedSession] = useState<WorkoutSession | null>(null);
+  const [todayRestDay, setTodayRestDay] = useState<RestDayEntry | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<SyncStatusMeta>(() => getLocalSyncStatus());
+  const [syncBannerDismissed, setSyncBannerDismissed] = useState(false);
+  const [isPullingCloud, setIsPullingCloud] = useState(false);
 
   // Nutrition state
   const [todayNutrition, setTodayNutrition] = useState<NutritionEntry | null>(null);
@@ -178,6 +211,7 @@ export function HomeDashboard() {
     }
     try {
       const todayStr = new Date().toISOString().slice(0, 10);
+      const todayLocal = formatLocalDate(new Date());
       const [
         workouts,
         bodyweight,
@@ -190,6 +224,7 @@ export function HomeDashboard() {
         bnHist,
         dlHist,
         activeCycle,
+        restDay,
       ] = await Promise.all([
         getRecentWorkouts(db, 1),
         getLatestBodyweight(db),
@@ -202,7 +237,10 @@ export function HomeDashboard() {
         getE1RMHistory(db, 'bench', 8),
         getE1RMHistory(db, 'deadlift', 8),
         getCurrentCycle(db),
+        getRestDayByDate(db, todayLocal),
       ]);
+
+      setTodayRestDay(restDay);
 
       const maxFallback: Partial<Record<BigLiftKey, number>> = {};
       for (const max of savedMaxes) {
@@ -258,7 +296,7 @@ export function HomeDashboard() {
                FROM planned_exercises pe
                JOIN exercises e ON e.id = pe.exercise_id
                WHERE pe.program_day_id = ?
-               ORDER BY CASE WHEN e.category = 'barbell' OR e.equipment = 'barbell' THEN 0 ELSE 1 END, pe.order_index ASC
+               ORDER BY pe.order_index ASC
                LIMIT 1`,
               [day.id],
             );
@@ -267,7 +305,7 @@ export function HomeDashboard() {
                 ? {
                     nameZh: topRow.name_zh,
                     nameEn: topRow.name_en,
-                    isBarbell: topRow.category === 'barbell' || topRow.equipment === 'barbell',
+                    equipmentMode: resolveEquipmentMode(topRow.category, topRow.equipment),
                     targetSets: topRow.target_sets,
                     targetReps: topRow.target_reps,
                     targetRepRange: topRow.target_rep_range,
@@ -314,6 +352,8 @@ export function HomeDashboard() {
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  useEffect(() => subscribeToSyncStatus(() => setCloudSyncStatus(getLocalSyncStatus())), []);
 
   useFocusEffect(
     useCallback(() => {
@@ -447,9 +487,52 @@ export function HomeDashboard() {
     });
   }, [db, activeUnfinishedSession, loadDashboard]);
 
-  const handleRestDay = () => {
-    confirmAction(t('home.restDay'), t('home.restDayConfirm'), () => {});
-  };
+  const handleRestDay = useCallback(() => {
+    if (!db) return;
+    confirmAction(
+      t('home.restDay'),
+      isZh
+        ? '将今天设为休息日，并自动把今日及后续未完成计划顺延至下一训练日？'
+        : t('home.restDayConfirm'),
+      async () => {
+        await markDateAsRestDayAndShift(db, formatLocalDate(new Date()), {
+          reason: isZh ? '今日主动设为休息日' : 'Planned rest day',
+        });
+        await loadDashboard();
+      },
+    );
+  }, [db, isZh, loadDashboard, t]);
+
+  const handleCancelRestDay = useCallback(async () => {
+    if (!db) return;
+    await removeRestDay(db, formatLocalDate(new Date()));
+    await loadDashboard();
+  }, [db, loadDashboard]);
+
+  const handlePullCloudUpdate = useCallback(() => {
+    confirmAction(
+      isZh ? '拉取云端最新记录' : 'Pull latest cloud backup',
+      isZh
+        ? '将用云端最新快照更新本机数据（替换前会自动保留本机恢复点），是否继续？'
+        : 'Replace local data with the latest cloud snapshot? A local recovery point will be saved first.',
+      async () => {
+        setIsPullingCloud(true);
+        try {
+          await restoreLatestCloudSnapshot();
+          setSyncBannerDismissed(true);
+          await loadDashboard();
+          showAlert(
+            isZh ? '同步完成' : 'Synced',
+            isZh ? '已拉取云端最新训练记录。' : 'Loaded latest cloud snapshot.',
+          );
+        } catch (e) {
+          showAlert(isZh ? '拉取失败' : 'Sync failed', e instanceof Error ? e.message : 'Unknown error');
+        } finally {
+          setIsPullingCloud(false);
+        }
+      },
+    );
+  }, [isZh, loadDashboard]);
 
   const lastWorkout = recentWorkouts[0];
   const todayPrescriptionLine = useMemo(() => {
@@ -477,6 +560,11 @@ export function HomeDashboard() {
       return isZh
         ? '进行中的训练已自动保存，点击下方即可无缝续练。'
         : 'Your active workout is safely cached locally and ready to resume.';
+    }
+    if (!activeUnfinishedSession && todayRestDay) {
+      return isZh
+        ? '今日已设为休息日，专注恢复与蛋白摄入。'
+        : 'Rest day active — prioritize recovery and protein.';
     }
     if (todayProgramDay && todayPrescriptionLine) {
       return isZh
@@ -506,7 +594,7 @@ export function HomeDashboard() {
     return isZh
       ? '先录入三大项 1RM 或直接开练，系统将自动推算配片与训练强度。'
       : 'Set your Big-3 1RMs or jump straight in for automatic plate & RPE tracking.';
-  }, [activeUnfinishedSession, todayProgramDay, todayPrescriptionLine, cycle, lastWorkout, sbdTotal, isZh]);
+  }, [activeUnfinishedSession, todayRestDay, todayProgramDay, todayPrescriptionLine, cycle, lastWorkout, sbdTotal, isZh]);
 
   if (!db || isLoading) {
     return (
@@ -576,17 +664,76 @@ export function HomeDashboard() {
             </GeminiGlassCard>
           )}
 
+          {/* Cloud Sync Banner */}
+          {Platform.OS === 'web' &&
+            !syncBannerDismissed &&
+            (cloudSyncStatus.state === 'remote-update' ||
+              cloudSyncStatus.state === 'conflict' ||
+              cloudSyncStatus.state === 'needs-choice') && (
+              <GeminiGlassCard padding={spacing.md} style={styles.sectionBlock}>
+                <View style={styles.syncBannerRow}>
+                  <View style={styles.syncBannerCopy}>
+                    <Text style={styles.syncBannerTitle}>
+                      {cloudSyncStatus.state === 'remote-update'
+                        ? isZh
+                          ? '云端有更新的训练记录'
+                          : 'Newer cloud backup available'
+                        : isZh
+                          ? '本机与云端数据存在差异'
+                          : 'Cloud sync conflict'}
+                    </Text>
+                    <Text style={styles.syncBannerSubtitle}>
+                      {cloudSyncStatus.state === 'remote-update'
+                        ? isZh
+                          ? '另一台设备已上传新快照，可一键同步到本机。'
+                          : 'Another device uploaded a newer snapshot. Sync it to this device in one tap.'
+                        : isZh
+                          ? '请前往设置页对比并选择保留版本。'
+                          : 'Go to Settings to compare and choose which version to keep.'}
+                    </Text>
+                  </View>
+                  <View style={styles.syncBannerActions}>
+                    {cloudSyncStatus.state === 'remote-update' ? (
+                      <Button
+                        title={isZh ? '一键拉取' : 'Pull now'}
+                        size="sm"
+                        onPress={handlePullCloudUpdate}
+                        loading={isPullingCloud}
+                        disabled={isPullingCloud}
+                      />
+                    ) : (
+                      <Button
+                        title={isZh ? '前往处理' : 'Resolve'}
+                        size="sm"
+                        onPress={() => router.push('/(tabs)/settings' as Href)}
+                      />
+                    )}
+                    <Button
+                      title={isZh ? '稍后' : 'Later'}
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => setSyncBannerDismissed(true)}
+                    />
+                  </View>
+                </View>
+              </GeminiGlassCard>
+            )}
+
           {/* Hero Liquid Glass Workout Cockpit */}
           <GeminiGlassCard iridescent padding={spacing.lg} style={styles.sectionBlock} contentStyle={styles.heroCardContent}>
             <View style={styles.heroTopRow}>
               <View style={[styles.geminiPill, WEB_PILL_GLASS]}>
                 <GeminiSparkle size={14} />
                 <Text style={styles.geminiPillText}>
-                  {todayProgramDay && cycle
-                    ? t('home.programDayTitle', { week: cycle.currentWeek, day: cycle.currentDay })
-                    : isZh
-                      ? '今日训练'
-                      : "Today's Session"}
+                  {todayRestDay && !activeUnfinishedSession
+                    ? isZh
+                      ? '今日休息日'
+                      : 'Rest Day'
+                    : todayProgramDay && cycle
+                      ? t('home.programDayTitle', { week: cycle.currentWeek, day: cycle.currentDay })
+                      : isZh
+                        ? '今日训练'
+                        : "Today's Session"}
                 </Text>
               </View>
               <Pressable
@@ -604,7 +751,51 @@ export function HomeDashboard() {
               </Pressable>
             </View>
 
-            {todayProgramDay ? (
+            {todayRestDay && !activeUnfinishedSession ? (
+              <>
+                <View style={styles.heroCopyBlock}>
+                  <Text style={styles.cardTitle}>{isZh ? '主动恢复日' : 'Active Recovery Day'}</Text>
+                  <Text style={styles.cardText}>
+                    {todayRestDay.reason ||
+                      (isZh
+                        ? '恢复同样重要，保持日常步数与蛋白摄入。'
+                        : 'Recovery is part of progression. Hit your protein and step targets.')}
+                  </Text>
+                </View>
+
+                <View style={styles.heroMetricsStrip}>
+                  <View style={styles.heroMiniTile}>
+                    <Text style={styles.heroMiniLabel}>{isZh ? '下一练' : 'Next Session'}</Text>
+                    <Text style={styles.heroMiniValue}>
+                      {todayProgramDay?.scheduledDate
+                        ? todayProgramDay.scheduledDate.slice(5)
+                        : cycle
+                          ? `W${cycle.currentWeek}D${cycle.currentDay}`
+                          : '—'}
+                    </Text>
+                  </View>
+                  <View style={styles.heroMiniTile}>
+                    <Text style={styles.heroMiniLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
+                    <Text style={[styles.heroMiniValue, { color: theme.primary }]}>
+                      {sbdTotal != null ? `${sbdTotal}kg` : '—'}
+                    </Text>
+                  </View>
+                  <View style={styles.heroMiniTile}>
+                    <Text style={styles.heroMiniLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
+                    <Text style={styles.heroMiniValue}>
+                      {latestBodyweight ? `${latestBodyweight.bodyweight}kg` : '—'}
+                    </Text>
+                  </View>
+                </View>
+
+                <Button
+                  title={isZh ? '取消休息日 · 仍要开练' : 'Cancel Rest Day'}
+                  onPress={() => void handleCancelRestDay()}
+                  variant="secondary"
+                  fullWidth
+                />
+              </>
+            ) : todayProgramDay ? (
               <>
                 <View style={styles.heroCopyBlock}>
                   <Text style={styles.cardTitle}>{todayProgramDay.title}</Text>
@@ -621,9 +812,11 @@ export function HomeDashboard() {
                   </Text>
                 </View>
 
-                {todayTopLift?.isBarbell && todayTopLift.targetLoad && todayTopLift.targetLoad > 0 ? (
+                {todayTopLift?.equipmentMode && todayTopLift.targetLoad && todayTopLift.targetLoad > 0 ? (
                   <BarbellPlateVisualizer
                     weightKg={todayTopLift.targetLoad}
+                    equipment={todayTopLift.equipmentMode}
+                    bodyweightKg={latestBodyweight?.bodyweight ?? 90}
                     title={
                       isZh
                         ? `${todayTopLift.nameZh || todayTopLift.nameEn} · 顶组配重`
@@ -1055,6 +1248,27 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     sectionBlock: {
       marginBottom: 2,
+    },
+    syncBannerRow: {
+      gap: spacing.sm,
+    },
+    syncBannerCopy: {
+      gap: 2,
+    },
+    syncBannerTitle: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '700',
+    },
+    syncBannerSubtitle: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      lineHeight: 18,
+    },
+    syncBannerActions: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+      justifyContent: 'flex-end',
     },
     recoveryHeader: {
       flexDirection: 'row',

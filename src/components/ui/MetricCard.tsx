@@ -49,7 +49,16 @@ export function MetricCard({
       </Text>
 
       <View style={styles.valueLine}>
-        <Text style={[styles.value, { color: theme.textPrimary }]} numberOfLines={1}>
+        <Text
+          style={[
+            styles.value,
+            {
+              color: theme.textPrimary,
+              fontSize: value.length >= 6 ? 17 : value.length >= 5 ? 19 : 24,
+            },
+          ]}
+          numberOfLines={1}
+        >
           {value}
         </Text>
         {unit ? (

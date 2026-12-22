@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
@@ -13,20 +13,30 @@ import {
   overwriteCloudWithLocal,
   subscribeToSyncStatus,
 } from '@/src/services/autoSyncService';
-import { countCompletedWorkouts } from '@/src/services/backupRecoveryService';
+import {
+  countCompletedWorkouts,
+  getCurrentDbMeta,
+  type DatabaseSnapshotMeta,
+} from '@/src/services/backupRecoveryService';
 import {
   buildBackupCsvContent,
   buildSheetsBackupPayload,
   getAIProxyStatus,
   getGoogleSheetsBackupStatus,
+  getSheetsBackupPrefs,
+  setSheetsAutoSyncEnabled,
   syncBackupToGoogleSheets,
   type AIProxyStatus,
+  type SheetsBackupPrefs,
 } from '@/src/services/googleSheetsBackupService';
 import {
   getCloudBackupCheckSuccessMessage,
   getCloudBackupStatusLabel,
 } from '@/src/services/cloudBackupStatus';
-import { restoreLatestCloudSnapshot } from '@/src/services/cloudSnapshotRestoreService';
+import {
+  restoreCloudSnapshotById,
+  restoreLatestCloudSnapshot,
+} from '@/src/services/cloudSnapshotRestoreService';
 import { exportBackupFile, importBackupFile } from '@/src/services/localBackupFileService';
 import {
   createSnapshotUploadPayload,
@@ -34,6 +44,7 @@ import {
 } from '@/src/services/snapshotBackupService';
 import {
   getLocalSyncStatus,
+  listCloudSnapshots,
   type RemoteSnapshotMeta,
 } from '@/src/services/syncService';
 import { isWebAccessEnabled, logoutWebAccess } from '@/src/services/webAccessService';
@@ -43,8 +54,40 @@ interface CloudAndSyncSectionProps {
   db: PowerLogDatabase | null;
 }
 
+const formatTime = (value: string | null | undefined): string => {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const formatShortTime = (value: string): string => formatTime(value);
+
+const snapshotTimeValue = (value: string): number => {
+  const time = new Date(value).getTime();
+  return Number.isFinite(time) ? time : 0;
+};
+
+const confirmAction = (message: string): boolean => {
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    return window.confirm(message);
+  }
+  return false;
+};
+
+const showAlert = (title: string, message?: string): void => {
+  if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+    window.alert(message ? `${title}\n\n${message}` : title);
+  }
+};
+
 export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const router = useRouter();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -56,8 +99,10 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   const [sheetsBusy, setSheetsBusy] = useState(false);
   const [sheetsMessage, setSheetsMessage] = useState<string | null>(null);
   const [sheetsError, setSheetsError] = useState<string | null>(null);
+  const [sheetsPrefs, setSheetsPrefs] = useState<SheetsBackupPrefs>(() =>
+    getSheetsBackupPrefs(),
+  );
 
-  const [syncExpanded, setSyncExpanded] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -70,8 +115,23 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
 
+  const [historySnapshots, setHistorySnapshots] = useState<RemoteSnapshotMeta[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [restoringSnapshotId, setRestoringSnapshotId] = useState<string | null>(null);
+  const [localDbMeta, setLocalDbMeta] = useState<DatabaseSnapshotMeta | null>(null);
+  const [advancedExpanded, setAdvancedExpanded] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const syncBusyRef = useRef(false);
+
+  const refreshLocalDbMeta = async () => {
+    try {
+      const meta = await getCurrentDbMeta();
+      setLocalDbMeta(meta ?? null);
+    } catch {
+      // Best-effort local metadata for comparison UI only.
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -93,6 +153,56 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     });
   }, []);
 
+  useEffect(() => {
+    let mounted = true;
+
+    if (!db) {
+      setLocalDbMeta(null);
+      return () => {
+        mounted = false;
+      };
+    }
+
+    void (async () => {
+      try {
+        const meta = await getCurrentDbMeta();
+        if (mounted) setLocalDbMeta(meta ?? null);
+      } catch {
+        if (mounted) setLocalDbMeta(null);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [db]);
+
+  const loadHistorySnapshots = async () => {
+    if (loadingHistory) return;
+    setLoadingHistory(true);
+    try {
+      const snapshots = await listCloudSnapshots();
+      const sorted = [...snapshots].sort(
+        (a, b) => snapshotTimeValue(b.createdAt) - snapshotTimeValue(a.createdAt),
+      );
+      const recent = sorted.slice(0, 10);
+      setHistorySnapshots(recent);
+      if (recent[0]) setRemoteSnapshot(recent[0]);
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : '加载云端历史快照失败。');
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  const handleToggleAdvanced = () => {
+    const next = !advancedExpanded;
+    setAdvancedExpanded(next);
+    if (next && historySnapshots.length === 0) {
+      void loadHistorySnapshots();
+    }
+  };
+
   const handleSyncToGoogleSheets = async () => {
     if (!db || sheetsBusy) return;
     setSheetsBusy(true);
@@ -107,6 +217,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     } catch (error) {
       setSheetsError(error instanceof Error ? error.message : 'Google 表格备份失败。');
     } finally {
+      setSheetsPrefs(getSheetsBackupPrefs());
       setSheetsBusy(false);
     }
   };
@@ -192,11 +303,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
           `已完成训练：${completedWorkouts}`,
           `快照大小：${formatSnapshotSize(payload.bytes.byteLength)}`,
         ].join('\n');
-        const uploaded = await createInitialCloudBackup(() =>
-          typeof window !== 'undefined' && typeof window.confirm === 'function'
-            ? window.confirm(confirmation)
-            : false,
-        );
+        const uploaded = await createInitialCloudBackup(() => confirmAction(confirmation));
         if (!uploaded) return '已取消创建第一份云端备份。';
         setRemoteSnapshot(uploaded);
         return '已创建第一份云端备份。';
@@ -222,29 +329,55 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     });
 
   const handleRestoreSnapshot = () => {
-    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      const sizeInfo = remoteSnapshot
-        ? `\n\n${t('backupRecovery.cloudSnapshotSize')}: ${formatSnapshotSize(remoteSnapshot.sizeBytes)}`
-        : '';
-      if (!window.confirm(t('settingsExtras.restoreConfirm') + sizeInfo)) return;
-    }
+    const sizeInfo = remoteSnapshot
+      ? `\n\n${t('backupRecovery.cloudSnapshotSize')}: ${formatSnapshotSize(remoteSnapshot.sizeBytes)}`
+      : '';
+    if (!confirmAction(t('settingsExtras.restoreConfirm') + sizeInfo)) return;
     void runSyncAction(async () => {
       const restored = await restoreLatestCloudSnapshot();
       setRemoteSnapshot(restored.meta);
       setSyncStatusMeta(getLocalSyncStatus());
+      await refreshLocalDbMeta();
       return t('settingsExtras.restoredCloudBackup', { backupId: restored.backupId });
     });
   };
 
   const handleOverwriteCloud = () => {
-    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      if (!window.confirm('确认使用本机数据覆盖云端备份？此操作不会删除本机数据。')) return;
-    }
+    if (!confirmAction('确认使用本机数据覆盖云端备份？此操作不会删除本机数据。')) return;
     void runSyncAction(async () => {
       const meta = await overwriteCloudWithLocal();
       setRemoteSnapshot(meta);
       return '已使用本机数据更新云端备份。';
     });
+  };
+
+  const handleRestoreSnapshotById = (snapshot: RemoteSnapshotMeta) => {
+    const confirmed = confirmAction(
+      `确认回滚到 ${formatTime(snapshot.createdAt)} 的云端快照？\n\n当前本机数据会先自动生成恢复点，然后替换为所选快照。`,
+    );
+    if (!confirmed) return;
+
+    setRestoringSnapshotId(snapshot.id);
+    setSyncError(null);
+    setSyncMessage(null);
+
+    void (async () => {
+      try {
+        const restored = await restoreCloudSnapshotById(snapshot.id);
+        setRemoteSnapshot(restored.meta);
+        setSyncStatusMeta(getLocalSyncStatus());
+        await refreshLocalDbMeta();
+        const successMessage = `已回滚到 ${formatTime(restored.meta.createdAt)} 的云端快照，恢复点：${restored.backupId}。`;
+        setSyncMessage(successMessage);
+        showAlert('恢复成功', successMessage);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '云端历史快照恢复失败。';
+        setSyncError(message);
+        showAlert('恢复失败', message);
+      } finally {
+        setRestoringSnapshotId(null);
+      }
+    })();
   };
 
   const runBackupAction = async (action: () => Promise<string>) => {
@@ -272,239 +405,381 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
       return t('settingsExtras.importedBackup', { backupId: backup.backupId });
     });
 
-  const cloudStatusLabel = getCloudBackupStatusLabel(syncStatusMeta.state);
+  const cloudState = syncStatusMeta.state;
+
+  const cloudStatusLabel = (() => {
+    switch (cloudState) {
+      case 'synced':
+        return '已同步';
+      case 'pending':
+      case 'uploading':
+        return '待上传';
+      case 'remote-update':
+        return '云端有更新';
+      case 'conflict':
+      case 'needs-choice':
+        return '存在冲突';
+      case 'initial-backup-required':
+        return '待首次备份';
+      case 'checking':
+        return '检查中';
+      case 'offline':
+        return '离线';
+      case 'error':
+        return '同步异常';
+      case 'unavailable':
+        return '云端不可用';
+      default:
+        return getCloudBackupStatusLabel(cloudState) || '待上传';
+    }
+  })();
+
+  const cloudStateTone =
+    cloudState === 'synced'
+      ? theme.success
+      : cloudState === 'conflict' ||
+          cloudState === 'needs-choice' ||
+          cloudState === 'remote-update' ||
+          cloudState === 'error' ||
+          cloudState === 'unavailable'
+        ? theme.danger
+        : theme.warning;
+
+  const lastCloudSyncAt =
+    syncStatusMeta.lastSyncedAt ??
+    syncStatusMeta.lastManualUploadAt ??
+    syncStatusMeta.lastAutoUploadAt ??
+    syncStatusMeta.lastRestoreAt ??
+    null;
+
+  const cloudTileMeta = lastCloudSyncAt
+    ? formatTime(lastCloudSyncAt)
+    : remoteSnapshot
+      ? formatSnapshotSize(remoteSnapshot.sizeBytes)
+      : '暂无同步记录';
+
+  const sheetsStatusLabel =
+    sheetsConfigured == null ? '检查中…' : sheetsConfigured ? '已连接' : '未配置';
+
+  const sheetsTileTimeLabel = sheetsPrefs.lastSyncedAt
+    ? `上次 ${formatShortTime(sheetsPrefs.lastSyncedAt)}`
+    : sheetsPrefs.autoSyncOnWorkoutComplete
+      ? '练完自动推送'
+      : '手动同步';
+
+  const sheetsTileMeta =
+    sheetsPrefs.lastRowsWritten != null
+      ? `${sheetsTileTimeLabel} · ${sheetsPrefs.lastRowsWritten} 行`
+      : sheetsTileTimeLabel;
+
+  const sheetsTone =
+    sheetsConfigured === true
+      ? theme.success
+      : sheetsConfigured === false
+        ? theme.warning
+        : theme.textSecondary;
+
+  const aiTone =
+    aiStatus == null
+      ? theme.textSecondary
+      : aiStatus.configured
+        ? theme.success
+        : theme.warning;
+
+  const aiHeadline =
+    aiStatus == null
+      ? 'Google AI Studio (Gemini) 代理'
+      : aiStatus.configured
+        ? `已连接 · ${aiStatus.proModel} / ${aiStatus.flashModel}`
+        : '待配置 GEMINI_API_KEY';
+
+  const showConflictBox =
+    cloudState === 'conflict' || cloudState === 'needs-choice' || cloudState === 'remote-update';
+
+  const latestSnapshot = syncStatusMeta.latestSnapshot ?? remoteSnapshot;
+
+  const localDbSummary = localDbMeta
+    ? `${localDbMeta.workoutSessionCount} 次训练 · ${formatSnapshotSize(localDbMeta.sizeBytes)}`
+    : '本地 SQLite';
+
+  const cloudLatestSummary = latestSnapshot
+    ? `${formatTime(latestSnapshot.createdAt)} · ${formatSnapshotSize(latestSnapshot.sizeBytes)}`
+    : '暂无';
+
+  const cloudLatestSha = latestSnapshot?.sha256.slice(0, 8) ?? '—';
 
   return (
     <>
-      <SectionHeader title={t('workout.aiCoach')} subtitle="Google AI Studio · Gemini 双层智能代理" />
-      <Card variant="outlined" style={styles.card}>
-        <View style={styles.statusRow}>
-          <View
-            style={[
-              styles.statusDot,
-              aiStatus && !aiStatus.configured ? { backgroundColor: theme.warning } : null,
-            ]}
-          />
-          <Text style={styles.statusHeadline}>
-            {aiStatus == null
-              ? 'Google AI Studio (Gemini) 代理'
-              : aiStatus.configured
-                ? 'Google AI Studio (Gemini) 已就绪'
-                : '待配置 GEMINI_API_KEY'}
-          </Text>
-        </View>
-        <Text style={styles.cardText}>
-          深度规划与周报使用 {aiStatus?.proModel ?? 'gemini-2.5-pro'}（限流自动降级），日常总结与解析使用{' '}
-          {aiStatus?.flashModel ?? 'gemini-2.5-flash'}；通过 Cloudflare Access 服务端安全代理，浏览器不保存任何密钥。
-        </Text>
-      </Card>
-
       <SectionHeader
-        title="Google 表格备份"
-        subtitle="IronBase 主用，Google Sheets 镜像归档备份。"
+        title="AI 教练与访问安全"
+        subtitle="Google AI Studio · Gemini · Cloudflare Access"
       />
       <Card variant="outlined" style={styles.card}>
         <View style={styles.statusRow}>
-          <View
-            style={[
-              styles.statusDot,
-              sheetsConfigured === false ? { backgroundColor: theme.warning } : null,
-            ]}
-          />
-          <Text style={styles.statusHeadline}>
-            {sheetsConfigured === true
-              ? '已连接 Google 表格 Apps Script Webhook'
-              : sheetsConfigured === false
-                ? '待绑定 Apps Script Webhook（可先导出 CSV）'
-                : '检查 Google 表格备份连接中…'}
-          </Text>
+          <View style={[styles.statusDot, { backgroundColor: aiTone }]} />
+          <Text style={styles.statusHeadline}>{aiHeadline}</Text>
         </View>
         <Text style={styles.cardText}>
-          一键将当前周期摘要、三大项 1RM 与全部已完成训练组/RPE 镜像同步到你的表格专属备份页（不覆盖原有 Config 与历史周次）。
+          API Key 仅保存在 Cloudflare Access（hueynak@gmail.com）后的服务端，浏览器不保存任何密钥。
         </Text>
-        <Button
-          title="立即同步到 Google 表格"
-          onPress={() => void handleSyncToGoogleSheets()}
-          loading={sheetsBusy}
-          disabled={!db || sheetsBusy}
-          variant="primary"
-          size="md"
-          fullWidth
-        />
-        <Button
-          title="导出表格备份 CSV"
-          onPress={() => void handleExportSheetsCsv()}
-          disabled={!db || sheetsBusy}
-          variant="secondary"
-          size="md"
-          fullWidth
-        />
-        {sheetsMessage ? <Text style={styles.savedText}>{sheetsMessage}</Text> : null}
-        {sheetsError ? <Text style={styles.errorText}>{sheetsError}</Text> : null}
+        {isWebAccessEnabled ? (
+          <>
+            <Button
+              title="退出 Cloudflare 登录"
+              onPress={() => void handleLockWebApp()}
+              loading={webLocking}
+              variant="dangerSoft"
+              size="md"
+              fullWidth
+            />
+            {webLockError ? <Text style={styles.errorText}>{webLockError}</Text> : null}
+          </>
+        ) : null}
       </Card>
 
-      <SectionHeader title="访问保护" subtitle="Cloudflare Access" />
+      <SectionHeader
+        title="数据同步与多重备份"
+        subtitle="Cloudflare R2 云快照 · Google 表格镜像 · 本机 SQLite"
+      />
       <Card variant="outlined" style={styles.card}>
-        <Text style={styles.cardText}>
-          已由 Cloudflare Access（hueynak@gmail.com）一键认证保护。退出将注销当前设备的访问会话。
-        </Text>
-        <Button
-          title="退出 Cloudflare 登录"
-          onPress={() => void handleLockWebApp()}
-          loading={webLocking}
-          variant="dangerSoft"
-          size="md"
-          fullWidth
-        />
-        {webLockError ? <Text style={styles.errorText}>{webLockError}</Text> : null}
-      </Card>
+        <View style={styles.statusTilesRow}>
+          <View style={styles.statusTile}>
+            <Text style={styles.tileLabel}>Cloudflare 云快照</Text>
+            <View style={styles.tileValueRow}>
+              <View style={[styles.tileDot, { backgroundColor: cloudStateTone }]} />
+              <Text style={styles.tileValue}>{cloudStatusLabel}</Text>
+            </View>
+            <Text style={styles.tileMeta}>{cloudTileMeta}</Text>
+          </View>
+          <View style={styles.statusTile}>
+            <Text style={styles.tileLabel}>Google 表格镜像</Text>
+            <View style={styles.tileValueRow}>
+              <View style={[styles.tileDot, { backgroundColor: sheetsTone }]} />
+              <Text style={styles.tileValue}>{sheetsStatusLabel}</Text>
+            </View>
+            <Text style={styles.tileMeta}>{sheetsTileMeta}</Text>
+          </View>
+        </View>
 
-      <SectionHeader title="云备份" subtitle="仅上传最新快照，恢复始终需要手动确认。" />
-      <Card variant="outlined" style={styles.card}>
-        <Pressable
-          onPress={() => setSyncExpanded((prev) => !prev)}
-          style={styles.expandHeader}
-          accessibilityRole="button"
-        >
-          <Text style={styles.expandStatus}>• {cloudStatusLabel}</Text>
-          <Text style={styles.expandToggle}>{syncExpanded ? '▲' : '▼'}</Text>
-        </Pressable>
+        <View style={styles.toggleRow}>
+          <View style={styles.toggleTextWrap}>
+            <Text style={styles.toggleLabel}>练完自动同步 Google 表格</Text>
+            <Text style={styles.toggleSubtitle}>完成训练后静默备份，不阻塞记录</Text>
+          </View>
+          <Switch
+            value={sheetsPrefs.autoSyncOnWorkoutComplete}
+            onValueChange={(value) => setSheetsPrefs(setSheetsAutoSyncEnabled(value))}
+          />
+        </View>
+
+        <View style={styles.buttonRow}>
+          <Button
+            title="立即备份云端"
+            onPress={handleUploadSnapshot}
+            loading={syncBusy}
+            disabled={syncBusy}
+            size="md"
+            style={styles.rowButton}
+          />
+          <Button
+            title="立即同步表格"
+            onPress={() => void handleSyncToGoogleSheets()}
+            loading={sheetsBusy}
+            disabled={!db || sheetsBusy}
+            variant="secondary"
+            size="md"
+            style={styles.rowButton}
+          />
+        </View>
 
         {syncStatusMeta.state === 'error' && syncStatusMeta.lastError ? (
           <Text style={styles.errorText}>检查失败：{syncStatusMeta.lastError}</Text>
         ) : null}
         {syncStatusMeta.state === 'initial-backup-required' ? (
-          <Text style={styles.cardText}>云端暂无备份。请确认本机数据后手动创建首次备份。</Text>
+          <Text style={styles.metaText}>
+            云端暂无备份，请确认本机数据后手动创建首次备份。
+          </Text>
         ) : null}
 
-        {syncExpanded ? (
-          <>
-            <Text style={styles.cardText}>
-              恢复密钥仅保存在服务器，浏览器不会保存任何密钥或云端地址。
-            </Text>
+        {showConflictBox ? (
+          <View style={styles.conflictBox}>
+            <Text style={styles.conflictTitle}>需要选择保留版本</Text>
+            <View style={styles.compareRow}>
+              <View style={styles.compareCol}>
+                <Text style={styles.compareLabel}>本机数据</Text>
+                <Text style={styles.compareValue}>{localDbSummary}</Text>
+                <Text style={styles.compareMeta}>
+                  上次同步：{syncStatusMeta.lastSyncedAt ? formatTime(syncStatusMeta.lastSyncedAt) : '无'}
+                </Text>
+              </View>
+              <View style={styles.compareCol}>
+                <Text style={styles.compareLabel}>云端最新</Text>
+                <Text style={styles.compareValue}>{cloudLatestSummary}</Text>
+                <Text style={styles.compareMeta}>SHA: {cloudLatestSha}</Text>
+              </View>
+            </View>
             <View style={styles.buttonRow}>
               <Button
-                title="立即备份"
-                onPress={handleUploadSnapshot}
+                title="拉取云端版本"
+                onPress={handleRestoreSnapshot}
                 loading={syncBusy}
+                variant="danger"
                 size="md"
                 style={styles.rowButton}
               />
               <Button
-                title="检查云端"
-                onPress={handleCheckCloudSnapshot}
-                variant="secondary"
+                title="用本机覆盖云端"
+                onPress={handleOverwriteCloud}
                 loading={syncBusy}
+                variant="dangerSoft"
                 size="md"
                 style={styles.rowButton}
               />
             </View>
-            <Button
-              title="从云端恢复"
-              onPress={handleRestoreSnapshot}
-              variant="danger"
-              loading={syncBusy}
-              size="md"
-              fullWidth
-            />
-            {syncStatusMeta.state === 'conflict' || syncStatusMeta.state === 'needs-choice' ? (
-              <View style={styles.buttonRow}>
-                <Button
-                  title="使用本机并覆盖云端"
-                  onPress={handleOverwriteCloud}
-                  variant="dangerSoft"
-                  loading={syncBusy}
-                  size="md"
-                  style={styles.rowButton}
-                />
-                <Button
-                  title="稍后处理"
-                  onPress={() => setSyncExpanded(false)}
-                  variant="ghost"
-                  size="md"
-                  style={styles.rowButton}
-                />
-              </View>
-            ) : null}
-          </>
+          </View>
         ) : null}
 
-        {remoteSnapshot ? (
-          <Text style={styles.metaText}>
-            {t('settingsExtras.cloudBackup')}:{' '}
-            {new Date(remoteSnapshot.createdAt).toLocaleString(i18n.language)} ·{' '}
-            {formatSnapshotSize(remoteSnapshot.sizeBytes)} · {remoteSnapshot.sha256.slice(0, 8)}…
-          </Text>
-        ) : null}
-        {syncStatusMeta.lastManualUploadAt ? (
-          <Text style={styles.metaText}>
-            {t('settingsExtras.lastManualUpload')}:{' '}
-            {new Date(syncStatusMeta.lastManualUploadAt).toLocaleString(i18n.language)}
-          </Text>
-        ) : null}
-        {syncStatusMeta.lastAutoUploadAt ? (
-          <Text style={styles.metaText}>
-            {t('settingsExtras.lastAutoUpload')}:{' '}
-            {new Date(syncStatusMeta.lastAutoUploadAt).toLocaleString(i18n.language)}
-          </Text>
-        ) : null}
-        {syncStatusMeta.lastRestoreAt ? (
-          <Text style={styles.metaText}>
-            {t('settingsExtras.lastRestore')}:{' '}
-            {new Date(syncStatusMeta.lastRestoreAt).toLocaleString(i18n.language)}
-          </Text>
-        ) : null}
         {syncMessage ? <Text style={styles.savedText}>{syncMessage}</Text> : null}
         {syncError ? (
           <Text style={styles.errorText}>
             {t('settingsExtras.cloudSyncFailed')}: {syncError}
           </Text>
         ) : null}
-      </Card>
+        {sheetsMessage ? <Text style={styles.savedText}>{sheetsMessage}</Text> : null}
+        {sheetsError ? <Text style={styles.errorText}>{sheetsError}</Text> : null}
 
-      <SectionHeader title={t('settings.dataBackup')} subtitle={t('settingsExtras.dataBackupSubtitle')} />
-      <Card variant="outlined" style={styles.card}>
-        <Text style={styles.cardText}>{t('settingsExtras.dataBackupHint')}</Text>
-        <View style={styles.buttonRow}>
-          <Button
-            title={t('settings.export')}
-            onPress={handleExportBackup}
-            loading={backupBusy}
-            size="md"
-            style={styles.rowButton}
-          />
-          <Button
-            title={t('settings.import')}
-            onPress={() => fileInputRef.current?.click()}
-            variant="secondary"
-            disabled={backupBusy}
-            size="md"
-            style={styles.rowButton}
-          />
-        </View>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".sqlite,.db,application/octet-stream"
-          style={{ display: 'none' }}
-          onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = '';
-            if (file) handleImportBackup(file);
-          }}
-        />
-        <Button
-          title={t('settingsExtras.viewLocalBackups')}
-          onPress={() => router.push('/recovery' as Href)}
-          variant="secondary"
-          size="md"
-          fullWidth
-        />
-        {backupMessage ? <Text style={styles.savedText}>{backupMessage}</Text> : null}
-        {backupError ? (
-          <Text style={styles.errorText}>
-            {t('settingsExtras.backupFailed')}: {backupError}
-          </Text>
+        <Pressable
+          onPress={handleToggleAdvanced}
+          style={styles.accordionHeader}
+          accessibilityRole="button"
+        >
+          <Text style={styles.accordionTitle}>时光机历史快照与高级恢复</Text>
+          <Text style={styles.expandToggle}>{advancedExpanded ? '▲' : '▼'}</Text>
+        </Pressable>
+
+        {advancedExpanded ? (
+          <View style={styles.advancedBody}>
+            <View style={styles.historyHeaderRow}>
+              <Text style={styles.historyTitle}>云端历史快照（保留最近 10 份）</Text>
+              <Pressable
+                onPress={() => void loadHistorySnapshots()}
+                disabled={loadingHistory}
+                style={styles.refreshButton}
+                accessibilityRole="button"
+              >
+                <Text style={styles.refreshButtonText}>
+                  {loadingHistory ? '刷新中…' : '刷新'}
+                </Text>
+              </Pressable>
+            </View>
+
+            {loadingHistory && historySnapshots.length === 0 ? (
+              <Text style={styles.metaText}>加载云端历史快照中…</Text>
+            ) : null}
+            {!loadingHistory && historySnapshots.length === 0 ? (
+              <Text style={styles.metaText}>暂无云端历史快照。</Text>
+            ) : null}
+
+            {historySnapshots.map((snapshot, index) => {
+              const isRestoring = restoringSnapshotId === snapshot.id;
+              const isDisabled = restoringSnapshotId !== null || syncBusy;
+              return (
+                <View
+                  key={snapshot.id || `${snapshot.createdAt}-${index}`}
+                  style={styles.snapshotRow}
+                >
+                  <View style={styles.snapshotInfo}>
+                    <Text style={styles.snapshotTitle}>
+                      {formatTime(snapshot.createdAt)} · {formatSnapshotSize(snapshot.sizeBytes)} ·
+                      v{snapshot.schemaVersion}
+                      {index === 0 ? <Text style={styles.latestTag}> 最新</Text> : null}
+                    </Text>
+                    <Text style={styles.metaText}>SHA: {snapshot.sha256.slice(0, 8)}</Text>
+                  </View>
+                  <Pressable
+                    onPress={() => handleRestoreSnapshotById(snapshot)}
+                    disabled={isDisabled}
+                    style={[
+                      styles.snapshotRestoreButton,
+                      isDisabled ? styles.disabled : null,
+                    ]}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.snapshotRestoreText}>
+                      {isRestoring ? '回滚中…' : '回滚'}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+            })}
+
+            <View style={styles.sectionDivider} />
+
+            <View style={styles.buttonRow}>
+              <Button
+                title="检查云端状态"
+                onPress={handleCheckCloudSnapshot}
+                loading={syncBusy}
+                variant="secondary"
+                size="md"
+                style={styles.rowButton}
+              />
+              <Button
+                title="导出表格 CSV"
+                onPress={() => void handleExportSheetsCsv()}
+                loading={sheetsBusy}
+                disabled={!db || sheetsBusy}
+                variant="secondary"
+                size="md"
+                style={styles.rowButton}
+              />
+            </View>
+
+            <View style={styles.buttonRow}>
+              <Button
+                title="导出 .sqlite 备份"
+                onPress={handleExportBackup}
+                loading={backupBusy}
+                size="md"
+                style={styles.rowButton}
+              />
+              <Button
+                title="导入 .sqlite 备份"
+                onPress={() => fileInputRef.current?.click()}
+                variant="secondary"
+                disabled={backupBusy}
+                size="md"
+                style={styles.rowButton}
+              />
+            </View>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".sqlite,.db,application/octet-stream"
+              style={{ display: 'none' }}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (file) handleImportBackup(file);
+              }}
+            />
+
+            <Button
+              title="查看本机恢复点 (/recovery)"
+              onPress={() => router.push('/recovery' as Href)}
+              variant="secondary"
+              size="md"
+              fullWidth
+            />
+
+            {backupMessage ? <Text style={styles.savedText}>{backupMessage}</Text> : null}
+            {backupError ? (
+              <Text style={styles.errorText}>
+                {t('settingsExtras.backupFailed')}: {backupError}
+              </Text>
+            ) : null}
+          </View>
         ) : null}
       </Card>
     </>
@@ -528,16 +803,151 @@ const createStyles = (theme: ColorPalette) =>
       color: theme.textSecondary,
       fontVariant: ['tabular-nums'],
     },
-    expandHeader: {
+    statusTilesRow: { flexDirection: 'row', gap: spacing.sm },
+    statusTile: {
+      flex: 1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.textSecondary,
+      borderRadius: 12,
+      padding: spacing.sm,
+      gap: 4,
+    },
+    tileLabel: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      fontWeight: '600',
+    },
+    tileValueRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    tileDot: {
+      width: 7,
+      height: 7,
+      borderRadius: radius.full,
+      backgroundColor: theme.success,
+    },
+    tileValue: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '700',
+    },
+    tileMeta: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    toggleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingVertical: 2,
+    },
+    toggleTextWrap: { flex: 1, gap: 2 },
+    toggleLabel: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '600',
+    },
+    toggleSubtitle: { ...typography.footnote, color: theme.textSecondary },
+    buttonRow: { flexDirection: 'row', gap: spacing.sm },
+    rowButton: { flex: 1 },
+    conflictBox: {
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.warning,
+      borderRadius: 12,
+      padding: spacing.sm,
+      gap: spacing.sm,
+    },
+    conflictTitle: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '700',
+    },
+    compareRow: { flexDirection: 'row', gap: spacing.sm },
+    compareCol: { flex: 1, gap: 2 },
+    compareLabel: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      fontWeight: '600',
+    },
+    compareValue: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '600',
+    },
+    compareMeta: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    accordionHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       minHeight: 40,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.textSecondary,
+      paddingTop: spacing.sm,
     },
-    expandStatus: { ...typography.headline, color: theme.textPrimary },
+    accordionTitle: { ...typography.headline, color: theme.textPrimary },
     expandToggle: { ...typography.footnote, color: theme.textSecondary },
-    buttonRow: { flexDirection: 'row', gap: spacing.sm },
-    rowButton: { flex: 1 },
+    advancedBody: { gap: spacing.sm },
+    historyHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    historyTitle: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '700',
+      flex: 1,
+    },
+    refreshButton: { paddingVertical: 4, paddingHorizontal: 8 },
+    refreshButtonText: {
+      ...typography.footnote,
+      color: theme.textPrimary,
+      fontWeight: '700',
+    },
+    snapshotRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingVertical: 6,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.textSecondary,
+    },
+    snapshotInfo: { flex: 1, gap: 2 },
+    snapshotTitle: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
+    },
+    latestTag: {
+      ...typography.footnote,
+      color: theme.success,
+      fontWeight: '700',
+    },
+    snapshotRestoreButton: {
+      borderWidth: 1,
+      borderColor: theme.textPrimary,
+      borderRadius: 8,
+      paddingVertical: 6,
+      paddingHorizontal: 10,
+    },
+    snapshotRestoreText: {
+      ...typography.footnote,
+      color: theme.textPrimary,
+      fontWeight: '700',
+    },
+    disabled: { opacity: 0.45 },
+    sectionDivider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: theme.textSecondary,
+      marginVertical: 4,
+    },
     savedText: { ...typography.footnote, color: theme.success, fontWeight: '600' },
     errorText: { ...typography.footnote, color: theme.danger, fontWeight: '600' },
   });

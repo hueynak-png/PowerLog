@@ -35,11 +35,14 @@ export const calculateE1rmRpe = (weight: number, reps: number, rpe: number | nul
     return 0;
   }
 
-  if (reps === 1) {
-    return weight;
-  }
-
   const rir = rpe != null ? Math.max(0, 10 - rpe) : 0;
+
+  if (reps === 1) {
+    if (rir === 0) {
+      return weight;
+    }
+    return weight * (1 + rir / 30);
+  }
 
   return weight * (1 + (reps + rir) / 30);
 };
