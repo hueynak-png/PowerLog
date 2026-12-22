@@ -25,8 +25,43 @@ interface Props {
   initialPeriod?: { start: string; end: string };
 }
 
+const SUGGESTION_TYPE_LABELS_ZH: Record<string, string> = {
+  main_lift: '主项',
+  accessory: '辅助',
+  recovery: '恢复',
+  nutrition: '营养',
+  volume: '容量',
+  intensity: '强度',
+  fatigue: '疲劳',
+  technique: '技术',
+  deload: '减载',
+  progression: '进阶',
+};
+
+const SUGGESTION_TYPE_LABELS_EN: Record<string, string> = {
+  main_lift: 'Main Lift',
+  accessory: 'Accessory',
+  recovery: 'Recovery',
+  nutrition: 'Nutrition',
+  volume: 'Volume',
+  intensity: 'Intensity',
+  fatigue: 'Fatigue',
+  technique: 'Technique',
+  deload: 'Deload',
+  progression: 'Progression',
+};
+
+function formatSuggestionType(type: string, isZh: boolean): string {
+  const key = type.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (isZh) {
+    return SUGGESTION_TYPE_LABELS_ZH[key] ?? type;
+  }
+  return SUGGESTION_TYPE_LABELS_EN[key] ?? type.replace(/_/g, ' ');
+}
+
 export function WeeklyReviewScreen({ initialPeriod }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language?.startsWith('zh') ?? true;
   const router = useRouter();
   const db = useDatabase();
   const insets = useSafeAreaInsets();
@@ -358,7 +393,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
             <Card style={styles.card}>
               {review.suggestions.map((s, i) => (
                 <View key={i} style={styles.suggestionRow}>
-                  <Text style={styles.suggestionType}>{s.type}</Text>
+                  <Text style={styles.suggestionType}>{formatSuggestionType(s.type, isZh)}</Text>
                   <Text style={styles.bodyText}>{s.content}</Text>
                 </View>
               ))}
@@ -412,7 +447,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                 savedReviews.map((item) => (
                   <Card key={item.id} variant="outlined" style={styles.historyCard}>
                     <View style={styles.historyRow}>
-                      <View style={{ flex: 1 }}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={styles.historyPeriod}>
                           {item.periodStart} → {item.periodEnd}
                         </Text>
@@ -501,7 +536,7 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
     segmentTextActive: { color: theme.primaryText },
     emptyText: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
     historyCard: { marginBottom: spacing.sm },
-    historyRow: { flexDirection: 'row', alignItems: 'center' },
+    historyRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     historyPeriod: { ...typography.headline, color: theme.textPrimary },
     historyDate: { ...typography.footnote, color: theme.textTertiary, marginTop: 2 },
     historyActions: { flexDirection: 'row', gap: spacing.xs },

@@ -658,7 +658,7 @@ export function ProgramDayPreviewModal(props: ProgramDayPreviewModalProps) {
     estimatedDuration ?? (totalSets > 0 ? Math.round(totalSets * 3) : null);
   if (estimatedMinutes != null && estimatedMinutes > 0) {
     statsParts.push(
-      isZh ? `约 ~${estimatedMinutes} 分钟` : `~${estimatedMinutes} min`,
+      isZh ? `约 ${estimatedMinutes} 分钟` : `~${estimatedMinutes} min`,
     );
   }
   const statsText = statsParts.join(' · ');

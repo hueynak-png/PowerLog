@@ -159,7 +159,15 @@ export function SettingsScreen() {
         <CollapsibleSettingsCard
           title={isZh ? '三大项 1RM 与训练偏好' : t('settings.oneRMSettings')}
           summary={`${squat ?? '—'} / ${bench ?? '—'} / ${deadlift ?? '—'} kg · ${duration ?? 60} ${durationUnit}`}
-          badge={t('settingsExtras.bigThree')}
+          badge={
+            squat != null || bench != null || deadlift != null
+              ? isZh
+                ? '已配置'
+                : 'Set'
+              : isZh
+                ? '未设置'
+                : 'Unset'
+          }
           badgeTone="primary"
         >
           <NumberField label={t('settingsExtras.squat1RM')} value={squat} onChangeValue={setSquat} step={2.5} min={0} unit="kg" />

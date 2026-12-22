@@ -93,7 +93,7 @@ export function AppearanceSection() {
   return (
     <CollapsibleSettingsCard
       title="外观主题"
-      summary="浅色钛金属与深色曜石黑双模切换"
+      summary="浅色极光玻璃与深色星空双模切换"
       badge={currentLabel}
       badgeTone="primary"
     >

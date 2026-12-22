@@ -161,10 +161,10 @@ export function ImportedPlanPreview({ plan }: { plan: ImportedPlanData }) {
                   ) : null}
                   {exercise.notes ? <Text style={styles.subNote}>备注：{exercise.notes}</Text> : null}
                   {exercise.sets.map((set) =>
-                    set.restSeconds !== undefined || set.notes ? (
+                    set.restSeconds != null || set.notes ? (
                       <Text key={set.setNumber} style={styles.subNote}>
                         第 {set.setNumber} 组
-                        {set.restSeconds === undefined ? '' : ` · 休息 ${set.restSeconds} 秒`}
+                        {set.restSeconds == null ? '' : ` · 休息 ${set.restSeconds} 秒`}
                         {set.notes ? ` · 备注：${set.notes}` : ''}
                       </Text>
                     ) : null,

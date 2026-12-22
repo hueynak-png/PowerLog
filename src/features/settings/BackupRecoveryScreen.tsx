@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { useRouter, type Href } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button, Card, GeminiBackdrop, SectionHeader } from '@/src/components/ui';
@@ -33,6 +33,8 @@ export function BackupRecoveryScreen() {
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const params = useLocalSearchParams<{ from?: string }>();
+  const from = typeof params?.from === 'string' ? params.from : undefined;
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
@@ -48,11 +50,19 @@ export function BackupRecoveryScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const handleBack = () => {
-    if (typeof router?.canGoBack === 'function' && router.canGoBack()) {
-      router.back?.();
-    } else {
+    if (from === 'settings') {
       router.replace?.('/(tabs)/settings' as Href);
+      return;
     }
+    if (from === 'home') {
+      if (typeof router?.canGoBack === 'function' && router.canGoBack()) {
+        router.back?.();
+      } else {
+        router.replace?.('/(tabs)' as Href);
+      }
+      return;
+    }
+    router.replace?.('/(tabs)/settings' as Href);
   };
 
   const loadData = useCallback(async () => {
@@ -186,7 +196,7 @@ export function BackupRecoveryScreen() {
     <View style={[styles.topNav, { paddingTop: insets.top }]}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="返回设置"
+        accessibilityLabel={from === 'home' ? '返回今日' : '返回设置'}
         onPress={handleBack}
         style={styles.backButton}
       >

@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { GeminiBackdrop } from '@/src/components/ui';
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
 import { MetricCard } from '@/src/components/ui/MetricCard';
@@ -20,7 +21,7 @@ import { formatDateTimeLocale, formatDurationLocale } from '@/src/lib/date';
 import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
 import { updateWorkoutSession } from '@/src/repositories';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
@@ -35,6 +36,8 @@ const formatValue = (value?: number, unit = ''): string =>
 
 function ReadOnlySetRow({ set }: { set: WorkoutSet }) {
   const { t } = useTranslation();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   return (
     <View style={[styles.setRow, set.isWarmup && styles.warmupRow]}>
       <Text style={styles.setNumber}>{set.isWarmup ? 'W' : set.setNumber}</Text>
@@ -63,6 +66,8 @@ export function WorkoutDetailScreen() {
   const router = useRouter();
   const db = useDatabase();
   const insets = useSafeAreaInsets();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const session = useActiveWorkoutStore((state) => state.session);
   const exercises = useActiveWorkoutStore((state) => state.exercises);
   const addSet = useActiveWorkoutStore((state) => state.addSet);
@@ -182,206 +187,210 @@ export function WorkoutDetailScreen() {
   const isCompleted = !!session?.endedAt;
 
   return (
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
-          <Text style={styles.backBtnText}>{`‹ ${t('common.back')}`}</Text>
-        </Pressable>
+    <GeminiBackdrop>
+      <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+          <Pressable onPress={() => router.back()} style={styles.backBtn}>
+            <Text style={styles.backBtnText}>{`‹ ${t('common.back')}`}</Text>
+          </Pressable>
 
-        <View style={[styles.hero, { paddingTop: insets.top }]}>
-          <Text style={styles.eyebrow}>{t('workout.workoutDetails')}</Text>
-          <Text style={styles.title}>{session ? formatDateTimeLocale(session.startedAt, i18n.language) : t('workoutDetail.completedSession')}</Text>
-          <Text style={styles.subtitle}>{t('workoutDetail.readonlyHint')}</Text>
-        </View>
+          <View style={[styles.hero, { paddingTop: insets.top }]}>
+            <Text style={styles.eyebrow}>{t('workout.workoutDetails')}</Text>
+            <Text style={styles.title}>{session ? formatDateTimeLocale(session.startedAt, i18n.language) : t('workoutDetail.completedSession')}</Text>
+            <Text style={styles.subtitle}>{t('workoutDetail.readonlyHint')}</Text>
+          </View>
 
-        <View style={styles.metricsRow}>
-          <MetricCard label={t('common.duration')} value={formatDurationLocale(summary.durationSeconds, i18n.language)} color={colors.primary} />
-          <MetricCard label={t('common.complete')} value={`${Math.round(summary.completionRate * 100)}`} unit="%" color={colors.success} />
-          <MetricCard label={t('common.volume')} value={`${Math.round(summary.totalVolume)}`} unit="kg" color={colors.textPrimary} />
-        </View>
+          <View style={styles.metricsRow}>
+            <MetricCard label={t('common.duration')} value={formatDurationLocale(summary.durationSeconds, i18n.language)} color={theme.primary} />
+            <MetricCard label={t('common.complete')} value={`${Math.round(summary.completionRate * 100)}`} unit="%" color={theme.success} />
+            <MetricCard label={t('common.volume')} value={`${Math.round(summary.totalVolume)}`} unit="kg" color={theme.textPrimary} />
+          </View>
 
-        {isCompleted && (
-          <Button
-            title={isEditing ? t('common.done') : t('workout.edit')}
-            variant={isEditing ? 'primary' : 'secondary'}
-            onPress={async () => {
-              if (isEditing && db && session) {
-                try {
-                  await updateWorkoutSession(db, session.id, {
-                    completionRate: summary.completionRate,
-                    totalVolume: summary.totalVolume,
-                  });
-                } catch (error) {
-                  showError(error);
-                  return;
+          {isCompleted && (
+            <Button
+              title={isEditing ? t('common.done') : t('workout.edit')}
+              variant={isEditing ? 'primary' : 'secondary'}
+              onPress={async () => {
+                if (isEditing && db && session) {
+                  try {
+                    await updateWorkoutSession(db, session.id, {
+                      completionRate: summary.completionRate,
+                      totalVolume: summary.totalVolume,
+                    });
+                  } catch (error) {
+                    showError(error);
+                    return;
+                  }
                 }
-              }
-              setIsEditing(!isEditing);
-              setShowPicker(false);
-            }}
-            fullWidth
+                setIsEditing(!isEditing);
+                setShowPicker(false);
+              }}
+              fullWidth
+            />
+          )}
+
+          <SectionHeader
+            title={t('workout.exercises')}
+            action={isEditing ? { text: showPicker ? t('common.close') : t('common.add'), onPress: () => setShowPicker((v) => !v) } : undefined}
           />
-        )}
 
-        <SectionHeader
-          title={t('workout.exercises')}
-          action={isEditing ? { text: showPicker ? t('common.close') : t('common.add'), onPress: () => setShowPicker((v) => !v) } : undefined}
-        />
+          {exercises.length > 0 ? (
+            exercises.map((workoutExercise) => {
+              const completed = workoutExercise.sets.filter((set) => set.completed).length;
+              const rpeRequired = isMainLiftRole(workoutExercise.exercise.role);
+              const isZh = i18n.language?.startsWith('zh');
+              const roleLabel = isZh
+                ? ({ competition: '主项', variation: '变式', accessory: '辅助' }[workoutExercise.exercise.role] ?? workoutExercise.exercise.role)
+                : workoutExercise.exercise.role;
+              const familyLabel = isZh
+                ? ({
+                    squat: '深蹲',
+                    bench: '卧推',
+                    deadlift: '硬拉',
+                    upper: '上肢',
+                    lower: '下肢',
+                    back: '背部',
+                    push: '推举',
+                    pull: '拉类',
+                    core: '核心',
+                    accessory: '辅助',
+                  }[workoutExercise.exercise.liftFamily] ?? workoutExercise.exercise.liftFamily)
+                : workoutExercise.exercise.liftFamily;
+              return (
+                <ExerciseCard
+                  key={workoutExercise.id}
+                  exerciseNameEn={workoutExercise.exercise.nameEn}
+                  exerciseNameZh={workoutExercise.exercise.nameZh}
+                  category={workoutExercise.exercise.category}
+                  muscleGroups={workoutExercise.exercise.muscleGroups}
+                  plannedSummary={`${roleLabel} · ${familyLabel}`}
+                  progress={`${completed}/${workoutExercise.sets.length}`}
+                  isExpanded={expandedIds.has(workoutExercise.id)}
+                  onToggle={() => toggleExpanded(workoutExercise.id)}
+                >
+                  {isEditing ? (
+                    <>
+                      <Pressable
+                        onPress={() => handleRemoveExercise(workoutExercise.id, workoutExercise.exercise.nameEn)}
+                        style={styles.deleteExerciseBtn}
+                        accessibilityLabel={t('workoutRecording.deleteExercise', { name: workoutExercise.exercise.nameEn })}
+                      >
+                        <Text style={styles.deleteExerciseText}>{t('workout.removeExercise')}</Text>
+                      </Pressable>
 
-        {exercises.length > 0 ? (
-          exercises.map((workoutExercise) => {
-            const completed = workoutExercise.sets.filter((set) => set.completed).length;
-            const rpeRequired = isMainLiftRole(workoutExercise.exercise.role);
-            const isZh = i18n.language?.startsWith('zh');
-            const roleLabel = isZh
-              ? ({ competition: '主项', variation: '变式', accessory: '辅助' }[workoutExercise.exercise.role] ?? workoutExercise.exercise.role)
-              : workoutExercise.exercise.role;
-            const familyLabel = isZh
-              ? ({
-                  squat: '深蹲',
-                  bench: '卧推',
-                  deadlift: '硬拉',
-                  upper: '上肢',
-                  lower: '下肢',
-                  back: '背部',
-                  push: '推举',
-                  pull: '拉类',
-                  core: '核心',
-                  accessory: '辅助',
-                }[workoutExercise.exercise.liftFamily] ?? workoutExercise.exercise.liftFamily)
-              : workoutExercise.exercise.liftFamily;
-            return (
-              <ExerciseCard
-                key={workoutExercise.id}
-                exerciseNameEn={workoutExercise.exercise.nameEn}
-                exerciseNameZh={workoutExercise.exercise.nameZh}
-                category={workoutExercise.exercise.category}
-                muscleGroups={workoutExercise.exercise.muscleGroups}
-                plannedSummary={`${roleLabel} · ${familyLabel}`}
-                progress={`${completed}/${workoutExercise.sets.length}`}
-                isExpanded={expandedIds.has(workoutExercise.id)}
-                onToggle={() => toggleExpanded(workoutExercise.id)}
-              >
-                {isEditing ? (
-                  <>
-                    <Pressable
-                      onPress={() => handleRemoveExercise(workoutExercise.id, workoutExercise.exercise.nameEn)}
-                      style={styles.deleteExerciseBtn}
-                      accessibilityLabel={t('workoutRecording.deleteExercise', { name: workoutExercise.exercise.nameEn })}
-                    >
-                      <Text style={styles.deleteExerciseText}>{t('workout.removeExercise')}</Text>
-                    </Pressable>
-
-                    {workoutExercise.sets.map((set) => (
-                      <View key={set.id} style={styles.editSetBlock}>
-                        <View style={styles.editSetRow}>
-                          <View style={{ flex: 1 }}>
-                            <SetInput
-                              setNumber={set.setNumber}
-                              setLabel={set.setLabel}
-                              plannedWeight={set.plannedWeight}
-                              plannedReps={set.plannedReps}
-                              plannedRepRange={set.plannedRepRange}
-                              plannedRpe={set.plannedRpe}
-                              plannedPercent={set.plannedPercent}
-                              plannedNotes={set.notes}
-                              actualWeight={set.actualWeight ?? null}
-                              actualReps={set.actualReps ?? null}
-                              actualRpe={set.actualRpe ?? null}
-                              completed={set.completed}
-                              isWarmup={set.isWarmup}
-                              rpeRequired={rpeRequired}
-                              onUpdate={(field, value) => void handleSetUpdate(set, field, value, rpeRequired)}
-                            />
+                      {workoutExercise.sets.map((set) => (
+                        <View key={set.id} style={styles.editSetBlock}>
+                          <View style={styles.editSetRow}>
+                            <View style={{ flex: 1 }}>
+                              <SetInput
+                                setNumber={set.setNumber}
+                                setLabel={set.setLabel}
+                                plannedWeight={set.plannedWeight}
+                                plannedReps={set.plannedReps}
+                                plannedRepRange={set.plannedRepRange}
+                                plannedRpe={set.plannedRpe}
+                                plannedPercent={set.plannedPercent}
+                                plannedNotes={set.notes}
+                                actualWeight={set.actualWeight ?? null}
+                                actualReps={set.actualReps ?? null}
+                                actualRpe={set.actualRpe ?? null}
+                                completed={set.completed}
+                                isWarmup={set.isWarmup}
+                                rpeRequired={rpeRequired}
+                                onUpdate={(field, value) => void handleSetUpdate(set, field, value, rpeRequired)}
+                              />
+                            </View>
+                            <Pressable
+                              onPress={() => handleRemoveSet(workoutExercise.id, set.id, set.setNumber)}
+                              style={styles.deleteSetBtn}
+                              accessibilityLabel={t('workoutRecording.deleteSet', { number: set.setNumber })}
+                            >
+                              <Text style={styles.deleteSetText}>×</Text>
+                            </Pressable>
                           </View>
-                          <Pressable
-                            onPress={() => handleRemoveSet(workoutExercise.id, set.id, set.setNumber)}
-                            style={styles.deleteSetBtn}
-                            accessibilityLabel={t('workoutRecording.deleteSet', { number: set.setNumber })}
-                          >
-                            <Text style={styles.deleteSetText}>×</Text>
-                          </Pressable>
+                          <RpeSelector
+                            value={set.actualRpe ?? null}
+                            required={rpeRequired}
+                            onChange={(rpe) => void handleRpeChange(set.id, rpe)}
+                          />
                         </View>
-                        <RpeSelector
-                          value={set.actualRpe ?? null}
-                          required={rpeRequired}
-                          onChange={(rpe) => void handleRpeChange(set.id, rpe)}
-                        />
-                      </View>
-                    ))}
+                      ))}
 
-                    <Button
-                      title={t('workout.addSet')}
-                      onPress={() => void handleAddSet(workoutExercise.id)}
-                      variant="secondary"
-                      size="md"
-                      disabled={!db}
-                      fullWidth
-                    />
-                  </>
-                ) : (
-                  <>
-                    {workoutExercise.notes ? <Text style={styles.notes}>{t('common.notes')}: {workoutExercise.notes}</Text> : null}
-                    {workoutExercise.sets.map((set) => (
-                      <View key={set.id}>
-                        <ReadOnlySetRow set={set} />
-                        {set.notes ? <Text style={styles.setNotes}>{t('workoutDetail.setNote')} {set.notes}</Text> : null}
-                      </View>
-                    ))}
-                  </>
-                )}
-              </ExerciseCard>
-            );
-          })
-        ) : (
-          <Card variant="outlined" style={styles.card}>
-            <Text style={styles.empty}>{t('workoutDetail.noExerciseData')}</Text>
-          </Card>
-        )}
-        {isEditing && showPicker && <ExercisePickerModal onSelect={() => setShowPicker(false)} />}
-
-        {session?.notes ? (
-          <>
-            <SectionHeader title={t('workout.sessionNotes')} />
-            <Card style={styles.card}>
-              <Text style={styles.notes}>{session.notes}</Text>
+                      <Button
+                        title={t('workout.addSet')}
+                        onPress={() => void handleAddSet(workoutExercise.id)}
+                        variant="secondary"
+                        size="md"
+                        disabled={!db}
+                        fullWidth
+                      />
+                    </>
+                  ) : (
+                    <>
+                      {workoutExercise.notes ? <Text style={styles.notes}>{t('common.notes')}: {workoutExercise.notes}</Text> : null}
+                      {workoutExercise.sets.map((set) => (
+                        <View key={set.id}>
+                          <ReadOnlySetRow set={set} />
+                          {set.notes ? <Text style={styles.setNotes}>{t('workoutDetail.setNote')} {set.notes}</Text> : null}
+                        </View>
+                      ))}
+                    </>
+                  )}
+                </ExerciseCard>
+              );
+            })
+          ) : (
+            <Card variant="outlined" style={styles.card}>
+              <Text style={styles.empty}>{t('workoutDetail.noExerciseData')}</Text>
             </Card>
-          </>
-        ) : null}
+          )}
+          {isEditing && showPicker && <ExercisePickerModal onSelect={() => setShowPicker(false)} />}
 
-        <Button title={t('workout.viewSummary')} variant="secondary" onPress={() => session && router.push(`/workout/${session.id}/summary` as Href)} />
-        <Button title={t('common.done')} onPress={() => router.replace('/(tabs)/calendar')} />
-      </ScrollView>
-    </SafeAreaView>
+          {session?.notes ? (
+            <>
+              <SectionHeader title={t('workout.sessionNotes')} />
+              <Card style={styles.card}>
+                <Text style={styles.notes}>{session.notes}</Text>
+              </Card>
+            </>
+          ) : null}
+
+          <Button title={t('workout.viewSummary')} variant="secondary" onPress={() => session && router.push(`/workout/${session.id}/summary` as Href)} />
+          <Button title={t('common.done')} onPress={() => router.replace('/(tabs)/calendar')} />
+        </ScrollView>
+      </SafeAreaView>
+    </GeminiBackdrop>
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset, gap: spacing.md },
-  backBtn: { alignSelf: 'flex-start', paddingVertical: spacing.sm },
-  backBtnText: { ...typography.callout, color: colors.primary, fontWeight: '600' },
-  hero: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
-  eyebrow: { ...typography.footnote, color: colors.success, fontWeight: '700', textTransform: 'uppercase' },
-  title: { ...typography.title2, color: colors.textPrimary, marginTop: spacing.sm },
-  subtitle: { ...typography.body, color: colors.textSecondary, marginTop: spacing.sm, lineHeight: 22 },
-  metricsRow: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between', minWidth: 0 },
-  card: { gap: spacing.sm },
-  setRow: { flexDirection: 'row', alignItems: 'center', borderBottomColor: colors.borderLight, borderBottomWidth: 1, gap: spacing.sm, paddingVertical: spacing.sm },
-  warmupRow: { opacity: 0.7 },
-  setNumber: { ...typography.footnote, color: colors.textSecondary, textAlign: 'center', width: 20 },
-  setCell: { alignItems: 'center', flex: 1 },
-  setLabel: { ...typography.caption, color: colors.textTertiary },
-  setValue: { ...typography.callout, color: colors.textPrimary, marginTop: 2 },
-  plannedValue: { ...typography.caption, color: colors.textTertiary, marginTop: 2 },
-  notes: { ...typography.callout, color: colors.textPrimary, lineHeight: 20 },
-  setNotes: { ...typography.caption, color: colors.textSecondary, lineHeight: 18, paddingBottom: spacing.xs, paddingLeft: spacing.xl },
-  empty: { ...typography.callout, color: colors.textSecondary, lineHeight: 20 },
-  // Edit mode styles
-  deleteExerciseBtn: { alignSelf: 'flex-start', marginBottom: spacing.sm, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radius.full, backgroundColor: colors.dangerSoft },
-  deleteExerciseText: { ...typography.footnote, color: colors.danger, fontWeight: '700' },
-  editSetBlock: { marginBottom: spacing.sm },
-  editSetRow: { flexDirection: 'row', alignItems: 'center' },
-  deleteSetBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginLeft: spacing.xs },
-  deleteSetText: { fontSize: 20, color: colors.danger, fontWeight: '700' },
-});
+function createStyles(theme: ColorPalette) {
+  return StyleSheet.create({
+    safeArea: { flex: 1, backgroundColor: 'transparent' },
+    content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset, gap: spacing.md },
+    backBtn: { alignSelf: 'flex-start', paddingVertical: spacing.sm },
+    backBtnText: { ...typography.callout, color: theme.primary, fontWeight: '600' },
+    hero: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
+    eyebrow: { ...typography.footnote, color: theme.success, fontWeight: '700', textTransform: 'uppercase' },
+    title: { ...typography.title2, color: theme.textPrimary, marginTop: spacing.sm },
+    subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.sm, lineHeight: 22 },
+    metricsRow: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between', minWidth: 0 },
+    card: { gap: spacing.sm },
+    setRow: { flexDirection: 'row', alignItems: 'center', borderBottomColor: theme.borderLight, borderBottomWidth: 1, gap: spacing.sm, paddingVertical: spacing.sm },
+    warmupRow: { opacity: 0.7 },
+    setNumber: { ...typography.footnote, color: theme.textSecondary, textAlign: 'center', width: 20 },
+    setCell: { alignItems: 'center', flex: 1 },
+    setLabel: { ...typography.caption, color: theme.textTertiary },
+    setValue: { ...typography.callout, color: theme.textPrimary, marginTop: 2 },
+    plannedValue: { ...typography.caption, color: theme.textTertiary, marginTop: 2 },
+    notes: { ...typography.callout, color: theme.textPrimary, lineHeight: 20 },
+    setNotes: { ...typography.caption, color: theme.textSecondary, lineHeight: 18, paddingBottom: spacing.xs, paddingLeft: spacing.xl },
+    empty: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
+    // Edit mode styles
+    deleteExerciseBtn: { alignSelf: 'flex-start', marginBottom: spacing.sm, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radius.full, backgroundColor: theme.dangerSoft },
+    deleteExerciseText: { ...typography.footnote, color: theme.danger, fontWeight: '700' },
+    editSetBlock: { marginBottom: spacing.sm },
+    editSetRow: { flexDirection: 'row', alignItems: 'center' },
+    deleteSetBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginLeft: spacing.xs },
+    deleteSetText: { fontSize: 20, color: theme.danger, fontWeight: '700' },
+  });
+}

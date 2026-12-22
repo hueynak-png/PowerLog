@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,7 +10,7 @@ import { WorkoutRecordingScreen } from '@/src/features/workout/WorkoutRecordingS
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useTimerStore } from '@/src/stores/useTimerStore';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 
@@ -26,6 +26,8 @@ export default function WorkoutSessionScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
   const { t } = useTranslation();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
 
   useEffect(() => {
     if (!db) {
@@ -75,7 +77,7 @@ export default function WorkoutSessionScreen() {
   if (isLoading || !db) {
     return (
       <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.centered}>
-        <ActivityIndicator color={colors.primary} />
+        <ActivityIndicator color={theme.primary} />
         <Text style={styles.loadingText}>{t('route.loadingWorkout')}</Text>
       </SafeAreaView>
     );
@@ -88,7 +90,7 @@ export default function WorkoutSessionScreen() {
         <View style={styles.errorAction}>
           <Button
             onPress={() => router.replace('/')}
-            title={t('route.goHome', 'Go Home')}
+            title={t('route.goToHome')}
           />
         </View>
       </SafeAreaView>
@@ -102,8 +104,10 @@ export default function WorkoutSessionScreen() {
   return <WorkoutRecordingScreen />;
 }
 
-const styles = StyleSheet.create({
-  centered: { alignItems: 'center', backgroundColor: colors.background, flex: 1, justifyContent: 'center', padding: spacing.lg },
-  errorAction: { marginTop: spacing.lg },
-  loadingText: { ...typography.callout, color: colors.textSecondary, marginTop: spacing.md, textAlign: 'center' },
-});
+function createStyles(theme: ColorPalette) {
+  return StyleSheet.create({
+    centered: { alignItems: 'center', backgroundColor: theme.background, flex: 1, justifyContent: 'center', padding: spacing.lg },
+    errorAction: { marginTop: spacing.lg },
+    loadingText: { ...typography.callout, color: theme.textSecondary, marginTop: spacing.md, textAlign: 'center' },
+  });
+}

@@ -808,8 +808,8 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
             />
 
             <Button
-              title="查看本机恢复点 (/recovery)"
-              onPress={() => router.push('/recovery' as Href)}
+              title="查看本机恢复点"
+              onPress={() => router.push('/recovery?from=settings' as Href)}
               variant="secondary"
               size="md"
               fullWidth

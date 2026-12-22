@@ -1006,7 +1006,7 @@ export function HomeDashboard() {
             </Pressable>
 
             <Pressable
-              onPress={() => router.push('/recovery')}
+              onPress={() => router.push('/recovery?from=home' as Href)}
               style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
               accessibilityRole="button"
             >
@@ -1020,7 +1020,9 @@ export function HomeDashboard() {
                 <Text style={styles.quickLabel}>{isZh ? '恢复与备份' : 'Recovery & Backup'}</Text>
                 <Text style={styles.quickCopy} numberOfLines={2}>
                   {cycle
-                    ? `${t('programOpts.week')} ${cycle.currentWeek} · Day ${cycle.currentDay} · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
+                    ? isZh
+                      ? `第 ${cycle.currentWeek} 周 · 第 ${cycle.currentDay} 天 · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
+                      : `Week ${cycle.currentWeek} · Day ${cycle.currentDay} · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
                     : isZh
                       ? '云端快照与状态保护'
                       : 'Cloud snapshots & data safety'}

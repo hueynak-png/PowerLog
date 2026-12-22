@@ -122,7 +122,7 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
       <SafeAreaView style={styles.safeArea}>
         <ModalHeaderBar
           kicker={t('program.aiProgramGenerator')}
-          title={t('program.generateProgram')}
+          title={t('programOpts.configureCycle')}
           cancelLabel={t('common.cancel')}
           onClose={props.onClose}
           styles={styles}

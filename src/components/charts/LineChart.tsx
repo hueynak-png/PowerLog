@@ -22,6 +22,13 @@ interface LineChartProps {
   emptyMessage?: string;
 }
 
+function formatYAxisValue(val: number, unit: string): string {
+  if (Math.abs(val) >= 10000) {
+    return `${Number((val / 1000).toFixed(1))}k`;
+  }
+  return `${Math.round(val)}${unit}`;
+}
+
 export function LineChart({ data, title, color, height = 160, unit = '', emptyMessage }: LineChartProps) {
   const { t } = useTranslation();
   const theme = useThemeColors();
@@ -46,7 +53,7 @@ export function LineChart({ data, title, color, height = 160, unit = '', emptyMe
     );
   }
 
-  const padding = { top: 20, right: 16, bottom: 30, left: 40 };
+  const padding = { top: 20, right: 16, bottom: 30, left: 50 };
   const width = 320;
   const chartW = width - padding.left - padding.right;
   const chartH = height - padding.top - padding.bottom;
@@ -69,12 +76,16 @@ export function LineChart({ data, title, color, height = 160, unit = '', emptyMe
   const baselineY = padding.top + chartH;
   const areaPoints = `${points[0].x},${baselineY} ${polylinePoints} ${lastPoint.x},${baselineY}`;
 
+  const formattedHeaderValue = Math.abs(lastPoint.value) >= 1000
+    ? Math.round(lastPoint.value).toLocaleString()
+    : `${Math.round(lastPoint.value)}`;
+
   return (
     <View style={styles.container}>
       <View style={styles.headerRow}>
         <Text style={[styles.title, { color: theme.textPrimary }]}>{title}</Text>
         <Text style={[styles.badge, { color: resolvedColor, backgroundColor: theme.surfaceMuted }]}>
-          {Math.round(lastPoint.value)}{unit}
+          {formattedHeaderValue}{unit}
         </Text>
       </View>
       <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
@@ -95,17 +106,17 @@ export function LineChart({ data, title, color, height = 160, unit = '', emptyMe
         <Line x1={padding.left} y1={padding.top + chartH / 2} x2={padding.left + chartW} y2={padding.top + chartH / 2} stroke={theme.divider} strokeWidth={1} strokeDasharray="4 6" />
         {/* Y axis labels */}
         {maxVal === minVal ? (
-          <SvgText x={padding.left - 4} y={padding.top + chartH / 2 + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
-            {Math.round(maxVal)}{unit}
+          <SvgText x={padding.left - 6} y={padding.top + chartH / 2 + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
+            {formatYAxisValue(maxVal, unit)}
           </SvgText>
         ) : (
           <>
-            <SvgText x={padding.left - 4} y={padding.top + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
-              {Math.round(maxVal)}{unit}
+            <SvgText x={padding.left - 6} y={padding.top + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
+              {formatYAxisValue(maxVal, unit)}
             </SvgText>
             {Math.round(minVal) !== Math.round(maxVal) && (
-              <SvgText x={padding.left - 4} y={padding.top + chartH + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
-                {Math.round(minVal)}{unit}
+              <SvgText x={padding.left - 6} y={padding.top + chartH + 4} fontSize={10} fill={theme.textTertiary} textAnchor="end">
+                {formatYAxisValue(minVal, unit)}
               </SvgText>
             )}
           </>
@@ -138,9 +149,11 @@ export function LineChart({ data, title, color, height = 160, unit = '', emptyMe
           </>
         )}
       </Svg>
-      <Text style={[styles.latest, { color: theme.textSecondary }]}>
-        {t('chart.latestSample', { label: data[data.length - 1].label })}
-      </Text>
+      {data.length > 1 && (
+        <Text style={[styles.latest, { color: theme.textSecondary }]}>
+          {t('chart.latestSample', { label: data[data.length - 1].label })}
+        </Text>
+      )}
     </View>
   );
 }

@@ -545,8 +545,7 @@ export function CalendarScreen() {
                     >
                       <Text style={styles.workoutTime}>{sd.programName}</Text>
                       <Text style={styles.workoutMeta}>
-                        第 {sd.weekNumber} 周第 {sd.dayNumber} 天 · {sd.title}
-                        {sd.exerciseCount > 0 ? ` · ${sd.exerciseCount} 个动作` : ''}
+                        {`第 ${sd.weekNumber} 周 · 第 ${sd.dayNumber} 天 · ${sd.title}${sd.exerciseCount > 0 ? ` · ${sd.exerciseCount} 个动作` : ''}`}
                       </Text>
                       {sd.mainFocus && <Text style={styles.workoutMeta}>{sd.mainFocus}</Text>}
                       {sd.estimatedDuration && <Text style={styles.workoutMeta}>约 {sd.estimatedDuration} 分钟</Text>}

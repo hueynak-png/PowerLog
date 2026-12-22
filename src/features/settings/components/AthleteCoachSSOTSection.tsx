@@ -33,12 +33,6 @@ const PROFILE_FIELDS: ReadonlyArray<{ key: ProfileTextFieldKey; label: string }>
   { key: 'rpeDeloadRules', label: 'RPE 锚点与反应式减载规则' },
 ];
 
-function snippet(value: string, maxLength: number): string {
-  const normalized = value.trim().replace(/\s+/g, ' ');
-  if (!normalized) return '未填写';
-  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}…` : normalized;
-}
-
 export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoachSSOTSectionProps) {
   const colors = useThemeColors();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -62,8 +56,6 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
     [profile.blacklistExercises],
   );
 
-  const rpeSnippet = useMemo(() => snippet(profile.rpeDeloadRules, 56), [profile.rpeDeloadRules]);
-
   const handleFieldChange = (key: ProfileTextFieldKey, value: string): void => {
     setProfile((prev) => ({ ...prev, [key]: value }));
     setSavedMessage(null);
@@ -78,13 +70,13 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
   const handleSave = (): void => {
     const saved = saveAthleteCoachProfile(profile);
     setProfile(saved);
-    setSavedMessage('SSOT 档案已保存，后续排课与周报立即生效');
+    setSavedMessage('教练档案已保存，后续排课与周报立即生效');
   };
 
   const handleReset = (): void => {
     const reset = resetAthleteCoachProfile();
     setProfile(reset);
-    setSavedMessage('已恢复 Config.csv 默认档案');
+    setSavedMessage('已恢复默认教练档案');
   };
 
   const handleImport = async (): Promise<void> => {
@@ -116,7 +108,7 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
     <View style={{ gap: spacing.sm }}>
       <CollapsibleSettingsCard
         title="AI 教练档案与伤病红线"
-        summary={`禁用黑名单 ${blacklistCount} 项 · ${rpeSnippet}`}
+        summary={`禁用黑名单 ${blacklistCount} 项 · RPE 锚点与减载规则`}
         badge={profile.enabled ? '已启用' : '已暂停'}
         badgeTone={profile.enabled ? 'success' : 'default'}
       >
@@ -148,8 +140,8 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
         </View>
 
         <View style={styles.actions}>
-          <Button title="保存 SSOT 档案" onPress={handleSave} variant="primary" size="md" />
-          <Button title="恢复 Config.csv 默认" onPress={handleReset} variant="ghost" size="sm" />
+          <Button title="保存教练档案" onPress={handleSave} variant="primary" size="md" />
+          <Button title="恢复默认档案" onPress={handleReset} variant="ghost" size="sm" />
         </View>
 
         {savedMessage ? <Text style={styles.successMessage}>{savedMessage}</Text> : null}
@@ -157,16 +149,15 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
 
       <CollapsibleSettingsCard
         title="原表格迁移与初始接管"
-        summary="Config 档案 · V2 周期（W20–W23）· W19 记录"
-        badge="幂等导入"
+        summary="导入档案、V2 周期与 W19 记录"
+        badge="可重复导入"
         badgeTone="default"
       >
         <Text style={styles.description}>
-          幂等导入（重复点击不会产生重复记录）：写入体重 90kg、三大项参考 1RM（185/140/240）、激活 V2
-          减脂保强度三日周期（从 W20 减载磨合开始）并补录 W19 三次收官训练。
+          可安全重复导入（不会产生重复记录）：写入体重 90kg、三大项参考 1RM（185/140/240）、激活 V2 减脂保强度三日周期（从 W20 减载磨合开始）并补录 W19 三次收官训练。
         </Text>
         <Button
-          title="一键导入 Config + V2 周期 + W19 记录"
+          title="一键导入档案、V2 周期与 W19 记录"
           onPress={handleImport}
           loading={importing}
           disabled={!db || importing}

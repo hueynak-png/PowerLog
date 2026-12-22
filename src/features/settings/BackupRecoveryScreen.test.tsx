@@ -2,6 +2,7 @@ import { render, waitFor } from '@testing-library/react-native';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({}),
+  useLocalSearchParams: () => ({}),
 }));
 
 jest.mock('react-i18next', () => ({

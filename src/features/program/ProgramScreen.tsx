@@ -500,7 +500,7 @@ export function ProgramScreen() {
                     >
                       <View style={[styles.dayPill, isCurrentDay && styles.dayPillCurrent]}>
                         <Text style={[styles.dayPillText, isCurrentDay && styles.dayPillTextCurrent]}>
-                          Day {day.dayNumber}
+                          D{day.dayNumber}
                         </Text>
                       </View>
                       <View style={styles.dayRowMain}>
@@ -560,21 +560,40 @@ export function ProgramScreen() {
             <Text style={styles.emptyText}>{t('programOpts.noSavedPrograms')}</Text>
           </Card>
         ) : (
-          programs.map((program) => (
+          programs.map((program) => {
+            const sourceLabelMap: Record<string, string> = {
+              imported_excel: 'Excel 导入',
+              imported_text: '文本导入',
+              ai_generated: 'AI 生成',
+              manual: '手动创建',
+            };
+            const sourceLabel = sourceLabelMap[program.source] ?? program.source.replace(/_/g, ' ');
+            const isSeedProgram = program.id.startsWith('seed-program-');
+            const localizedGoal = program.goal
+              ? isSeedProgram
+                ? t(`seedPrograms.${program.id}.goal`)
+                : ['strength', 'hypertrophy', 'powerbuilding', 'maintenance'].includes(program.goal.toLowerCase())
+                  ? t(`program.${program.goal.toLowerCase()}`)
+                  : program.goal
+              : null;
+            const typeLabel = t(`program.${program.type}`);
+            const showGoal = Boolean(localizedGoal && localizedGoal.trim() !== typeLabel.trim());
+
+            return (
             <Card key={program.id} testID={program.id === 'seed-program-brad-full-cycle' ? 'brad-excel-card' : undefined} style={styles.card} variant="outlined">
               <View style={styles.cardTopRow}>
-                <Text style={styles.cardKicker}>{program.source === 'imported_excel' ? 'Excel 导入' : program.source === 'manual' ? '手动创建' : program.source.replace('_', ' ')}</Text>
+                <Text style={styles.cardKicker}>{sourceLabel}</Text>
                 <Text style={styles.statusPill}>{program.durationWeeks} {t('programOpts.weeks')}</Text>
               </View>
-              <Text style={styles.programName}>{program.id.startsWith('seed-program-') ? t(`seedPrograms.${program.id}.name`) : program.name}</Text>
+              <Text style={styles.programName}>{isSeedProgram ? t(`seedPrograms.${program.id}.name`) : program.name}</Text>
               <Text style={styles.programMeta}>
-                {t(`program.${program.type}`)}
+                {typeLabel}
               </Text>
-              {program.goal && (
-                <Text style={styles.programGoal}>{program.id.startsWith('seed-program-') ? t(`seedPrograms.${program.id}.goal`) : program.goal}</Text>
+              {showGoal && localizedGoal && (
+                <Text style={styles.programGoal}>{localizedGoal}</Text>
               )}
               {program.description && (
-                <Text style={styles.programDesc}>{program.id.startsWith('seed-program-') ? t(`seedPrograms.${program.id}.description`) : program.description}</Text>
+                <Text style={styles.programDesc}>{isSeedProgram ? t(`seedPrograms.${program.id}.description`) : program.description}</Text>
               )}
               <View style={styles.programActions}>
                 {cycle?.programId === program.id ? (
@@ -596,7 +615,8 @@ export function ProgramScreen() {
                 />
               </View>
             </Card>
-          ))
+            );
+          })
         )}
       </ScrollView>
 
