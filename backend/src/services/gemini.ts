@@ -20,8 +20,8 @@ export interface AIProvider {
   ): Promise<AIResponse>;
 }
 
-export const DEFAULT_GEMINI_PRO_MODEL = 'gemini-3.1-pro-preview';
-export const DEFAULT_GEMINI_FLASH_MODEL = 'gemini-flash-latest';
+export const DEFAULT_GEMINI_PRO_MODEL = 'gemini-helium';
+export const DEFAULT_GEMINI_FLASH_MODEL = 'gemini-helium';
 const DEFAULT_GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export interface GeminiProviderConfig {

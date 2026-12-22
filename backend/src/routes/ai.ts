@@ -19,7 +19,7 @@ const createFlashProvider = (apiKey: string, env: Env) =>
   createGeminiProvider(apiKey, {
     baseUrl: env.GEMINI_API_BASE_URL,
     model: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
-    fallbackModels: ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'],
+    fallbackModels: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.1-pro-preview'],
     tier: 'flash',
   });
 
@@ -28,7 +28,7 @@ const createProProvider = (apiKey: string, env: Env) =>
     baseUrl: env.GEMINI_API_BASE_URL,
     model: env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
     fallbackModel: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
-    fallbackModels: ['gemini-pro-latest', 'gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3-flash-preview'],
+    fallbackModels: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.1-pro-preview'],
     tier: 'pro',
     timeoutMs: 90_000,
   });

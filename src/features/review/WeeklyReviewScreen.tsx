@@ -15,7 +15,7 @@ import {
 } from '@/src/repositories';
 import { getWorkoutsByDateRange } from '@/src/repositories/workoutRepository';
 import { getBodyweightByDateRange } from '@/src/repositories/analyticsRepository';
-import { getWorkoutExercises, getWorkoutSets } from '@/src/repositories';
+import { getAllExercises, getWorkoutExercises, getWorkoutSets } from '@/src/repositories';
 import { isAIConfigured, requestWeeklyReview, type WeeklyReviewResponse } from '@/src/services/aiService';
 import type { WeeklyReview } from '@/src/domain/types';
 import { spacing, typography } from '@/src/theme';
@@ -94,28 +94,39 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         return;
       }
 
+      const allExercises = await getAllExercises(db);
+      const exerciseById = new Map(allExercises.map((item) => [item.id, item]));
+
       const sessions = await Promise.all(workouts.map(async (w) => {
         const exercises = await getWorkoutExercises(db, w.id);
         const mainLifts: Array<{ nameEn: string; nameZh: string; topWeight: number; topReps: number; avgRpe: number }> = [];
 
-        for (const ex of exercises.slice(0, 3)) {
+        for (const ex of exercises) {
           const sets = await getWorkoutSets(db, ex.id);
-          const completed = sets.filter((s) => s.completed && s.actualWeight && s.actualReps);
+          const completed = sets.filter((s) => s.completed && !s.isWarmup && s.actualWeight && s.actualReps);
           if (completed.length === 0) continue;
           const topSet = completed.reduce((a, b) => ((a.actualWeight ?? 0) > (b.actualWeight ?? 0) ? a : b));
-          const avgRpe = completed.reduce((sum, s) => sum + (s.actualRpe ?? 0), 0) / completed.length;
+          const rpeSets = completed.filter((s) => typeof s.actualRpe === 'number' && s.actualRpe > 0);
+          const avgRpe =
+            rpeSets.length > 0
+              ? rpeSets.reduce((sum, s) => sum + (s.actualRpe ?? 0), 0) / rpeSets.length
+              : 0;
+          const exerciseMeta = exerciseById.get(ex.exerciseId);
           mainLifts.push({
-            nameEn: ex.exerciseId, nameZh: ex.exerciseId,
-            topWeight: topSet.actualWeight ?? 0, topReps: topSet.actualReps ?? 0,
+            nameEn: exerciseMeta?.nameEn ?? ex.exerciseId,
+            nameZh: exerciseMeta?.nameZh || exerciseMeta?.nameEn || ex.exerciseId,
+            topWeight: topSet.actualWeight ?? 0,
+            topReps: topSet.actualReps ?? 0,
             avgRpe: Math.round(avgRpe * 10) / 10,
           });
         }
 
+        const rawCompletion = w.completionRate ?? 0;
         return {
           date: w.date,
           durationSeconds: w.durationSeconds ?? 0,
           totalVolume: w.totalVolume ?? 0,
-          completionRate: w.completionRate ?? 0,
+          completionRate: rawCompletion > 1 ? rawCompletion / 100 : rawCompletion,
           mainLifts,
         };
       }));

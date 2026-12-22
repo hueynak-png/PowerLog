@@ -509,11 +509,18 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
         ? theme.success
         : theme.warning;
 
+  const aiModelDisplay =
+    aiStatus == null
+      ? ''
+      : aiStatus.proModel === aiStatus.flashModel
+        ? aiStatus.proModel
+        : `${aiStatus.proModel} / ${aiStatus.flashModel}`;
+
   const aiHeadline =
     aiStatus == null
       ? 'Google AI Studio (Gemini) 代理'
       : aiStatus.configured
-        ? `已连接 · ${aiStatus.proModel} / ${aiStatus.flashModel}`
+        ? `已连接 · ${aiModelDisplay}`
         : '待配置 GEMINI_API_KEY';
 
   const showConflictBox =
@@ -537,7 +544,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
         title="AI 教练与访问安全"
         summary={
           aiStatus?.configured
-            ? `${aiStatus.proModel} / ${aiStatus.flashModel} · hueynak@gmail.com`
+            ? `${aiModelDisplay} · hueynak@gmail.com`
             : 'Google AI Studio · Cloudflare Access'
         }
         badge={aiStatus?.configured ? '已连接' : '待配置'}
