@@ -52,8 +52,5 @@ bucket_name = "powerlog-sync-snapshots-preview"
 # - CF_ACCESS_AUD                - Application Audience (AUD) Tag from Zero Trust Access
 # - CF_ACCESS_ALLOWED_EMAIL      - hueynak@gmail.com
 #
-# Optional / legacy (can be removed once Vercel is retired):
-# - AUTH_TOKEN                   - Direct Worker /ai/* bearer auth (not needed by web app)
-# - CHATGPT_SYNC_INTERNAL_SECRET - Only needed while legacy Vercel proxy is still live
-# - IRONBASE_PERSONAL_SYNC_CODE  - Legacy header fallback (not needed with Cloudflare Access)
+# Optional vars:
 # - ALLOWED_ORIGIN               - Optional comma-separated CORS allowlist in production
