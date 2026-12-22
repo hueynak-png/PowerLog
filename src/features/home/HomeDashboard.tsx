@@ -172,6 +172,7 @@ export function HomeDashboard() {
   const [todayProgramDay, setTodayProgramDay] = useState<ProgramDay | null>(null);
   const [showTodayPreview, setShowTodayPreview] = useState(false);
   const [todayTopLift, setTodayTopLift] = useState<TopPlannedLift | null>(null);
+  const [todayPlanStats, setTodayPlanStats] = useState<{ exerciseCount: number; setCount: number } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isStarting, setIsStarting] = useState(false);
   const [activeUnfinishedSession, setActiveUnfinishedSession] = useState<WorkoutSession | null>(null);
@@ -316,15 +317,38 @@ export function HomeDashboard() {
                   }
                 : null,
             );
+
+            const statsRow = await db.getFirstAsync<{ exercise_count: number; set_count: number }>(
+              `SELECT
+                 COUNT(*) AS exercise_count,
+                 COALESCE(SUM(
+                   CASE
+                     WHEN (SELECT COUNT(*) FROM planned_sets ps WHERE ps.planned_exercise_id = pe.id) > 0
+                       THEN (SELECT COUNT(*) FROM planned_sets ps WHERE ps.planned_exercise_id = pe.id)
+                     ELSE COALESCE(pe.target_sets, 0)
+                   END
+                 ), 0) AS set_count
+               FROM planned_exercises pe
+               WHERE pe.program_day_id = ?`,
+              [day.id],
+            );
+            setTodayPlanStats(
+              statsRow && statsRow.exercise_count > 0
+                ? { exerciseCount: statsRow.exercise_count, setCount: statsRow.set_count }
+                : null,
+            );
           } catch {
             setTodayTopLift(null);
+            setTodayPlanStats(null);
           }
         } else {
           setTodayTopLift(null);
+          setTodayPlanStats(null);
         }
       } else {
         setTodayProgramDay(null);
         setTodayTopLift(null);
+        setTodayPlanStats(null);
       }
 
       setTodayNutrition(nutrition);
@@ -847,12 +871,20 @@ export function HomeDashboard() {
                         : '60分'}
                     </Text>
                   </View>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
+                  <Pressable
+                    onPress={() => setShowTodayPreview(true)}
+                    style={styles.heroMiniTile}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.heroMiniLabel}>{isZh ? '今日课量' : 'Today Volume'}</Text>
                     <Text style={[styles.heroMiniValue, { color: theme.primary }]}>
-                      {sbdTotal != null ? `${sbdTotal}kg` : '—'}
+                      {todayPlanStats
+                        ? isZh
+                          ? `${todayPlanStats.exerciseCount}项·${todayPlanStats.setCount}组`
+                          : `${todayPlanStats.exerciseCount}ex·${todayPlanStats.setCount}s`
+                        : '—'}
                     </Text>
-                  </View>
+                  </Pressable>
                   <View style={styles.heroMiniTile}>
                     <Text style={styles.heroMiniLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
                     <Text style={styles.heroMiniValue}>
