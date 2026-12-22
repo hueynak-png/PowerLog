@@ -102,8 +102,11 @@ if ('serviceWorker' in navigator) {
         });
       });
     }).catch(function() {});
+    var hadController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', function() {
-      window.dispatchEvent(new Event('powerlog:update-available'));
+      if (hadController) {
+        window.dispatchEvent(new CustomEvent('powerlog:update-available'));
+      }
     });
   });
 }`;

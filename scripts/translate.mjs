@@ -79,8 +79,9 @@ Output (JSON only):`;
 
     const systemMsg = 'You are a professional translator specializing in fitness/exercise app localization from English to Simplified Chinese. Return only valid JSON output.';
 
+    let response = '';
     try {
-      const response = await callDeepSeek([
+      response = await callDeepSeek([
         { role: 'system', content: systemMsg },
         { role: 'user', content: prompt },
       ]);

@@ -1,9 +1,21 @@
 name = "powerlog-backend"
 main = "src/index.ts"
 compatibility_date = "2024-12-01"
+workers_dev = true
+routes = [
+  { pattern = "ironbase.rackhex.com", custom_domain = true }
+]
+
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+not_found_handling = "none"
 
 [vars]
 ENVIRONMENT = "production"
+CF_ACCESS_TEAM_DOMAIN = "https://polished-shape-8458.cloudflareaccess.com"
+CF_ACCESS_AUD = "783395b3c71273b6f4b7e0384cd55b7ee630befe59cf17ad7a51e70864c9ce86"
+CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com"
 
 [[d1_databases]]
 binding = "SYNC_DB"
@@ -19,6 +31,7 @@ name = "powerlog-backend-preview"
 
 [env.preview.vars]
 ENVIRONMENT = "preview"
+CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com"
 
 [[env.preview.d1_databases]]
 binding = "SYNC_DB"
@@ -29,8 +42,18 @@ database_id = "9c469939-fc85-4a70-935f-65ec3aec3b42"
 binding = "SYNC_SNAPSHOTS"
 bucket_name = "powerlog-sync-snapshots-preview"
 
-# Secrets (set via `wrangler secret put`):
-# DEEPSEEK_API_KEY
-# GPT_API_KEY
-# AUTH_TOKEN
-# CHATGPT_SYNC_INTERNAL_SECRET
+# Active Secrets (set via `wrangler secret put` in backend/):
+# 1. DEEPSEEK_API_KEY            - DeepSeek API key (all AI endpoints)
+# 2. CHATGPT_SYNC_WRITE_SECRET   - Bearer secret for ChatGPT Custom GPT Action (/api/actions/*)
+# 3. IRONBASE_SYNC_RECOVERY_KEY  - Personal cloud backup recovery key (D1 sync_keys lookup)
+#
+# Public Cloudflare Access vars (set in [vars] above):
+# - CF_ACCESS_TEAM_DOMAIN        - https://polished-shape-8458.cloudflareaccess.com
+# - CF_ACCESS_AUD                - Application Audience (AUD) Tag from Zero Trust Access
+# - CF_ACCESS_ALLOWED_EMAIL      - hueynak@gmail.com
+#
+# Optional / legacy (can be removed once Vercel is retired):
+# - AUTH_TOKEN                   - Direct Worker /ai/* bearer auth (not needed by web app)
+# - CHATGPT_SYNC_INTERNAL_SECRET - Only needed while legacy Vercel proxy is still live
+# - IRONBASE_PERSONAL_SYNC_CODE  - Legacy header fallback (not needed with Cloudflare Access)
+# - ALLOWED_ORIGIN               - Optional comma-separated CORS allowlist in production

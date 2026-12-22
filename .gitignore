@@ -33,7 +33,12 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
 .env*.local
+backend/.dev.vars
+
+# playwright debug artifacts
+.playwright-mcp/
 
 # typescript
 *.tsbuildinfo

@@ -32,22 +32,49 @@ export function SetInput({
 }: SetInputProps) {
   const { t } = useTranslation();
   const [weightText, setWeightText] = useState(actualWeight != null ? String(actualWeight) : '');
+  const [repsText, setRepsText] = useState(actualReps != null ? String(actualReps) : '');
+  const [rpeText, setRpeText] = useState(actualRpe != null ? String(actualRpe) : '');
   const weightRef = useRef<TextInput>(null);
   const repsRef = useRef<TextInput>(null);
   const rpeRef = useRef<TextInput>(null);
 
+  // Sync from props only when the parsed value actually differs, so intermediate
+  // input like "7." is never stripped while typing.
   useEffect(() => {
-    setWeightText(actualWeight != null ? String(actualWeight) : '');
+    if (weightText === '' || weightText === '.') {
+      if (actualWeight != null) setWeightText(String(actualWeight));
+    } else {
+      const parsed = Number(weightText);
+      if (!Number.isFinite(parsed) || parsed !== actualWeight) {
+        setWeightText(actualWeight != null ? String(actualWeight) : '');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actualWeight]);
 
-  const handleNum = (field: string) => (text: string) => {
-    if (text === '') {
-      onUpdate(field, null);
-      return;
+  useEffect(() => {
+    if (repsText === '') {
+      if (actualReps != null) setRepsText(String(actualReps));
+    } else {
+      const parsed = parseInt(repsText, 10);
+      if (!Number.isFinite(parsed) || parsed !== actualReps) {
+        setRepsText(actualReps != null ? String(actualReps) : '');
+      }
     }
-    const n = Number(text);
-    if (Number.isFinite(n)) onUpdate(field, n);
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actualReps]);
+
+  useEffect(() => {
+    if (rpeText === '') {
+      if (actualRpe != null) setRpeText(String(actualRpe));
+    } else {
+      const parsed = Number(rpeText);
+      if (!Number.isFinite(parsed) || parsed !== actualRpe) {
+        setRpeText(actualRpe != null ? String(actualRpe) : '');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actualRpe]);
 
   const handleWeightText = (text: string) => {
     if (!/^\d*\.?\d*$/.test(text)) return;
@@ -64,7 +91,75 @@ export function SetInput({
     if (Number.isFinite(n)) {
       onUpdate('actualWeight', n);
       setWeightText(String(n));
+    } else {
+      onUpdate('actualWeight', null);
+      setWeightText('');
     }
+  };
+
+  const handleRepsText = (text: string) => {
+    if (!/^\d*$/.test(text)) return;
+    setRepsText(text);
+    if (text === '') {
+      onUpdate('actualReps', null);
+      return;
+    }
+    const n = parseInt(text, 10);
+    if (Number.isFinite(n) && n > 0) onUpdate('actualReps', n);
+  };
+
+  const commitReps = () => {
+    if (repsText === '') {
+      onUpdate('actualReps', null);
+      setRepsText('');
+      return;
+    }
+    const n = parseInt(repsText, 10);
+    if (Number.isFinite(n) && n > 0) {
+      onUpdate('actualReps', n);
+      setRepsText(String(n));
+    } else {
+      onUpdate('actualReps', null);
+      setRepsText('');
+    }
+  };
+
+  const handleRpeText = (text: string) => {
+    if (!/^\d*\.?\d*$/.test(text)) return;
+    setRpeText(text);
+    if (text === '') {
+      onUpdate('actualRpe', null);
+      return;
+    }
+    // Wait on trailing "." or bare "." before parsing.
+    if (text === '.' || text.endsWith('.')) return;
+    const n = Number(text);
+    if (Number.isFinite(n) && n >= 1 && n <= 10) onUpdate('actualRpe', n);
+  };
+
+  const commitRpe = () => {
+    if (rpeText === '' || rpeText === '.') {
+      onUpdate('actualRpe', null);
+      setRpeText('');
+      return;
+    }
+    const n = Number(rpeText);
+    if (Number.isFinite(n)) {
+      const clamped = Math.min(10, Math.max(1, Math.round(n * 2) / 2));
+      onUpdate('actualRpe', clamped);
+      setRpeText(String(clamped));
+    } else {
+      onUpdate('actualRpe', null);
+      setRpeText('');
+    }
+  };
+
+  // Commit any pending (unblurred) text before toggling completion, so newly
+  // typed weight/reps/RPE isn't dropped.
+  const flushPendingInputs = () => {
+    commitWeight();
+    commitReps();
+    commitRpe();
   };
 
   // Build compact planned summary: e.g. "Top Set · 3 reps · 105kg · RPE 5.5 · film"
@@ -99,19 +194,19 @@ export function SetInput({
           placeholder={t('setInput.kg')} placeholderTextColor={colors.textTertiary}
           selectTextOnFocus returnKeyType="next" blurOnSubmit={false} onSubmitEditing={() => repsRef.current?.focus()}
           accessibilityLabel={t('setInput.setWeight', { setNumber })} />
-        <TextInput ref={repsRef} style={[styles.input, styles.repsInput, completed && styles.completedInput]} value={actualReps != null ? String(actualReps) : ''}
-          onChangeText={handleNum('actualReps')} keyboardType="number-pad"
+        <TextInput ref={repsRef} style={[styles.input, styles.repsInput, completed && styles.completedInput]} value={repsText}
+          onChangeText={handleRepsText} onBlur={commitReps} keyboardType="number-pad"
           placeholder={t('setInput.reps')} placeholderTextColor={colors.textTertiary}
           selectTextOnFocus returnKeyType="next" blurOnSubmit={false} onSubmitEditing={() => rpeRef.current?.focus()}
           accessibilityLabel={t('setInput.setReps', { setNumber })} />
-        <TextInput style={[styles.input, styles.rpeInput, completed && styles.completedInput, rpeRequired && actualRpe == null && styles.rpeRequiredInput]} value={actualRpe != null ? String(actualRpe) : ''}
-          onChangeText={handleNum('actualRpe')} keyboardType="decimal-pad"
+        <TextInput ref={rpeRef} style={[styles.input, styles.rpeInput, completed && styles.completedInput, rpeRequired && actualRpe == null && styles.rpeRequiredInput]} value={rpeText}
+          onChangeText={handleRpeText} onBlur={commitRpe} keyboardType="decimal-pad"
           inputMode="decimal"
           placeholder={rpeRequired ? t('setInput.rpeRequired') : t('setInput.rpe')}
           placeholderTextColor={rpeRequired ? colors.warning : colors.textTertiary}
           accessibilityLabel={t('setInput.setRpe', { setNumber })} />
       </View>
-      <Pressable style={styles.completeButton} onPress={() => onUpdate('completed', !completed)}
+      <Pressable style={styles.completeButton} onPress={() => { flushPendingInputs(); onUpdate('completed', !completed); }}
         accessibilityLabel={completed ? t('setInput.setUncomplete', { setNumber }) : t('setInput.setComplete', { setNumber })}>
         <CompletionBadge completed={completed} size="sm" />
       </Pressable>

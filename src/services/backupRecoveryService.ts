@@ -5,6 +5,8 @@ import {
   createDatabaseSnapshotBackup,
   replaceDatabaseSnapshot,
 } from '@/src/db/database';
+import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
+import { validateDatabaseSnapshot } from '@/src/db/snapshot';
 
 const IDB_NAME = 'PowerLogStorage';
 const IDB_STORE = 'databases';
@@ -23,6 +25,23 @@ function assertWeb(): void {
   }
 }
 
+function getSqlJsConfig(): { locateFile: (file: string) => string } | undefined {
+  const isJest =
+    typeof process !== 'undefined' && Boolean(process.env?.JEST_WORKER_ID);
+  if (typeof window !== 'undefined' && !isJest) {
+    return { locateFile: () => '/sql-wasm.wasm' };
+  }
+  return undefined;
+}
+
+function closeIndexedDB(db: IDBDatabase): void {
+  try {
+    db.close();
+  } catch {
+    // Ignore close failures — the connection is being discarded anyway.
+  }
+}
+
 function openIndexedDB(mode: 'readonly' | 'readwrite'): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(IDB_NAME, 1);
@@ -35,6 +54,7 @@ function openIndexedDB(mode: 'readonly' | 'readwrite'): Promise<IDBDatabase> {
         db.transaction(IDB_STORE, mode);
         resolve(db);
       } catch {
+        closeIndexedDB(db);
         reject(new Error('Failed to create transaction'));
       }
     };
@@ -49,11 +69,27 @@ function loadFromIndexedDB(key: string): Promise<Uint8Array | null> {
       request.result.createObjectStore(IDB_STORE);
     };
     request.onsuccess = () => {
-      const tx = request.result.transaction(IDB_STORE, 'readonly');
+      const db = request.result;
+      let settled = false;
+
+      const tx = db.transaction(IDB_STORE, 'readonly');
       const store = tx.objectStore(IDB_STORE);
       const get = store.get(key);
-      get.onsuccess = () => resolve(get.result ?? null);
-      get.onerror = () => reject(get.error);
+      get.onsuccess = () => {
+        settled = true;
+        resolve((get.result as Uint8Array | undefined) ?? null);
+      };
+      get.onerror = () => {
+        settled = true;
+        reject(get.error);
+      };
+      tx.oncomplete = () => closeIndexedDB(db);
+      tx.onabort = () => {
+        closeIndexedDB(db);
+        if (!settled) {
+          reject(new Error('IndexedDB transaction aborted'));
+        }
+      };
     };
     request.onerror = () => reject(request.error);
   });
@@ -63,18 +99,30 @@ export async function listBackupKeys(): Promise<string[]> {
   assertWeb();
   const idb = await openIndexedDB('readonly');
   return new Promise((resolve, reject) => {
+    let settled = false;
+
     const tx = idb.transaction(IDB_STORE, 'readonly');
     const store = tx.objectStore(IDB_STORE);
     const req = store.getAllKeys();
     req.onsuccess = () => {
+      settled = true;
       const keys = (req.result as string[]).filter((k) =>
         k.startsWith(BACKUP_KEY_PREFIX),
       );
       keys.sort((a, b) => b.localeCompare(a));
       resolve(keys);
     };
-    req.onerror = () => reject(req.error);
-    tx.oncomplete = () => idb.close();
+    req.onerror = () => {
+      settled = true;
+      reject(req.error);
+    };
+    tx.oncomplete = () => closeIndexedDB(idb);
+    tx.onabort = () => {
+      closeIndexedDB(idb);
+      if (!settled) {
+        reject(new Error('IndexedDB transaction aborted'));
+      }
+    };
   });
 }
 
@@ -98,8 +146,31 @@ export async function restoreFromBackup(
     throw new Error(`Backup not found: ${backupKey}`);
   }
 
+  // Validate the snapshot before touching the live database or creating a
+  // pre-restore backup so a corrupt/incompatible file cannot clobber state.
+  await validateDatabaseSnapshot(bytes, CURRENT_SCHEMA_VERSION);
+
+  const originalBytes = await loadFromIndexedDB(CURRENT_DB_KEY);
   const { backupId } = await createDatabaseSnapshotBackup();
-  await replaceDatabaseSnapshot(bytes);
+
+  try {
+    await replaceDatabaseSnapshot(bytes);
+  } catch (error) {
+    if (originalBytes) {
+      try {
+        await replaceDatabaseSnapshot(originalBytes);
+      } catch (rollbackError) {
+        throw new Error(
+          `Failed to restore backup and rollback failed: ${
+            rollbackError instanceof Error
+              ? rollbackError.message
+              : 'unknown error'
+          }`,
+        );
+      }
+    }
+    throw error;
+  }
 
   return { preRestoreBackupId: backupId };
 }
@@ -109,16 +180,16 @@ export async function countCompletedWorkouts(): Promise<number> {
   const bytes = await loadFromIndexedDB(CURRENT_DB_KEY);
   if (!bytes) return 0;
 
-  const SQL = await initSqlJs({
-    locateFile: (file: string) => `https://sql.js.org/dist/${file}`,
-  });
+  const SQL = await initSqlJs(getSqlJsConfig());
   const db = new SQL.Database(bytes);
-  const result = db.exec(
-    'SELECT COUNT(*) as cnt FROM workout_sessions WHERE ended_at IS NOT NULL',
-  );
-  const count = (result[0]?.values[0]?.[0] as number | undefined) ?? 0;
-  db.close();
-  return count;
+  try {
+    const result = db.exec(
+      'SELECT COUNT(*) as cnt FROM workout_sessions WHERE ended_at IS NOT NULL',
+    );
+    return (result[0]?.values[0]?.[0] as number | undefined) ?? 0;
+  } finally {
+    db.close();
+  }
 }
 
 export async function getCurrentDbMeta(): Promise<DatabaseSnapshotMeta | null> {
@@ -130,9 +201,7 @@ export async function getCurrentDbMeta(): Promise<DatabaseSnapshotMeta | null> {
 }
 
 async function getSnapshotMeta(bytes: Uint8Array): Promise<DatabaseSnapshotMeta> {
-  const SQL = await initSqlJs({
-    locateFile: (file: string) => `https://sql.js.org/dist/${file}`,
-  });
+  const SQL = await initSqlJs(getSqlJsConfig());
   const db = new SQL.Database(bytes);
   try {
     const programResult = db.exec('SELECT COUNT(*) FROM programs');

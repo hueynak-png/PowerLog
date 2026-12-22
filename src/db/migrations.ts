@@ -23,14 +23,13 @@ CREATE TABLE IF NOT EXISTS schema_version (
   const current = await db.getFirstAsync<{ version: number }>(
     'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
   );
+  const fromVersion = current?.version ?? 0;
 
-  if ((current?.version ?? 0) < CURRENT_SCHEMA_VERSION) {
-    await createTables(db);
-    await db.runAsync('DELETE FROM schema_version');
-    await db.runAsync('INSERT INTO schema_version (version) VALUES (?)', [CURRENT_SCHEMA_VERSION]);
-  } else {
-    await createTables(db);
-  }
+  // ---------------------------------------------------------------------------
+  // 1. DDL: tables, columns, and indexes. Do NOT bump schema_version yet —
+  //    the bump only happens after every migration step below succeeds.
+  // ---------------------------------------------------------------------------
+  await createTables(db);
 
   await ensureColumn(db, 'profile', 'last_settings_saved_at', 'ALTER TABLE profile ADD COLUMN last_settings_saved_at TEXT');
   await ensureColumn(db, 'workout_sessions', 'ai_summary_json', 'ALTER TABLE workout_sessions ADD COLUMN ai_summary_json TEXT');
@@ -58,16 +57,33 @@ CREATE TABLE IF NOT EXISTS schema_version (
     CREATE INDEX IF NOT EXISTS idx_bodyweight_date ON bodyweight_entries(date);
   `);
 
-  // Only seed on fresh install (schema version bump), not every startup
-  if ((current?.version ?? 0) < CURRENT_SCHEMA_VERSION) {
-    await seedExercises(db);
-    await seedProgramSummaries(db);
-    await seedPrograms(db);
+  // ---------------------------------------------------------------------------
+  // 2. Data migrations — MUST run BEFORE seeding so that the subsequent
+  //    seedPrograms(db) cleanly re-seeds Brad instead of having its freshly
+  //    seeded rows deleted.
+  // ---------------------------------------------------------------------------
+
+  // v6→v7 (also covers any earlier version): fix the UTC-misdated workout.
+  // Corrected — matches by most recent workout on the wrong date.
+  if (fromVersion > 0 && fromVersion < 7) {
+    const row = await db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM workout_sessions
+       WHERE date = '2026-05-28'
+       ORDER BY started_at DESC
+       LIMIT 1`,
+    );
+    if (row) {
+      await db.runAsync(
+        `UPDATE workout_sessions SET date = '2026-06-04' WHERE id = ?`,
+        [row.id],
+      );
+    }
   }
 
-  // Data migration v8→v9: fix Excel date serial numbers + add target_rep_range
-  // Data migration v9→v10: add planned_sets table — re-seed Brad for structured set data
-  if ((current?.version ?? 0) === 8 || (current?.version ?? 0) === 9) {
+  // v8→v9: fix Excel date serial numbers + add target_rep_range
+  // v9→v10: add planned_sets table — clear Brad so seedPrograms re-seeds
+  //         it with structured set data.
+  if (fromVersion > 0 && fromVersion < 10) {
     // Fix planned_exercises
     await db.runAsync(
       `UPDATE planned_exercises SET target_reps = 10 WHERE target_reps = 45879`,
@@ -110,25 +126,21 @@ CREATE TABLE IF NOT EXISTS schema_version (
       `DELETE FROM programs WHERE id = 'seed-program-brad-full-cycle'`,
     );
   }
-  // Data migration v5→v6: attempted fix for UTC-misdated workout (ran with wrong time pattern)
-  // v6→v7: corrected — matches by most recent workout on the wrong date
-  if ((current?.version ?? 0) === 6) {
-    const row = await db.getFirstAsync<{ id: string }>(
-      `SELECT id FROM workout_sessions
-       WHERE date = '2026-05-28'
-       ORDER BY started_at DESC
-       LIMIT 1`,
-    );
-    if (row) {
-      await db.runAsync(
-        `UPDATE workout_sessions SET date = '2026-06-04' WHERE id = ?`,
-        [row.id],
-      );
-    }
+
+  // ---------------------------------------------------------------------------
+  // 3. Seeding — only when this database is behind the current schema version.
+  // ---------------------------------------------------------------------------
+  if (fromVersion < CURRENT_SCHEMA_VERSION) {
+    await seedExercises(db);
+    await seedProgramSummaries(db);
+    await seedPrograms(db);
   }
 
+  // ---------------------------------------------------------------------------
+  // 4. Post-seed backfill — runs after seeding so the Brad program exists.
   // v10→v11: Backfill Brad seed template metadata (cols added by ensureColumn above)
-  if ((current?.version ?? 0) === 10) {
+  // ---------------------------------------------------------------------------
+  if (fromVersion > 0 && fromVersion < 11) {
     await db.runAsync(
       `UPDATE programs SET
         template_key = 'brad_33_week_full_cycle',
@@ -137,5 +149,14 @@ CREATE TABLE IF NOT EXISTS schema_version (
       WHERE id = 'seed-program-brad-full-cycle'
         AND (template_key IS NULL OR requires_instantiation = 0)`,
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. Only after all DDL, data migrations, and seeding succeed: record the
+  //    new schema version.
+  // ---------------------------------------------------------------------------
+  if (fromVersion < CURRENT_SCHEMA_VERSION) {
+    await db.runAsync('DELETE FROM schema_version');
+    await db.runAsync('INSERT INTO schema_version (version) VALUES (?)', [CURRENT_SCHEMA_VERSION]);
   }
 };

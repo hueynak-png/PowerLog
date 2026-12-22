@@ -7,10 +7,12 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Button, Card, NumberField, SectionHeader, TextField } from '@/src/components/ui';
 import type { BodyweightEntry, LiftType } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
-import { addBodyweightEntry, getLatestBodyweight, getPrograms, updateBodyweightEntry } from '@/src/repositories';
+import { addBodyweightEntry, getBodyweightByDate, getLatestBodyweight, getPrograms, updateBodyweightEntry } from '@/src/repositories';
+import { showAlert } from '@/src/lib/alert';
+import { formatLocalDate } from '@/src/lib/date';
 import { configureAI, getAIConfig, isAIConfigured, testAIConnection } from '@/src/services/aiService';
 import { listPendingChatGPTPlans } from '@/src/services/chatgptPlanSyncClient';
-import { clearChatGPTSyncCode, getChatGPTSyncCode, saveChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
+import { clearChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
 import {
   configureSync,
   createRecoveryKey,
@@ -66,7 +68,6 @@ export function SettingsScreen() {
   const [aiTestError, setAiTestError] = useState<string | null>(null);
   const [webLocking, setWebLocking] = useState(false);
   const [webLockError, setWebLockError] = useState<string | null>(null);
-  const [chatGPTSyncCode, setChatGPTSyncCode] = useState('');
   const [chatGPTSyncBusy, setChatGPTSyncBusy] = useState(false);
   const [chatGPTSyncMessage, setChatGPTSyncMessage] = useState<string | null>(null);
   const [chatGPTSyncError, setChatGPTSyncError] = useState<string | null>(null);
@@ -100,11 +101,13 @@ export function SettingsScreen() {
     if (!db) return;
 
     let mounted = true;
-    getLatestBodyweight(db).then((entry) => {
-      if (!mounted) return;
-      setLatestBodyweight(entry);
-      setBodyweightValue(entry?.bodyweight ?? null);
-    });
+    getLatestBodyweight(db)
+      .then((entry) => {
+        if (!mounted) return;
+        setLatestBodyweight(entry);
+        setBodyweightValue(entry?.bodyweight ?? null);
+      })
+      .catch(() => undefined);
 
     return () => {
       mounted = false;
@@ -114,9 +117,8 @@ export function SettingsScreen() {
   useEffect(() => subscribeToPwaUpdates(() => setUpdateAvailable(true)), []);
 
   useEffect(() => {
-    let mounted = true;
-    void getChatGPTSyncCode().then((value) => { if (mounted) setChatGPTSyncCode(value); });
-    return () => { mounted = false; };
+    // Clean up any legacy plaintext sync code previously stored in browser storage.
+    void clearChatGPTSyncCode().catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -133,20 +135,25 @@ export function SettingsScreen() {
     await updateMax(db, liftType, value);
   };
 
+  const syncBusyRef = useRef(false);
+
   const handleSaveBodyweight = async () => {
     if (!db || bodyweightValue === null) return;
 
     setIsSavingBodyweight(true);
     try {
-      const today = new Date().toISOString();
-      if (latestBodyweight) {
-        await updateBodyweightEntry(db, latestBodyweight.id, { bodyweight: bodyweightValue, date: today });
+      const today = formatLocalDate(new Date());
+      const existingToday = await getBodyweightByDate(db, today);
+      if (existingToday) {
+        await updateBodyweightEntry(db, existingToday.id, { bodyweight: bodyweightValue, date: today });
       } else {
         await addBodyweightEntry(db, { bodyweight: bodyweightValue, date: today });
       }
       const entry = await getLatestBodyweight(db);
       setLatestBodyweight(entry);
       setBodyweightValue(entry?.bodyweight ?? null);
+    } catch (error) {
+      showAlert(t('common.error'), error instanceof Error ? error.message : t('settings.failedToSave'));
     } finally {
       setIsSavingBodyweight(false);
     }
@@ -213,44 +220,15 @@ export function SettingsScreen() {
     }
   };
 
-  const handleSaveChatGPTSyncCode = async () => {
-    setChatGPTSyncBusy(true);
-    setChatGPTSyncMessage(null);
-    setChatGPTSyncError(null);
-    try {
-      await saveChatGPTSyncCode(chatGPTSyncCode);
-      setChatGPTSyncMessage('同步码已保存在此设备；不会写入训练数据或云端备份。');
-    } catch (error) {
-      setChatGPTSyncError(error instanceof Error ? error.message : '同步码保存失败。');
-    } finally {
-      setChatGPTSyncBusy(false);
-    }
-  };
-
   const handleCheckChatGPTPlans = async () => {
     setChatGPTSyncBusy(true);
     setChatGPTSyncMessage(null);
     setChatGPTSyncError(null);
     try {
-      const items = await listPendingChatGPTPlans(chatGPTSyncCode);
+      const items = await listPendingChatGPTPlans();
       setChatGPTSyncMessage(`连接成功：发现 ${items.length} 个待导入计划。`);
     } catch (error) {
       setChatGPTSyncError(error instanceof Error ? error.message : '无法检查待导入计划。');
-    } finally {
-      setChatGPTSyncBusy(false);
-    }
-  };
-
-  const handleClearChatGPTSyncCode = async () => {
-    setChatGPTSyncBusy(true);
-    setChatGPTSyncMessage(null);
-    setChatGPTSyncError(null);
-    try {
-      await clearChatGPTSyncCode();
-      setChatGPTSyncCode('');
-      setChatGPTSyncMessage('已清除本设备中的 ChatGPT 同步码。');
-    } catch (error) {
-      setChatGPTSyncError(error instanceof Error ? error.message : '同步码清除失败。');
     } finally {
       setChatGPTSyncBusy(false);
     }
@@ -270,6 +248,8 @@ export function SettingsScreen() {
   };
 
   const runSyncAction = async (action: () => Promise<string>) => {
+    if (syncBusyRef.current) return;
+    syncBusyRef.current = true;
     setSyncBusy(true);
     setSyncError(null);
     setSyncMessage(null);
@@ -280,6 +260,7 @@ export function SettingsScreen() {
     } catch (error) {
       setSyncError(error instanceof Error ? error.message : t('settings.cloudSyncFailed'));
     } finally {
+      syncBusyRef.current = false;
       setSyncBusy(false);
     }
   };
@@ -515,6 +496,7 @@ export function SettingsScreen() {
                   value={aiAuthToken}
                   onChangeText={setAiAuthToken}
                   placeholder={t('settingsExtras.yourAuthToken')}
+                  secureTextEntry
                 />
                 <Button
                   title="测试 AI 连接"
@@ -534,21 +516,10 @@ export function SettingsScreen() {
 
         {isWeb ? (
           <>
-            <SectionHeader title="ChatGPT 计划同步" subtitle="仅检查并导入你确认的待导入计划。" />
+            <SectionHeader title="ChatGPT 计划同步" subtitle="通过 Cloudflare Access 自动鉴权，无需填写密钥。" />
             <Card variant="elevated" style={styles.card}>
-              <Text style={styles.cardText}>同步码仅保存在本设备，用于请求受保护的计划收件箱；不会显示、记录或发送到训练数据中。</Text>
-              <TextField
-                label="ChatGPT 同步码"
-                value={chatGPTSyncCode}
-                onChangeText={setChatGPTSyncCode}
-                placeholder="粘贴你的同步码"
-                secureTextEntry
-              />
-              <View style={styles.buttonRow}>
-                <Button title="保存同步码" onPress={() => void handleSaveChatGPTSyncCode()} loading={chatGPTSyncBusy} size="sm" style={styles.rowButton} />
-                <Button title="检查待导入计划" onPress={() => void handleCheckChatGPTPlans()} loading={chatGPTSyncBusy} disabled={!chatGPTSyncCode.trim()} variant="secondary" size="sm" style={styles.rowButton} />
-              </View>
-              <Button title="清除同步码" onPress={() => void handleClearChatGPTSyncCode()} loading={chatGPTSyncBusy} variant="ghost" size="sm" />
+              <Text style={styles.cardText}>已由 Cloudflare Access（hueynak@gmail.com）自动验证身份，浏览器不再保存任何同步码或密钥。</Text>
+              <Button title="检查待导入计划" onPress={() => void handleCheckChatGPTPlans()} loading={chatGPTSyncBusy} variant="secondary" size="sm" fullWidth />
               {chatGPTSyncMessage ? <Text style={styles.savedText}>{chatGPTSyncMessage}</Text> : null}
               {chatGPTSyncError ? <Text style={styles.errorText}>{chatGPTSyncError}</Text> : null}
             </Card>
@@ -557,10 +528,10 @@ export function SettingsScreen() {
 
         {isWeb ? (
           <>
-            <SectionHeader title="访问" subtitle="Private web access" />
+            <SectionHeader title="访问" subtitle="Cloudflare Access" />
             <Card variant="elevated" style={styles.card}>
-              <Text style={styles.cardText}>此操作会清除当前浏览器会话，并返回锁定页面。</Text>
-              <Button title="锁定应用" onPress={() => void handleLockWebApp()} loading={webLocking} variant="danger" fullWidth />
+              <Text style={styles.cardText}>已由 Cloudflare Access（hueynak@gmail.com）一键认证保护。退出将注销当前设备的访问会话。</Text>
+              <Button title="退出 Cloudflare 登录" onPress={() => void handleLockWebApp()} loading={webLocking} variant="danger" fullWidth />
               {webLockError ? <Text style={styles.errorText}>{webLockError}</Text> : null}
             </Card>
           </>
@@ -600,7 +571,7 @@ export function SettingsScreen() {
             <>
               <Text style={styles.cardText}>{t('settingsExtras.cloudSyncHint')}</Text>
               <TextField label={t('settingsExtras.backendUrl')} value={syncBaseUrl} onChangeText={setSyncBaseUrl} placeholder="https://your-worker.workers.dev" />
-              <TextField label={t('settingsExtras.recoveryKey')} value={syncRecoveryKey} onChangeText={setSyncRecoveryKey} placeholder={t('settingsExtras.recoveryKeyPlaceholder')} />
+              <TextField label={t('settingsExtras.recoveryKey')} value={syncRecoveryKey} onChangeText={setSyncRecoveryKey} placeholder={t('settingsExtras.recoveryKeyPlaceholder')} secureTextEntry />
               <View style={styles.buttonRow}>
                 <Button title={t('settings.create')} onPress={handleCreateRecoveryKey} loading={syncBusy} size="sm" style={styles.rowButton} />
                 <Button title={t('common.save')} onPress={saveSyncConfig} variant="secondary" disabled={!syncBaseUrl || !syncRecoveryKey} size="sm" style={styles.rowButton} />

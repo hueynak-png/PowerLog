@@ -5,6 +5,18 @@ import { notifyDatabasePersisted } from './persistenceEvents';
 import type { PowerLogDatabase } from './types';
 
 const DB_STORAGE_KEY = 'powerlog-db';
+
+const getSqlJsConfig = (): { locateFile: () => string } | undefined => {
+  const isJest =
+    typeof process !== 'undefined' && Boolean(process.env?.JEST_WORKER_ID);
+
+  if (typeof window !== 'undefined' && !isJest) {
+    return { locateFile: () => '/sql-wasm.wasm' };
+  }
+
+  return undefined;
+};
+
 const loadFromIndexedDB = (key = DB_STORAGE_KEY): Promise<Uint8Array | null> =>
   new Promise((resolve, reject) => {
     const request = indexedDB.open('PowerLogStorage', 1);
@@ -12,11 +24,45 @@ const loadFromIndexedDB = (key = DB_STORAGE_KEY): Promise<Uint8Array | null> =>
       request.result.createObjectStore('databases');
     };
     request.onsuccess = () => {
-      const tx = request.result.transaction('databases', 'readonly');
+      const database = request.result;
+
+      let settled = false;
+
+      const closeDatabase = (): void => {
+        if (typeof database.close === 'function') {
+          database.close();
+        }
+      };
+
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        closeDatabase();
+        resolve(get.result ?? null);
+      };
+
+      const fail = (error: unknown): void => {
+        if (settled) return;
+        settled = true;
+        closeDatabase();
+        reject(error ?? new Error('IndexedDB read failed'));
+      };
+
+      const tx = database.transaction('databases', 'readonly');
       const store = tx.objectStore('databases');
       const get = store.get(key);
-      get.onsuccess = () => resolve(get.result ?? null);
-      get.onerror = () => reject(get.error);
+      const supportsTransactionCompletion =
+        'oncomplete' in tx ||
+        typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
+
+      tx.oncomplete = finish;
+      tx.onerror = () => fail(tx.error);
+      tx.onabort = () => fail(tx.error ?? new Error('IndexedDB transaction aborted'));
+
+      get.onsuccess = () => {
+        if (!supportsTransactionCompletion) finish();
+      };
+      get.onerror = () => fail(get.error);
     };
     request.onerror = () => reject(request.error);
   });
@@ -28,28 +74,60 @@ const saveToIndexedDB = (data: Uint8Array, key = DB_STORAGE_KEY): Promise<void> 
       request.result.createObjectStore('databases');
     };
     request.onsuccess = () => {
-      const tx = request.result.transaction('databases', 'readwrite');
+      const database = request.result;
+
+      let settled = false;
+
+      const closeDatabase = (): void => {
+        if (typeof database.close === 'function') {
+          database.close();
+        }
+      };
+
+      const succeed = (): void => {
+        if (settled) return;
+        settled = true;
+        closeDatabase();
+        resolve();
+      };
+
+      const fail = (error: unknown): void => {
+        if (settled) return;
+        settled = true;
+        closeDatabase();
+        reject(error ?? new Error('IndexedDB write failed'));
+      };
+
+      const tx = database.transaction('databases', 'readwrite');
       const store = tx.objectStore('databases');
+      const supportsTransactionCompletion =
+        'oncomplete' in tx ||
+        typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
+
+      tx.oncomplete = succeed;
+      tx.onerror = () => fail(tx.error);
+      tx.onabort = () => fail(tx.error ?? new Error('IndexedDB transaction aborted'));
+
       const put = store.put(data, key);
-      put.onsuccess = () => resolve();
-      put.onerror = () => reject(put.error);
+      put.onsuccess = () => {
+        if (!supportsTransactionCompletion) succeed();
+      };
+      put.onerror = () => fail(put.error);
     };
     request.onerror = () => reject(request.error);
   });
 
-const withPersist = async (db: Database, fn: () => void): Promise<void> => {
-  fn();
-  const data = db.export();
-  await saveToIndexedDB(data);
-};
+let activeSqlDb: Database | null = null;
+let swapActiveSqlDb: ((next: Database) => void) | null = null;
+let activeWrapper: PowerLogDatabase | null = null;
 
 const createWebDatabase = async (): Promise<PowerLogDatabase> => {
-  const SQL = await initSqlJs({
-    locateFile: (file: string) => `https://sql.js.org/dist/${file}`,
-  });
+  const SQL = await initSqlJs(getSqlJsConfig());
 
   const savedData = await loadFromIndexedDB();
-  const db = savedData ? new SQL.Database(savedData) : new SQL.Database();
+  let db = savedData ? new SQL.Database(savedData) : new SQL.Database();
+  db.run('PRAGMA foreign_keys = ON');
+
   let batchDepth = 0;
   let batchDirty = false;
 
@@ -68,7 +146,7 @@ const createWebDatabase = async (): Promise<PowerLogDatabase> => {
     await persist();
   };
 
-  return {
+  const wrapper: PowerLogDatabase = {
     execAsync: async (sql: string) => {
       await runWrite(() => db.run(sql));
     },
@@ -158,13 +236,43 @@ const createWebDatabase = async (): Promise<PowerLogDatabase> => {
       }
     },
   };
+
+  activeSqlDb = db;
+  swapActiveSqlDb = (next: Database) => {
+    db = next;
+    activeSqlDb = next;
+  };
+  activeWrapper = wrapper;
+
+  return wrapper;
+};
+
+const runMigrationsForDatabase = async (db: PowerLogDatabase): Promise<void> => {
+  if (db.withBatchAsync) {
+    await db.withBatchAsync(() => runMigrations(db));
+  } else {
+    await runMigrations(db);
+  }
 };
 
 let databasePromise: Promise<PowerLogDatabase> | null = null;
 
 export const getDatabase = async (): Promise<PowerLogDatabase> => {
-  databasePromise ??= createWebDatabase();
-  return databasePromise;
+  if (databasePromise) {
+    return databasePromise;
+  }
+
+  const pending = createWebDatabase();
+  databasePromise = pending;
+
+  try {
+    return await pending;
+  } catch (error) {
+    if (databasePromise === pending) {
+      databasePromise = null;
+    }
+    throw error;
+  }
 };
 
 export const exportDatabaseSnapshot = async (): Promise<Uint8Array> => {
@@ -183,14 +291,29 @@ export const createDatabaseSnapshotBackup = async (snapshot?: Uint8Array): Promi
 };
 
 export const replaceDatabaseSnapshot = async (data: Uint8Array): Promise<void> => {
-  const SQL = await initSqlJs({
-    locateFile: (file: string) => `https://sql.js.org/dist/${file}`,
-  });
+  const SQL = await initSqlJs(getSqlJsConfig());
   const validationDb = new SQL.Database(data);
-  validationDb.exec('SELECT 1');
-  validationDb.close();
+
+  try {
+    validationDb.run('PRAGMA foreign_keys = ON');
+    validationDb.exec('SELECT 1');
+  } finally {
+    validationDb.close();
+  }
 
   await saveToIndexedDB(data);
+
+  if (activeWrapper && activeSqlDb && swapActiveSqlDb) {
+    const oldDb = activeSqlDb;
+    const nextDb = new SQL.Database(data);
+    nextDb.run('PRAGMA foreign_keys = ON');
+    oldDb.close();
+    swapActiveSqlDb(nextDb);
+    await runMigrationsForDatabase(activeWrapper);
+    return;
+  }
+
   databasePromise = null;
-  await runMigrations(await getDatabase());
+  const nextDb = await getDatabase();
+  await runMigrationsForDatabase(nextDb);
 };

@@ -1,6 +1,6 @@
-const isValidWeight = (weight: number): boolean => weight > 0;
+const isValidWeight = (weight: number): boolean => Number.isFinite(weight) && weight > 0;
 
-const isValidReps = (reps: number): boolean => reps > 0;
+const isValidReps = (reps: number): boolean => Number.isFinite(reps) && reps > 0;
 
 export const calculateE1rmEpley = (weight: number, reps: number): number => {
   if (!isValidWeight(weight) || !isValidReps(reps)) {
@@ -21,6 +21,10 @@ export const calculateE1rmBrzycki = (weight: number, reps: number): number => {
 
   if (reps === 1) {
     return weight;
+  }
+
+  if (reps >= 37) {
+    return calculateE1rmEpley(weight, reps);
   }
 
   return weight * (36 / (37 - reps));

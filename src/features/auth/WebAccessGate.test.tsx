@@ -8,7 +8,7 @@ const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringif
   headers: { 'content-type': 'application/json' },
 });
 
-describe('WebAccessGate', () => {
+describe('WebAccessGate (Cloudflare Access)', () => {
   const originalFetch = global.fetch;
   const originalPlatformOS = Platform.OS;
 
@@ -22,11 +22,10 @@ describe('WebAccessGate', () => {
     global.fetch = originalFetch;
   });
 
-  const renderLockedGate = async (loginResponse: Response) => {
-    const fetchMock = jest.fn()
-      .mockResolvedValueOnce(jsonResponse({ authenticated: false }))
-      .mockResolvedValueOnce(loginResponse);
-    global.fetch = fetchMock;
+  it('mounts protected children immediately when Cloudflare Access session is valid', async () => {
+    global.fetch = jest.fn().mockResolvedValue(
+      jsonResponse({ authenticated: true, email: 'hueynak@gmail.com', authMode: 'cloudflare-access' }),
+    );
 
     const screen = render(
       <WebAccessGate>
@@ -34,39 +33,70 @@ describe('WebAccessGate', () => {
       </WebAccessGate>,
     );
 
-    await waitFor(() => expect(screen.getByLabelText('访问密码')).toBeTruthy());
-    fireEvent.changeText(screen.getByLabelText('访问密码'), 'incorrect');
-    fireEvent.press(screen.getByRole('button', { name: '解锁' }));
-
-    return { fetchMock, screen };
-  };
-
-  it('restores the unlock button and shows a concise error after a 401', async () => {
-    const { screen } = await renderLockedGate(jsonResponse({ error: 'Invalid password' }, 401));
-
-    await waitFor(() => {
-      expect(screen.getByText('密码不正确，请重试。')).toBeTruthy();
-      expect(screen.getByRole('button', { name: '解锁' })).toBeTruthy();
-    });
+    await waitFor(() => expect(screen.getByText('Unlocked application')).toBeTruthy());
   });
 
-  it('restores the unlock button and hides server failures after a 500', async () => {
-    const { screen } = await renderLockedGate(jsonResponse({ error: 'internal details' }, 500));
-
-    await waitFor(() => {
-      expect(screen.getByText('暂时无法解锁，请稍后重试。')).toBeTruthy();
-      expect(screen.getByRole('button', { name: '解锁' })).toBeTruthy();
-    });
-  });
-
-  it('mounts protected children after the session check succeeds', async () => {
-    global.fetch = jest.fn().mockResolvedValue(jsonResponse({ authenticated: true }));
+  it('shows one-click Cloudflare login without password input when unauthenticated', async () => {
+    global.fetch = jest.fn().mockResolvedValue(
+      jsonResponse({
+        authenticated: false,
+        authMode: 'cloudflare-access',
+        reason: 'missing_token',
+        allowedEmail: 'hueynak@gmail.com',
+      }),
+    );
 
     const screen = render(
       <WebAccessGate>
         <Text>Unlocked application</Text>
       </WebAccessGate>,
     );
+
+    await waitFor(() => {
+      expect(screen.getByText('请使用 Cloudflare Access（hueynak@gmail.com）一键登录。')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '使用 Cloudflare 一键登录' })).toBeTruthy();
+    });
+    expect(screen.queryByLabelText('访问密码')).toBeNull();
+  });
+
+  it('prompts to switch Cloudflare account when signed in with an unauthorized email', async () => {
+    global.fetch = jest.fn().mockResolvedValue(
+      jsonResponse({
+        authenticated: false,
+        authMode: 'cloudflare-access',
+        reason: 'forbidden_email',
+        allowedEmail: 'hueynak@gmail.com',
+      }),
+    );
+
+    const screen = render(
+      <WebAccessGate>
+        <Text>Unlocked application</Text>
+      </WebAccessGate>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('当前登录账号无访问权限，请使用 hueynak@gmail.com 登录。')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '切换 Cloudflare 账号' })).toBeTruthy();
+    });
+  });
+
+  it('shows a concise error on 500 and unlocks when re-check succeeds', async () => {
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'internal details' }, 500))
+      .mockResolvedValueOnce(jsonResponse({ authenticated: true, email: 'hueynak@gmail.com' }));
+
+    const screen = render(
+      <WebAccessGate>
+        <Text>Unlocked application</Text>
+      </WebAccessGate>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('暂时无法验证 Cloudflare 登录状态，请稍后重试。')).toBeTruthy();
+    });
+
+    fireEvent.press(screen.getByRole('button', { name: '重新检查' }));
 
     await waitFor(() => expect(screen.getByText('Unlocked application')).toBeTruthy());
   });

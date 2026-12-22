@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 
+import { Button } from '@/src/components/ui/Button';
 import { WorkoutDetailScreen } from '@/src/features/workout/WorkoutDetailScreen';
 import { WorkoutRecordingScreen } from '@/src/features/workout/WorkoutRecordingScreen';
 import { useDatabase } from '@/src/hooks/useDatabase';
@@ -14,31 +15,54 @@ import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 
 export default function WorkoutSessionScreen() {
-  const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
+  const { sessionId } = useLocalSearchParams<{ sessionId: string | string[] }>();
+  const resolvedSessionId = Array.isArray(sessionId) ? sessionId[0] : sessionId;
   const db = useDatabase();
   const loadWorkout = useActiveWorkoutStore((state) => state.loadWorkout);
   const session = useActiveWorkoutStore((state) => state.session);
   const isActive = useActiveWorkoutStore((state) => state.isActive);
   const startTimerFrom = useTimerStore((state) => state.startFrom);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
   const { t } = useTranslation();
 
   useEffect(() => {
-    if (!db || !sessionId) {
+    if (!db) {
+      return;
+    }
+
+    if (!resolvedSessionId) {
+      setIsLoading(false);
       return;
     }
 
     let mounted = true;
+    const seq = ++requestSeqRef.current;
     setIsLoading(true);
-    loadWorkout(db, sessionId)
+    setLoadError(null);
+
+    loadWorkout(db, resolvedSessionId)
       .then(() => {
         const loaded = useActiveWorkoutStore.getState().session;
-        if (loaded && !loaded.endedAt) {
+        if (
+          mounted &&
+          requestSeqRef.current === seq &&
+          loaded &&
+          !loaded.endedAt &&
+          loaded.id === resolvedSessionId
+        ) {
           startTimerFrom(loaded.startedAt);
         }
       })
+      .catch((err) => {
+        console.error('[WorkoutSessionScreen] loadWorkout failed:', err);
+        if (mounted && requestSeqRef.current === seq) {
+          setLoadError(err instanceof Error ? err.message : t('route.workoutNotFound'));
+        }
+      })
       .finally(() => {
-        if (mounted) {
+        if (mounted && requestSeqRef.current === seq) {
           setIsLoading(false);
         }
       });
@@ -46,7 +70,7 @@ export default function WorkoutSessionScreen() {
     return () => {
       mounted = false;
     };
-  }, [db, loadWorkout, sessionId, startTimerFrom]);
+  }, [db, loadWorkout, resolvedSessionId, startTimerFrom, t]);
 
   if (isLoading || !db) {
     return (
@@ -57,10 +81,16 @@ export default function WorkoutSessionScreen() {
     );
   }
 
-  if (!session) {
+  if (loadError || !session || session.id !== resolvedSessionId) {
     return (
       <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.centered}>
-        <Text style={styles.loadingText}>{t('route.workoutNotFound')}</Text>
+        <Text style={styles.loadingText}>{loadError || t('route.workoutNotFound')}</Text>
+        <View style={styles.errorAction}>
+          <Button
+            onPress={() => router.replace('/')}
+            title={t('route.goHome', 'Go Home')}
+          />
+        </View>
       </SafeAreaView>
     );
   }
@@ -74,5 +104,6 @@ export default function WorkoutSessionScreen() {
 
 const styles = StyleSheet.create({
   centered: { alignItems: 'center', backgroundColor: colors.background, flex: 1, justifyContent: 'center', padding: spacing.lg },
+  errorAction: { marginTop: spacing.lg },
   loadingText: { ...typography.callout, color: colors.textSecondary, marginTop: spacing.md, textAlign: 'center' },
 });

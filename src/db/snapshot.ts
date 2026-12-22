@@ -62,9 +62,11 @@ export const validateDatabaseSnapshot = async (
   let snapshotDb: Database | null = null;
 
   try {
-    const SQL = await initSqlJs({
-      locateFile: (file: string) => `https://sql.js.org/dist/${file}`,
-    });
+    const SQL = await initSqlJs(
+      typeof window !== 'undefined' && !(typeof process !== 'undefined' && process.env?.JEST_WORKER_ID)
+        ? { locateFile: () => '/sql-wasm.wasm' }
+        : undefined,
+    );
     snapshotDb = new SQL.Database(bytes);
     snapshotDb.exec('SELECT 1');
 

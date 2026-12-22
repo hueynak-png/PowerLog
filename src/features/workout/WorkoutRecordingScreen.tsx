@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, BackHandler, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
@@ -13,7 +13,7 @@ import { SetInput } from '@/src/components/workout/SetInput';
 import { TimerPill } from '@/src/components/workout/TimerPill';
 import type { WorkoutSet } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
-import { showAlert } from '@/src/lib/alert';
+import { confirmAction, showAlert } from '@/src/lib/alert';
 import { getSetLoadGuidance } from '@/src/lib/setGuidance';
 import { uploadCompletedWorkoutSnapshot } from '@/src/services/autoSyncService';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
@@ -59,9 +59,27 @@ export function WorkoutRecordingScreen() {
   const [restElapsed, setRestElapsed] = useState<number | null>(null);
   const restTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const scrollViewRef = useRef<ScrollView>(null);
+  const pendingWritesRef = useRef<Set<Promise<unknown>>>(new Set());
+  const completingRef = useRef(false);
 
   const progressLabel = useMemo(() => `${setsCompleted} / ${setsTotal} sets`, [setsCompleted, setsTotal]);
   const completionPct = setsTotal > 0 ? Math.round((setsCompleted / setsTotal) * 100) : 0;
+
+  const reportError = (error: unknown) => {
+    showAlert(t('common.error'), error instanceof Error ? error.message : String(error));
+  };
+
+  const trackWrite = (promise: Promise<unknown>): Promise<unknown> => {
+    const tracked: Promise<unknown> = promise
+      .catch((error: unknown) => {
+        reportError(error);
+      })
+      .finally(() => {
+        pendingWritesRef.current.delete(tracked);
+      });
+    pendingWritesRef.current.add(tracked);
+    return tracked;
+  };
 
   // Load program context when session comes from a program day
   useEffect(() => {
@@ -158,15 +176,15 @@ export function WorkoutRecordingScreen() {
           showAlert(t('workout.rpeRequired'), t('workoutRecording.rpeAlertMainLift'));
           return;
         }
-        await completeSet(db, set.id);
+        await trackWrite(completeSet(db, set.id));
         startRestTimer();
         return;
       }
-      await updateSet(db, set.id, { completed: false });
+      await trackWrite(updateSet(db, set.id, { completed: false }));
       return;
     }
 
-    await updateSet(db, set.id, { [field as SetField]: value } as Partial<WorkoutSet>);
+    await trackWrite(updateSet(db, set.id, { [field as SetField]: value } as Partial<WorkoutSet>));
   };
 
   const handleRpeChange = async (setId: string, rpe: number) => {
@@ -174,7 +192,7 @@ export function WorkoutRecordingScreen() {
       return;
     }
 
-    await updateSet(db, setId, { actualRpe: rpe });
+    await trackWrite(updateSet(db, setId, { actualRpe: rpe }));
   };
 
   const handleAddSet = async (workoutExerciseId: string) => {
@@ -186,20 +204,41 @@ export function WorkoutRecordingScreen() {
     setExpandedIds((current) => new Set(current).add(workoutExerciseId));
   };
 
-  const handleRemoveExercise = async (workoutExerciseId: string) => {
+  const handleRemoveExercise = (workoutExerciseId: string) => {
     if (!db) return;
 
-    await removeExercise(db, workoutExerciseId);
-    setExpandedIds((current) => {
-      const next = new Set(current);
-      next.delete(workoutExerciseId);
-      return next;
-    });
+    confirmAction(
+      t('workout.removeExercise'),
+      t('workoutRecording.confirmRemoveExercise', 'Remove this exercise and its sets from the workout?'),
+      async () => {
+        try {
+          await removeExercise(db, workoutExerciseId);
+          setExpandedIds((current) => {
+            const next = new Set(current);
+            next.delete(workoutExerciseId);
+            return next;
+          });
+        } catch (error) {
+          reportError(error);
+        }
+      },
+    );
   };
 
-  const handleRemoveSet = async (workoutExerciseId: string, setId: string) => {
+  const handleRemoveSet = (workoutExerciseId: string, setId: string) => {
     if (!db) return;
-    await removeSet(db, workoutExerciseId, setId);
+
+    confirmAction(
+      t('workout.removeSet', 'Remove Set'),
+      t('workoutRecording.confirmRemoveSet', 'Remove this set from the workout?'),
+      async () => {
+        try {
+          await removeSet(db, workoutExerciseId, setId);
+        } catch (error) {
+          reportError(error);
+        }
+      },
+    );
   };
 
   const updateExerciseOrderIndex = async (db: any, exerciseId: string, newOrderIndex: number) => {
@@ -218,7 +257,7 @@ export function WorkoutRecordingScreen() {
   };
 
   const handleCompleteWorkout = async () => {
-    if (!db || !session) {
+    if (!db || !session || completingRef.current) {
       return;
     }
 
@@ -230,13 +269,18 @@ export function WorkoutRecordingScreen() {
       return;
     }
 
+    completingRef.current = true;
     setIsCompleting(true);
     try {
+      await Promise.allSettled(Array.from(pendingWritesRef.current));
       await completeWorkout(db);
       void uploadCompletedWorkoutSnapshot().catch(() => undefined);
       resetTimer();
       router.push(`/workout/${session.id}/summary` as Href);
+    } catch (error) {
+      reportError(error);
     } finally {
+      completingRef.current = false;
       setIsCompleting(false);
     }
   };

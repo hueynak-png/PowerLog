@@ -67,7 +67,7 @@ export const sanitizeAndApplyAdjustments = (
 
   for (const set of sets) {
     const patch = patchMap.get(set.id);
-    if (!patch) continue;
+    if (!patch || patch.action === 'no_change') continue;
 
     const ctx = getContext(set, weekPhase, exerciseRole, liftFamily);
 
@@ -115,6 +115,6 @@ export const sanitizeAndApplyAdjustments = (
 export const buildAdjustmentSummary = (results: SanitizedAdjustment[]): string => {
   if (results.length === 0) return '';
   const avgMultiplier = results.reduce((s, r) => s + r.loadMultiplier, 0) / results.length;
-  const pct = ((avgMultiplier - 1) * 100).toFixed(1);
-  return `AI微调了 ${results.length} 组，平均 ${pct > '0' ? '+' : ''}${pct}%`;
+  const pctNum = (avgMultiplier - 1) * 100;
+  return `AI微调了 ${results.length} 组，平均 ${pctNum > 0 ? '+' : ''}${pctNum.toFixed(1)}%`;
 };

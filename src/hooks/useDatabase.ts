@@ -11,6 +11,9 @@ export function useDatabase(): PowerLogDatabase | null {
       .then(getDatabase)
       .then((database) => {
         if (isMounted) setDb(database);
+      })
+      .catch((error) => {
+        console.error('[useDatabase] Failed to initialize database:', error);
       });
 
     return () => {

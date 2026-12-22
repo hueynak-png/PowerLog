@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 
+import { Button } from '@/src/components/ui/Button';
 import { WorkoutSummaryScreen as WorkoutSummaryFeatureScreen } from '@/src/features/workout/WorkoutSummaryScreen';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
@@ -12,30 +13,50 @@ import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 
 export default function WorkoutSummaryScreen() {
-  const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
+  const { sessionId } = useLocalSearchParams<{ sessionId: string | string[] }>();
+  const resolvedSessionId = Array.isArray(sessionId) ? sessionId[0] : sessionId;
   const db = useDatabase();
   const loadWorkout = useActiveWorkoutStore((state) => state.loadWorkout);
   const session = useActiveWorkoutStore((state) => state.session);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
   const { t } = useTranslation();
 
   useEffect(() => {
-    if (!db || !sessionId) {
+    if (!db) {
+      return;
+    }
+
+    if (!resolvedSessionId) {
+      requestSeqRef.current += 1;
+      setLoadError(null);
+      setIsLoading(false);
       return;
     }
 
     let mounted = true;
+    const seq = ++requestSeqRef.current;
     setIsLoading(true);
-    loadWorkout(db, sessionId).finally(() => {
-      if (mounted) {
-        setIsLoading(false);
-      }
-    });
+    setLoadError(null);
+
+    loadWorkout(db, resolvedSessionId)
+      .catch((err) => {
+        console.error('[WorkoutSummaryScreen] loadWorkout failed:', err);
+        if (mounted && requestSeqRef.current === seq) {
+          setLoadError(err instanceof Error ? err.message : t('route.summaryNotFound'));
+        }
+      })
+      .finally(() => {
+        if (mounted && requestSeqRef.current === seq) {
+          setIsLoading(false);
+        }
+      });
 
     return () => {
       mounted = false;
     };
-  }, [db, loadWorkout, sessionId]);
+  }, [db, loadWorkout, resolvedSessionId, t]);
 
   if (isLoading || !db) {
     return (
@@ -46,10 +67,16 @@ export default function WorkoutSummaryScreen() {
     );
   }
 
-  if (!session) {
+  if (loadError || !session || session.id !== resolvedSessionId) {
     return (
       <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.centered}>
-        <Text style={styles.loadingText}>{t('route.summaryNotFound')}</Text>
+        <Text style={styles.loadingText}>{loadError || t('route.summaryNotFound')}</Text>
+        <View style={styles.errorAction}>
+          <Button
+            onPress={() => router.replace('/')}
+            title={t('route.goHome', 'Go Home')}
+          />
+        </View>
       </SafeAreaView>
     );
   }
@@ -59,5 +86,6 @@ export default function WorkoutSummaryScreen() {
 
 const styles = StyleSheet.create({
   centered: { alignItems: 'center', backgroundColor: colors.background, flex: 1, justifyContent: 'center', padding: spacing.lg },
+  errorAction: { marginTop: spacing.lg },
   loadingText: { ...typography.callout, color: colors.textSecondary, marginTop: spacing.md, textAlign: 'center' },
 });

@@ -49,9 +49,15 @@ class InMemoryStagingStorage implements ChatGPTPlanStagingStorage {
   readonly weeks = new Map<string, ChatGPTTrainingWeek>();
   readonly existingSnapshotKeys = ['snapshots/preexisting.json'];
 
-  async getManifest(uploadId: string) { return this.manifests.get(uploadId) ? clone(this.manifests.get(uploadId)) : null; }
+  async getManifest(uploadId: string) {
+    const manifest = this.manifests.get(uploadId);
+    return manifest ? clone(manifest) : null;
+  }
   async putManifest(manifest: ChatGPTPlanUploadManifest) { this.manifests.set(manifest.uploadId, clone(manifest)); }
-  async getWeek(uploadId: string, weekNumber: number) { return this.weeks.get(`${uploadId}/${weekNumber}`) ? clone(this.weeks.get(`${uploadId}/${weekNumber}`)) : null; }
+  async getWeek(uploadId: string, weekNumber: number) {
+    const week = this.weeks.get(`${uploadId}/${weekNumber}`);
+    return week ? clone(week) : null;
+  }
   async putWeek(uploadId: string, week: ChatGPTTrainingWeek) { this.weeks.set(`${uploadId}/${week.weekNumber}`, clone(week)); }
   keys() {
     return [

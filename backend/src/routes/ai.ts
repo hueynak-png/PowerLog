@@ -10,7 +10,6 @@ import { buildWeeklyReviewPrompt } from '../prompts/weeklyReview';
 import { buildPlanGenerationPrompt } from '../prompts/planGeneration';
 import { buildPlanParsePrompt } from '../prompts/planParse';
 import { createDeepSeekProvider } from '../services/deepseek';
-import { createGPTProvider } from '../services/gpt';
 
 export const aiRoutes = new Hono<{ Bindings: Env }>();
 
@@ -181,14 +180,14 @@ aiRoutes.post('/nutrition-tags', createAIHandler({
 /**
  * POST /ai/weekly-review
  * Generate weekly training review and suggestions.
- * Provider: GPT (advanced coaching)
+ * Provider: DeepSeek
  */
 aiRoutes.post('/weekly-review', createAIHandler({
   schema: weeklyReviewSchema,
-  createProvider: createGPTProvider,
+  createProvider: createDeepSeekProvider,
   buildPrompt: buildWeeklyReviewPrompt,
   chatOptions: { temperature: 0.7, maxTokens: 3000 },
-  envKey: 'GPT_API_KEY',
+  envKey: 'DEEPSEEK_API_KEY',
 }));
 
 // --- Plan Generation ---
@@ -216,15 +215,15 @@ const planGenerationSchema = z.object({
 
 /**
  * POST /ai/generate-plan
- * Generate a complete training program using GPT.
- * Provider: GPT (advanced coaching)
+ * Generate a complete training program using DeepSeek.
+ * Provider: DeepSeek
  */
 aiRoutes.post('/generate-plan', createAIHandler({
   schema: planGenerationSchema,
-  createProvider: createGPTProvider,
+  createProvider: createDeepSeekProvider,
   buildPrompt: buildPlanGenerationPrompt,
   chatOptions: { temperature: 0.7, maxTokens: 8000 },
-  envKey: 'GPT_API_KEY',
+  envKey: 'DEEPSEEK_API_KEY',
 }));
 
 // --- Plan Parsing ---

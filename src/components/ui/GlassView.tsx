@@ -10,7 +10,7 @@ export const GLASS_BLUR = 16;
 const webOnly = {
   backdropFilter: `blur(${GLASS_BLUR}px)`,
   WebkitBackdropFilter: `blur(${GLASS_BLUR}px)`,
-};
+} as unknown as ViewStyle;
 
 interface GlassViewProps {
   children: React.ReactNode;
@@ -18,6 +18,7 @@ interface GlassViewProps {
   tint?: 'light' | 'dark' | 'default';
   borderRadius?: number;
   style?: ViewStyle;
+  testID?: string;
 }
 
 /**
@@ -31,10 +32,12 @@ export function GlassView({
   tint = 'default',
   borderRadius = radius.xl,
   style,
+  testID,
 }: GlassViewProps) {
   if (Platform.OS === 'web') {
     return (
       <View
+        testID={testID}
         style={[
           {
             backgroundColor: colors.glassSurface,
@@ -54,6 +57,7 @@ export function GlassView({
 
   return (
     <BlurView
+      testID={testID}
       intensity={intensity}
       tint={tint}
       style={[{ borderRadius, overflow: 'hidden' }, style]}

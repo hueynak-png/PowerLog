@@ -10,19 +10,20 @@ interface CardProps {
   style?: ViewStyle;
   padding?: number;
   variant?: 'default' | 'outlined' | 'elevated' | 'coach' | 'tonal' | 'glass';
+  testID?: string;
 }
 
-export function Card({ children, style, padding = spacing.lg, variant = 'default' }: CardProps) {
+export function Card({ children, style, padding = spacing.lg, variant = 'default', testID }: CardProps) {
   if (variant === 'glass') {
     return (
-      <GlassView style={style}>
+      <GlassView style={style} testID={testID}>
         <View style={{ padding }}>{children}</View>
       </GlassView>
     );
   }
 
   return (
-    <View style={[styles.card, styles[variant], { padding }, style]}>
+    <View style={[styles.card, styles[variant], { padding }, style]} testID={testID}>
       {children}
     </View>
   );

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
@@ -34,6 +34,7 @@ export function WorkoutSummaryScreen() {
   const [aiAnalysis, setAiAnalysis] = useState<DailyStrengthAnalysisResponse['data'] | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const analyzingRef = useRef(false);
 
   const summary = calculateWorkoutSummary(
     exercises.map((exercise) => ({ workoutExercise: exercise, exercise: exercise.exercise, sets: exercise.sets })),
@@ -56,7 +57,9 @@ export function WorkoutSummaryScreen() {
 
   const requestAnalysis = async (force = false) => {
     if (!db || !session || !isAIConfigured()) return;
+    if (analyzingRef.current) return;
 
+    analyzingRef.current = true;
     setAiLoading(true);
     setAiError(null);
 
@@ -112,8 +115,9 @@ export function WorkoutSummaryScreen() {
       });
     } catch (err) {
       setAiError(err instanceof Error ? err.message : t('common.aiUnavailable'));
-      await updateWorkoutSession(db, session.id, { aiSummaryStatus: 'failed' });
+      await updateWorkoutSession(db, session.id, { aiSummaryStatus: 'failed' }).catch(() => undefined);
     } finally {
+      analyzingRef.current = false;
       setAiLoading(false);
     }
   };
@@ -302,7 +306,15 @@ export function WorkoutSummaryScreen() {
         </Card>
 
         <View style={styles.buttonRow}>
-          <Button title={t('workout.viewDetails')} onPress={() => router.push(`/workout/${session!.id}` as any)} variant="secondary" />
+          <Button
+            title={t('workout.viewDetails')}
+            onPress={() => {
+              if (!session) return;
+              router.push(`/workout/${session.id}` as any);
+            }}
+            variant="secondary"
+            disabled={!session}
+          />
           <Button testID="summary-done-btn" title={t('common.done')} onPress={() => router.replace('/(tabs)/calendar')} />
         </View>
       </ScrollView>

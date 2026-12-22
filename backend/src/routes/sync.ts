@@ -5,6 +5,8 @@ import type { Env } from '../index';
 
 export const syncRoutes = new Hono<{ Bindings: Env }>();
 
+const MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
+
 const uploadHeadersSchema = z.object({
   schemaVersion: z.coerce.number().int().positive(),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -65,6 +67,43 @@ const readRecoveryKey = (authHeader: string | undefined): string | null => {
   if (!authHeader?.startsWith('Bearer ')) return null;
   const key = normalizeRecoveryKey(authHeader.slice(7));
   return key.length > 0 ? key : null;
+};
+
+const readBodyWithLimit = async (request: Request, maxBytes: number): Promise<ArrayBuffer | 'too_large'> => {
+  const contentLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) return 'too_large';
+
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return 'too_large';
+      }
+
+      chunks.push(value);
+    }
+
+    const body = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    return body.buffer;
+  }
+
+  const body = await request.arrayBuffer();
+  if (body.byteLength > maxBytes) return 'too_large';
+  return body;
 };
 
 export const getAuthorizedSyncKey = async (env: Env, authHeader: string | undefined): Promise<SyncKeyRow | null> => {
@@ -160,13 +199,32 @@ syncRoutes.post('/snapshot/latest', async (c) => {
     return c.json({ error: 'Invalid snapshot metadata', details: parsedHeaders.error.issues }, 400);
   }
 
-  const snapshot = await c.req.arrayBuffer();
+  const snapshot = await readBodyWithLimit(c.req.raw, MAX_SNAPSHOT_BYTES);
+  if (snapshot === 'too_large') return c.json({ error: 'Snapshot exceeds 25 MB limit' }, 413);
   if (snapshot.byteLength === 0) return c.json({ error: 'Snapshot body is empty' }, 400);
-  if (snapshot.byteLength > 25 * 1024 * 1024) return c.json({ error: 'Snapshot exceeds 25 MB limit' }, 413);
 
   const actualHash = await sha256Hex(snapshot);
   if (actualHash !== parsedHeaders.data.sha256.toLowerCase()) {
     return c.json({ error: 'Snapshot checksum mismatch' }, 400);
+  }
+
+  const expectedSha = c.req.header('X-PowerLog-Expected-Sha256')?.trim().toLowerCase();
+  if (expectedSha === 'none') {
+    const existing = await latestSnapshotForKey(c.env, syncKey.id);
+    if (existing) {
+      return c.json({
+        error: 'Remote snapshot already exists',
+        latestSnapshot: toSnapshotMeta(existing),
+      }, 409);
+    }
+  } else if (expectedSha && /^[a-f0-9]{64}$/.test(expectedSha)) {
+    const existing = await latestSnapshotForKey(c.env, syncKey.id);
+    if (!existing || existing.sha256.toLowerCase() !== expectedSha) {
+      return c.json({
+        error: 'Remote snapshot has changed',
+        latestSnapshot: existing ? toSnapshotMeta(existing) : null,
+      }, 409);
+    }
   }
 
   const snapshotId = crypto.randomUUID();
@@ -182,25 +240,42 @@ syncRoutes.post('/snapshot/latest', async (c) => {
     },
   });
 
-  await c.env.SYNC_DB.prepare(
-    `INSERT INTO snapshot_manifests
-      (id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(
-    snapshotId,
-    syncKey.id,
-    r2Key,
-    createdAt,
-    snapshot.byteLength,
-    actualHash,
-    parsedHeaders.data.schemaVersion,
-    parsedHeaders.data.appVersion ?? null,
-    parsedHeaders.data.platform ?? null,
-    parsedHeaders.data.clientId ?? null,
-  ).run();
+  const inserted: SnapshotManifestRow = {
+    id: snapshotId,
+    sync_key_id: syncKey.id,
+    r2_key: r2Key,
+    created_at: createdAt,
+    size_bytes: snapshot.byteLength,
+    sha256: actualHash,
+    schema_version: parsedHeaders.data.schemaVersion,
+    app_version: parsedHeaders.data.appVersion ?? null,
+    platform: parsedHeaders.data.platform ?? null,
+    client_id: parsedHeaders.data.clientId ?? null,
+  };
 
-  const latest = await latestSnapshotForKey(c.env, syncKey.id);
-  return c.json({ success: true, data: latest ? toSnapshotMeta(latest) : null }, 201);
+  try {
+    await c.env.SYNC_DB.prepare(
+      `INSERT INTO snapshot_manifests
+        (id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      inserted.id,
+      inserted.sync_key_id,
+      inserted.r2_key,
+      inserted.created_at,
+      inserted.size_bytes,
+      inserted.sha256,
+      inserted.schema_version,
+      inserted.app_version,
+      inserted.platform,
+      inserted.client_id,
+    ).run();
+  } catch (error) {
+    await c.env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+    throw error;
+  }
+
+  return c.json({ success: true, data: toSnapshotMeta(inserted) }, 201);
 });
 
 syncRoutes.get('/snapshot/latest/download', async (c) => {
@@ -216,6 +291,8 @@ syncRoutes.get('/snapshot/latest/download', async (c) => {
   return new Response(object.body, {
     headers: {
       'Content-Type': 'application/octet-stream',
+      'Content-Length': String(latest.size_bytes),
+      'Cache-Control': 'no-store',
       'X-PowerLog-Created-At': latest.created_at,
       'X-PowerLog-Schema-Version': String(latest.schema_version),
       'X-PowerLog-Snapshot-Id': latest.id,

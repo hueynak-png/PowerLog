@@ -10,8 +10,10 @@ export interface AIHandlerConfig<T = any> {
   buildPrompt: (data: T) => ChatMessage[];
   chatOptions?: { temperature?: number; maxTokens?: number };
   transformResponse?: (content: any) => any;
-  envKey: 'DEEPSEEK_API_KEY' | 'GPT_API_KEY';
+  envKey: 'DEEPSEEK_API_KEY';
 }
+
+const MAX_REQUEST_BODY_BYTES = 512 * 1024;
 
 // --- JSON Repair / Robust Parsing ---
 
@@ -67,7 +69,7 @@ const extractJSONObject = (text: string): string | null => {
  * Attempt to salvage a truncated JSON object by closing open strings,
  * arrays, and braces.
  */
-const salvageTruncatedJSON = (text: string): string | null => {
+const salvageTruncatedJSON = (text: string): unknown | null => {
   let salvaged = text;
 
   let inString = false;
@@ -138,7 +140,23 @@ const parseAIResponse = (content: string): unknown => {
  */
 export const createAIHandler = <T = any>(config: AIHandlerConfig<T>) => {
   return async (c: Context<{ Bindings: Env }>) => {
-    const body = await c.req.json();
+    const contentLength = Number(c.req.header('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
+      return c.json({ error: 'Request body too large' }, 413);
+    }
+
+    const rawBody = await c.req.text();
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_REQUEST_BODY_BYTES) {
+      return c.json({ error: 'Request body too large' }, 413);
+    }
+
+    let body: unknown;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+
     const parsed = config.schema.safeParse(body);
 
     if (!parsed.success) {
@@ -146,6 +164,10 @@ export const createAIHandler = <T = any>(config: AIHandlerConfig<T>) => {
     }
 
     const apiKey = c.env[config.envKey] as unknown as string;
+    if (!apiKey || apiKey.trim().length === 0) {
+      return c.json({ error: 'AI service is not configured' }, 503);
+    }
+
     const provider = config.createProvider(apiKey);
     const messages = config.buildPrompt(parsed.data as T);
 
@@ -155,8 +177,20 @@ export const createAIHandler = <T = any>(config: AIHandlerConfig<T>) => {
       const data = config.transformResponse ? config.transformResponse(content) : content;
       return c.json({ success: true, data, usage: response.usage });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      return c.json({ error: 'AI request failed', message }, 500);
+      console.error('ai_request_failed', {
+        envKey: config.envKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+
+      if (error instanceof Error && error.name === 'AbortError') {
+        return c.json({ error: 'AI request timed out', message: 'Upstream AI request timed out' }, 504);
+      }
+
+      if (error instanceof SyntaxError) {
+        return c.json({ error: 'AI response invalid', message: 'Failed to parse structured AI response' }, 502);
+      }
+
+      return c.json({ error: 'AI request failed', message: 'Upstream AI service error' }, 502);
     }
   };
 };

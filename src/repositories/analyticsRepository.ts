@@ -132,7 +132,8 @@ export const getRPEDistribution = async (
     JOIN workout_sessions ws ON ws.id = we.workout_session_id
     WHERE ws.date >= date('now', ? || ' days')
       AND wset.actual_rpe IS NOT NULL
-      AND wset.completed = 1`,
+      AND wset.completed = 1
+      AND wset.is_warmup = 0`,
     [String(-days)],
   );
 
@@ -214,6 +215,7 @@ export const getMuscleGroupVolume = async (
     JOIN workout_sessions ws ON ws.id = we.workout_session_id
     WHERE ws.date >= date('now', ? || ' days')
       AND wset.completed = 1
+      AND wset.is_warmup = 0
       AND wset.actual_weight IS NOT NULL
       AND wset.actual_reps IS NOT NULL`,
     [String(-days)],
@@ -223,10 +225,16 @@ export const getMuscleGroupVolume = async (
 
   for (const row of rows) {
     const volume = row.actual_weight * row.actual_reps;
+    if (!row.muscle_groups) {
+      continue;
+    }
     let muscleGroups: string[];
     try {
       muscleGroups = JSON.parse(row.muscle_groups);
     } catch {
+      continue;
+    }
+    if (!Array.isArray(muscleGroups)) {
       continue;
     }
     for (const mg of muscleGroups) {
@@ -251,6 +259,7 @@ export const getWeeklyMuscleHeatmap = async (
     JOIN workout_sessions ws ON ws.id = we.workout_session_id
     WHERE ws.date >= date('now', ? || ' days')
       AND wset.completed = 1
+      AND wset.is_warmup = 0
       AND wset.actual_weight IS NOT NULL
       AND wset.actual_reps IS NOT NULL`,
     [String(-days)],
@@ -265,10 +274,16 @@ export const getWeeklyMuscleHeatmap = async (
 
   for (const row of rows) {
     const volume = row.actual_weight * row.actual_reps;
+    if (!row.muscle_groups) {
+      continue;
+    }
     let muscleGroups: string[];
     try {
       muscleGroups = JSON.parse(row.muscle_groups);
     } catch {
+      continue;
+    }
+    if (!Array.isArray(muscleGroups)) {
       continue;
     }
     for (const mg of muscleGroups) {
@@ -281,4 +296,3 @@ export const getWeeklyMuscleHeatmap = async (
     .map(([muscleGroup, volume]) => ({ muscleGroup, volume }))
     .sort((a, b) => b.volume - a.volume);
 };
-

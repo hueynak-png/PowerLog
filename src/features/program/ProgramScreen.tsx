@@ -38,7 +38,6 @@ import { requestPlanGeneration, requestPlanParse, isAIConfigured } from '@/src/s
 import type { PlanGenerationResponse } from '@/src/services/aiService';
 import { adaptChatGPTPlanToImportedPlan, assertParsedPlanMatchesInboxDuration } from '@/src/services/chatgptPlanAdapter';
 import { ackImportedChatGPTPlan, listPendingChatGPTPlans } from '@/src/services/chatgptPlanSyncClient';
-import { getChatGPTSyncCode } from '@/src/services/chatgptPlanSyncSettings';
 import type { PendingChatGPTPlan } from '@/src/services/chatgptPlanSyncTypes';
 import { activeCycleId, chatGPTSyncMarker, isChatGPTSyncImport, saveImportedPlan, verifyImportedPlan, type ImportedPlanData } from '@/src/services/importedPlanService';
 import { parseCanonicalChatGPTPlanText } from '@/src/services/parseCanonicalChatGPTPlanText';
@@ -249,7 +248,6 @@ export function ProgramScreen() {
   const [chatGPTSaving, setChatGPTSaving] = useState(false);
   const [chatGPTParsing, setChatGPTParsing] = useState(false);
   const [chatGPTParsedPlan, setChatGPTParsedPlan] = useState<ImportedPlanData | null>(null);
-  const [chatGPTConfigured, setChatGPTConfigured] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!db) return;
@@ -267,17 +265,13 @@ export function ProgramScreen() {
 
   useEffect(() => {
     let mounted = true;
-    void getChatGPTSyncCode().then(async (code) => {
-      if (!mounted) return;
-      setChatGPTConfigured(Boolean(code.trim()));
-      if (!code.trim()) return;
-      try {
-        const items = await listPendingChatGPTPlans(code);
+    void listPendingChatGPTPlans()
+      .then((items) => {
         if (mounted) setChatGPTPlans(items);
-      } catch {
+      })
+      .catch(() => {
         // Initial detection is intentionally quiet; manual checks show safe diagnostics.
-      }
-    });
+      });
     return () => { mounted = false; };
   }, []);
 
@@ -439,16 +433,9 @@ export function ProgramScreen() {
   };
 
   const checkChatGPTPlans = async (openModal = true) => {
-    const syncCode = await getChatGPTSyncCode();
-    setChatGPTConfigured(Boolean(syncCode.trim()));
-    if (!syncCode.trim()) {
-      showAlert('尚未配置同步码', '请先在设置中保存 ChatGPT 同步码。');
-      router.push('/settings');
-      return;
-    }
     setChatGPTChecking(true);
     try {
-      const items = await listPendingChatGPTPlans(syncCode);
+      const items = await listPendingChatGPTPlans();
       setChatGPTPlans(items);
       if (openModal) setShowChatGPTPlans(true);
     } catch (error) {
@@ -468,11 +455,6 @@ export function ProgramScreen() {
       showAlert('请先解析计划', '请先执行 AI 解析并检查完整预览。');
       return;
     }
-    const syncCode = await getChatGPTSyncCode();
-    if (!syncCode.trim()) {
-      showAlert('尚未配置同步码', '请先在设置中保存 ChatGPT 同步码。');
-      return;
-    }
     setChatGPTSaving(true);
     try {
       let localProgram: Program;
@@ -489,7 +471,7 @@ export function ProgramScreen() {
         await refresh();
       }
       const savedWeekCount = selectedChatGPTPlan.kind === 'raw_plan_text' ? selectedChatGPTPlan.durationWeeks : data!.weeks.length;
-      await ackImportedChatGPTPlan(selectedChatGPTPlan.syncId, { status: 'imported', localPlanId: localProgram.id, savedWeekCount }, syncCode);
+      await ackImportedChatGPTPlan(selectedChatGPTPlan.syncId, { status: 'imported', localPlanId: localProgram.id, savedWeekCount });
       setChatGPTPlans((items) => items.filter((item) => item.syncId !== selectedChatGPTPlan.syncId));
       setSelectedChatGPTPlan(null);
       setChatGPTParsedPlan(null);
@@ -619,10 +601,9 @@ export function ProgramScreen() {
         startDate: instStartDate,
         userMaxes: { squat: finalSquat, bench: finalBench, deadlift: finalDeadlift },
         scheduleOffsets: scheduleWeekdays,
-        trainingDaysPerWeek: 4,
+        trainingDaysPerWeek: scheduleWeekdays.length || 4,
         enableAiFatigueAdjustment: enableAiAdjustment,
         adjustmentWeeks: 2,
-        intensityTier: (intensityPreference === 'moderate' ? 'standard' : intensityPreference) as 'conservative' | 'standard' | 'aggressive',
       });
       setShowInstantiateModal(false);
       const wasReplacing = cycle != null && cycle.programId !== instantiatingProgram.id;
@@ -740,8 +721,8 @@ export function ProgramScreen() {
         <Card variant="coach" style={styles.card}>
           <Text style={styles.programDesc}>该计划将保存到计划库，不会自动替换或激活当前周期。</Text>
           <Button
-            title={chatGPTConfigured ? (chatGPTPlans.length ? `查看 ${chatGPTPlans.length} 个 ChatGPT 待导入计划` : '检查 ChatGPT 待导入计划') : '前往设置同步码'}
-            onPress={() => chatGPTConfigured ? void checkChatGPTPlans() : router.push('/settings')}
+            title={chatGPTPlans.length ? `查看 ${chatGPTPlans.length} 个 ChatGPT 待导入计划` : '检查 ChatGPT 待导入计划'}
+            onPress={() => void checkChatGPTPlans()}
             loading={chatGPTChecking}
             variant="secondary"
             fullWidth

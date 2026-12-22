@@ -661,6 +661,7 @@
     "cloudSyncSubtitle": "Safari、PWA 及其他浏览器的手动恢复密钥备份与恢复。",
     "dataBackupSubtitle": "在网页版下载或导入本地数据库备份文件。",
     "kcal": "千卡",
+    "powerLogVersion": "IronBase v{{version}}",
     "searchExerciseHint": "按英文、中文或分类搜索",
     "noExercisesFound": "未找到动作。",
     "yyyyMMDD": "YYYY-MM-DD",

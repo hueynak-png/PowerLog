@@ -1,6 +1,12 @@
 import { Platform } from 'react-native';
 
-import { createPreRestoreBackup, exportLocalSnapshot, replaceLocalSnapshot } from '@/src/db/snapshot';
+import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
+import {
+  createPreRestoreBackup,
+  exportLocalSnapshot,
+  replaceLocalSnapshot,
+  validateDatabaseSnapshot,
+} from '@/src/db/snapshot';
 import { getAppVersion } from './versionService';
 
 const getTimestampForFile = (): string => new Date().toISOString().replace(/[:.]/g, '-');
@@ -26,7 +32,17 @@ export const exportBackupFile = async (): Promise<string> => {
 
 export const importBackupFile = async (file: File): Promise<{ backupId: string; createdAt: string }> => {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const backup = await createPreRestoreBackup();
-  await replaceLocalSnapshot(bytes);
+  await validateDatabaseSnapshot(bytes, CURRENT_SCHEMA_VERSION);
+
+  const originalBytes = await exportLocalSnapshot();
+  const backup = await createPreRestoreBackup(originalBytes);
+
+  try {
+    await replaceLocalSnapshot(bytes);
+  } catch (error) {
+    await replaceLocalSnapshot(originalBytes).catch(() => undefined);
+    throw error;
+  }
+
   return backup;
 };

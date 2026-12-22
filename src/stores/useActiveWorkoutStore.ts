@@ -51,6 +51,8 @@ const emptyWorkoutState = {
 
 const ACTIVE_SESSION_KEY = 'powerlog-active-session';
 
+const addingSetFor = new Set<string>();
+
 const persistActiveSession = (sessionId: string | null) => {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
     try {
@@ -76,8 +78,14 @@ const getSetVolume = (set: WorkoutSet): number => {
   return calculateSetVolume(set.actualWeight ?? set.plannedWeight ?? 0, set.actualReps ?? set.plannedReps ?? 0);
 };
 
-const getSessionDuration = (session: WorkoutSession): number =>
-  Math.max(0, Math.floor((Date.now() - new Date(session.startedAt).getTime()) / 1000));
+const getSessionDuration = (session: WorkoutSession): number => {
+  const startMs = new Date(session.startedAt).getTime();
+  if (!Number.isFinite(startMs)) {
+    return 0;
+  }
+
+  return Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+};
 
 export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
   ...emptyWorkoutState,
@@ -194,14 +202,20 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
     const exercises = await Promise.all(
       workoutExercises.map(async (workoutExercise) => {
         const exercise = await getExerciseById(db, workoutExercise.exerciseId);
-
-        if (!exercise) {
-          throw new Error(`Exercise not found: ${workoutExercise.exerciseId}`);
-        }
+        const resolvedExercise: Exercise = exercise ?? {
+          id: workoutExercise.exerciseId,
+          nameEn: 'Deleted Exercise',
+          nameZh: '已删除动作',
+          category: 'bodyweight',
+          liftFamily: 'accessory',
+          role: 'accessory',
+          muscleGroups: [],
+          isCustom: true,
+        };
 
         return {
           ...workoutExercise,
-          exercise,
+          exercise: resolvedExercise,
           sets: allSets.filter((workoutSet) => workoutSet.workoutExerciseId === workoutExercise.id),
         };
       }),
@@ -250,10 +264,22 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
 
   reorderExercise: (fromIndex, toIndex) => {
     set((state) => {
-      const newExercises = [...state.exercises];
+      const exercises = state.exercises;
+
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= exercises.length ||
+        toIndex >= exercises.length ||
+        fromIndex === toIndex
+      ) {
+        return state;
+      }
+
+      const newExercises = [...exercises];
       const [movedExercise] = newExercises.splice(fromIndex, 1);
       newExercises.splice(toIndex, 0, movedExercise);
-      
+
       return {
         exercises: newExercises.map((exercise, index) => ({
           ...exercise,
@@ -264,24 +290,37 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
   },
 
   addSet: async (db, workoutExerciseId) => {
-    const workoutExercise = get().exercises.find((exercise) => exercise.id === workoutExerciseId);
-
-    if (!workoutExercise) {
-      throw new Error(`Workout exercise not found: ${workoutExerciseId}`);
+    if (addingSetFor.has(workoutExerciseId)) {
+      return;
     }
 
-    const savedSet = await addWorkoutSet(db, {
-      workoutExerciseId,
-      setNumber: workoutExercise.sets.length + 1,
-      completed: false,
-      isWarmup: false,
-    });
+    addingSetFor.add(workoutExerciseId);
 
-    set((state) => ({
-      exercises: state.exercises.map((exercise) =>
-        exercise.id === workoutExerciseId ? { ...exercise, sets: [...exercise.sets, savedSet] } : exercise,
-      ),
-    }));
+    try {
+      const workoutExercise = get().exercises.find((exercise) => exercise.id === workoutExerciseId);
+
+      if (!workoutExercise) {
+        throw new Error(`Workout exercise not found: ${workoutExerciseId}`);
+      }
+
+      const maxSetNumber = workoutExercise.sets.reduce((max, s) => Math.max(max, s.setNumber), 0);
+      const setNumber = maxSetNumber + 1;
+
+      const savedSet = await addWorkoutSet(db, {
+        workoutExerciseId,
+        setNumber,
+        completed: false,
+        isWarmup: false,
+      });
+
+      set((state) => ({
+        exercises: state.exercises.map((exercise) =>
+          exercise.id === workoutExerciseId ? { ...exercise, sets: [...exercise.sets, savedSet] } : exercise,
+        ),
+      }));
+    } finally {
+      addingSetFor.delete(workoutExerciseId);
+    }
   },
 
   removeSet: async (db, workoutExerciseId, setId) => {

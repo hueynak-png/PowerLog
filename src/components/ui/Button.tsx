@@ -17,19 +17,22 @@ interface ButtonProps {
   size?: ButtonSize;
   style?: ViewStyle;
   fullWidth?: boolean;
+  testID?: string;
 }
 
 const heights: Record<ButtonSize, number> = { sm: 36, md: 44, lg: 50 };
 
-export function Button({ title, onPress, variant = 'primary', disabled, loading, size = 'lg', style, fullWidth }: ButtonProps) {
+export function Button({ title, onPress, variant = 'primary', disabled, loading, size = 'lg', style, fullWidth, testID }: ButtonProps) {
   const isDisabled = disabled || loading;
 
   return (
     <Pressable
       onPress={onPress}
       disabled={isDisabled}
+      testID={testID}
       accessibilityRole="button"
       accessibilityLabel={title}
+      accessibilityState={{ disabled: Boolean(disabled || loading), busy: Boolean(loading) }}
       style={({ pressed }) => [
         styles.base,
         { minHeight: heights[size] },

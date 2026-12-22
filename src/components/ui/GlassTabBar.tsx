@@ -71,8 +71,9 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
               key={route.key}
               onPress={onPress}
               style={styles.tabItem}
-              accessibilityRole="button"
-              accessibilityState={isFocused ? { selected: true } : {}}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: isFocused }}
+              testID={`tab-${route.name}`}
             >
               <View
                 style={[
@@ -129,7 +130,7 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
   overlay: {
-    ...StyleSheet.absoluteFill,
+    ...StyleSheet.absoluteFillObject,
     borderRadius: radius.xxl,
   },
   tabRow: {

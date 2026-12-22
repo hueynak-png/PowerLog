@@ -13,9 +13,10 @@ interface TextFieldProps {
   keyboardType?: KeyboardTypeOptions;
   multiline?: boolean;
   secureTextEntry?: boolean;
+  testID?: string;
 }
 
-export function TextField({ label, value, onChangeText, placeholder, keyboardType, multiline, secureTextEntry }: TextFieldProps) {
+export function TextField({ label, value, onChangeText, placeholder, keyboardType, multiline, secureTextEntry, testID }: TextFieldProps) {
   return (
     <View style={styles.container}>
       <Text style={styles.label}>{label}</Text>
@@ -28,6 +29,7 @@ export function TextField({ label, value, onChangeText, placeholder, keyboardTyp
         keyboardType={keyboardType}
         multiline={multiline}
         secureTextEntry={secureTextEntry}
+        testID={testID}
         accessibilityLabel={label}
       />
     </View>

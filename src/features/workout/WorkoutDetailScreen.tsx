@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
-import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
@@ -15,7 +15,7 @@ import { RpeSelector } from '@/src/components/workout/RpeSelector';
 import { SetInput } from '@/src/components/workout/SetInput';
 import type { WorkoutSet } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
-import { showAlert } from '@/src/lib/alert';
+import { confirmAction, showAlert } from '@/src/lib/alert';
 import { formatDateTimeLocale, formatDurationLocale } from '@/src/lib/date';
 import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
 import { updateWorkoutSession } from '@/src/repositories';
@@ -79,6 +79,10 @@ export function WorkoutDetailScreen() {
     session?.durationSeconds ?? 0,
   );
 
+  const showError = (error: unknown) => {
+    showAlert(t('common.error'), error instanceof Error ? error.message : String(error));
+  };
+
   const toggleExpanded = (id: string) => {
     setExpandedIds((current) => {
       const next = new Set(current);
@@ -91,46 +95,88 @@ export function WorkoutDetailScreen() {
   const handleSetUpdate = async (set: WorkoutSet, field: string, value: number | null | boolean, rpeRequired: boolean) => {
     if (!db) return;
 
-    if (field === 'completed') {
-      if (value === true) {
-        if (rpeRequired && typeof set.actualRpe !== 'number') {
-          showAlert(t('workout.rpeRequired'), t('workoutRecording.rpeAlertMainLift'));
+    try {
+      if (field === 'completed') {
+        if (value === true) {
+          if (rpeRequired && typeof set.actualRpe !== 'number') {
+            showAlert(t('workout.rpeRequired'), t('workoutRecording.rpeAlertMainLift'));
+            return;
+          }
+          await completeSet(db, set.id);
           return;
         }
-        await completeSet(db, set.id);
+        await updateSet(db, set.id, { completed: false });
         return;
       }
-      await updateSet(db, set.id, { completed: false });
-      return;
-    }
 
-    await updateSet(db, set.id, { [field as SetField]: value } as Partial<WorkoutSet>);
+      await updateSet(db, set.id, { [field as SetField]: value } as Partial<WorkoutSet>);
+    } catch (error) {
+      showError(error);
+    }
   };
 
   const handleRpeChange = async (setId: string, rpe: number) => {
     if (!db) return;
-    await updateSet(db, setId, { actualRpe: rpe });
+    try {
+      await updateSet(db, setId, { actualRpe: rpe });
+    } catch (error) {
+      showError(error);
+    }
   };
 
   const handleAddSet = async (workoutExerciseId: string) => {
     if (!db) return;
-    await addSet(db, workoutExerciseId);
-    setExpandedIds((current) => new Set(current).add(workoutExerciseId));
+    try {
+      await addSet(db, workoutExerciseId);
+      setExpandedIds((current) => new Set(current).add(workoutExerciseId));
+    } catch (error) {
+      showError(error);
+    }
   };
 
-  const handleRemoveSet = async (workoutExerciseId: string, setId: string) => {
+  const performRemoveSet = async (workoutExerciseId: string, setId: string) => {
     if (!db) return;
-    await removeSet(db, workoutExerciseId, setId);
+    try {
+      await removeSet(db, workoutExerciseId, setId);
+    } catch (error) {
+      showError(error);
+    }
   };
 
-  const handleRemoveExercise = async (workoutExerciseId: string) => {
+  const handleRemoveSet = (workoutExerciseId: string, setId: string, setNumber: number) => {
     if (!db) return;
-    await removeExercise(db, workoutExerciseId);
-    setExpandedIds((current) => {
-      const next = new Set(current);
-      next.delete(workoutExerciseId);
-      return next;
-    });
+    confirmAction(
+      t('workout.removeSet'),
+      t('workoutRecording.deleteSet', { number: setNumber }),
+      () => {
+        void performRemoveSet(workoutExerciseId, setId);
+      },
+    );
+  };
+
+  const performRemoveExercise = async (workoutExerciseId: string) => {
+    if (!db) return;
+    try {
+      await removeExercise(db, workoutExerciseId);
+      setExpandedIds((current) => {
+        const next = new Set(current);
+        next.delete(workoutExerciseId);
+        return next;
+      });
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  const handleRemoveExercise = (workoutExerciseId: string, exerciseName: string) => {
+    if (!db) return;
+    confirmAction(
+      t('workout.removeExercise'),
+      t('workoutRecording.deleteExercise', { name: exerciseName }),
+      () => {
+        void performRemoveExercise(workoutExerciseId);
+      },
+    );
   };
 
   const isCompleted = !!session?.endedAt;
@@ -160,10 +206,15 @@ export function WorkoutDetailScreen() {
             variant={isEditing ? 'primary' : 'secondary'}
             onPress={async () => {
               if (isEditing && db && session) {
-                await updateWorkoutSession(db, session.id, {
-                  completionRate: summary.completionRate,
-                  totalVolume: summary.totalVolume,
-                });
+                try {
+                  await updateWorkoutSession(db, session.id, {
+                    completionRate: summary.completionRate,
+                    totalVolume: summary.totalVolume,
+                  });
+                } catch (error) {
+                  showError(error);
+                  return;
+                }
               }
               setIsEditing(!isEditing);
               setShowPicker(false);
@@ -196,7 +247,7 @@ export function WorkoutDetailScreen() {
                 {isEditing ? (
                   <>
                     <Pressable
-                      onPress={() => void handleRemoveExercise(workoutExercise.id)}
+                      onPress={() => handleRemoveExercise(workoutExercise.id, workoutExercise.exercise.nameEn)}
                       style={styles.deleteExerciseBtn}
                       accessibilityLabel={t('workoutRecording.deleteExercise', { name: workoutExercise.exercise.nameEn })}
                     >
@@ -226,7 +277,7 @@ export function WorkoutDetailScreen() {
                             />
                           </View>
                           <Pressable
-                            onPress={() => void handleRemoveSet(workoutExercise.id, set.id)}
+                            onPress={() => handleRemoveSet(workoutExercise.id, set.id, set.setNumber)}
                             style={styles.deleteSetBtn}
                             accessibilityLabel={t('workoutRecording.deleteSet', { number: set.setNumber })}
                           >

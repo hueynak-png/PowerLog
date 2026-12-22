@@ -234,32 +234,40 @@ export const deleteProgram = async (
   db: SQLiteDatabase,
   id: string,
 ): Promise<void> => {
-  const weeks = await getProgramWeeks(db, id);
-
-  for (const week of weeks) {
-    const days = await getProgramDays(db, week.id);
-
-    for (const day of days) {
-      await db.runAsync(
-        `DELETE FROM planned_sets WHERE planned_exercise_id IN (
-          SELECT id FROM planned_exercises WHERE program_day_id = ?
-        )`,
-        [day.id],
-      );
-      await db.runAsync(
-        'DELETE FROM planned_exercises WHERE program_day_id = ?',
-        [day.id],
-      );
-    }
-
+  const runDelete = async () => {
     await db.runAsync(
-      'DELETE FROM program_days WHERE program_week_id = ?',
-      [week.id],
+      `DELETE FROM planned_sets WHERE planned_exercise_id IN (
+        SELECT pe.id FROM planned_exercises pe
+        INNER JOIN program_days pd ON pd.id = pe.program_day_id
+        INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+        WHERE pw.program_id = ?
+      )`,
+      [id],
     );
-  }
+    await db.runAsync(
+      `DELETE FROM planned_exercises WHERE program_day_id IN (
+        SELECT pd.id FROM program_days pd
+        INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+        WHERE pw.program_id = ?
+      )`,
+      [id],
+    );
+    await db.runAsync(
+      `DELETE FROM program_days WHERE program_week_id IN (
+        SELECT id FROM program_weeks WHERE program_id = ?
+      )`,
+      [id],
+    );
+    await db.runAsync('DELETE FROM program_weeks WHERE program_id = ?', [id]);
+    await db.runAsync('DELETE FROM current_cycle WHERE program_id = ?', [id]);
+    await db.runAsync('DELETE FROM programs WHERE id = ?', [id]);
+  };
 
-  await db.runAsync('DELETE FROM program_weeks WHERE program_id = ?', [id]);
-  await db.runAsync('DELETE FROM programs WHERE id = ?', [id]);
+  if (db.withBatchAsync) {
+    await db.withBatchAsync(runDelete);
+  } else {
+    await runDelete();
+  }
 };
 
 // --- Program Weeks ---
@@ -456,7 +464,7 @@ export const getPlannedSetsForProgram = async (
   programId: string,
   limit?: number,
 ): Promise<PlannedSet[]> => {
-  const limitClause = limit ? `LIMIT ${limit}` : '';
+  const hasLimit = typeof limit === 'number' && Number.isInteger(limit) && limit > 0;
   const rows = await db.getAllAsync<PlannedSetRow>(
     `SELECT ps.* FROM planned_sets ps
      INNER JOIN planned_exercises pe ON pe.id = ps.planned_exercise_id
@@ -464,8 +472,8 @@ export const getPlannedSetsForProgram = async (
      INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
      WHERE pw.program_id = ?
      ORDER BY pw.week_number, pd.day_number, pe.order_index, ps.set_number
-     ${limitClause}`,
-    [programId],
+     ${hasLimit ? 'LIMIT ?' : ''}`,
+    hasLimit ? [programId, limit] : [programId],
   );
   return rows.map(toPlannedSet);
 };
@@ -506,27 +514,33 @@ export const setCurrentCycle = async (
   db: SQLiteDatabase,
   cycle: Omit<CurrentCycle, 'id'>,
 ): Promise<CurrentCycle> => {
-  await deactivateCurrentCycle(db);
-
   const id = generateId();
+  const apply = async () => {
+    await deactivateCurrentCycle(db);
+    await db.runAsync(
+      `INSERT INTO current_cycle (
+        id, program_id, goal, current_week, current_day, current_phase,
+        training_days_per_week, started_at, is_active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        cycle.programId,
+        cycle.goal,
+        cycle.currentWeek,
+        cycle.currentDay,
+        cycle.currentPhase,
+        cycle.trainingDaysPerWeek,
+        cycle.startedAt,
+        cycle.isActive ? 1 : 0,
+      ],
+    );
+  };
 
-  await db.runAsync(
-    `INSERT INTO current_cycle (
-      id, program_id, goal, current_week, current_day, current_phase,
-      training_days_per_week, started_at, is_active
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      id,
-      cycle.programId,
-      cycle.goal,
-      cycle.currentWeek,
-      cycle.currentDay,
-      cycle.currentPhase,
-      cycle.trainingDaysPerWeek,
-      cycle.startedAt,
-      cycle.isActive ? 1 : 0,
-    ],
-  );
+  if (db.withBatchAsync) {
+    await db.withBatchAsync(apply);
+  } else {
+    await apply();
+  }
 
   return { id, ...cycle };
 };
@@ -636,12 +650,10 @@ export const scheduleProgramDays = async (
   const startDateObj = parseLocalDate(startDate);
   const startOffset = getFirstTrainingOffset(startDate, scheduleOffsets);
   const weeks = await getProgramWeeks(db, programId);
-  console.log(`[scheduleProgramDays] programId=${programId} startDate=${startDate} startOffset=${startOffset} weeks=${weeks.length}`);
   const updates: Array<{ id: string; scheduledDate: string }> = [];
 
   for (const week of weeks) {
     const days = await getProgramDays(db, week.id);
-    console.log(`[scheduleProgramDays] week ${week.weekNumber}: ${days.length} days`);
     const weekOffset = (week.weekNumber - 1) * 7;
 
     for (const day of days) {

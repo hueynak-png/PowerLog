@@ -105,8 +105,8 @@ export const parseCanonicalChatGPTPlanText = (planText: string): ImportedPlanDat
   const seenDays = new Set<number>();
 
   const finishExercise = (path: string) => { completeExercise(currentExercise, path); currentExercise = undefined; currentSet = undefined; currentSetGroup = []; };
-  const finishDay = (path: string) => { finishExercise(path); completeDay(currentDay, path); currentDay = undefined; seenDays.clear(); };
-  const finishWeek = (path: string) => { finishDay(path); completeWeek(currentWeek, path); currentWeek = undefined; };
+  const finishDay = (path: string) => { finishExercise(path); completeDay(currentDay, path); currentDay = undefined; };
+  const finishWeek = (path: string) => { finishDay(path); completeWeek(currentWeek, path); currentWeek = undefined; seenDays.clear(); };
 
   const lines = planText.replace(/\r\n?/g, '\n').split('\n');
   for (let index = 0; index < lines.length; index += 1) {

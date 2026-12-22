@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   DurableStorageAckConflictError,
   expectedWeekCount,
+  normalizeChatGPTInboxPayload,
   type PendingChatGPTPlanRecord,
 } from '../chatgptPlanSync/contract';
 import type { Env } from '../index';
@@ -13,6 +14,8 @@ import {
 } from '../services/chatgptPlanInboxStorage';
 
 export const chatgptPlanInboxRoutes = new Hono<{ Bindings: Env }>();
+
+const MAX_INBOX_BODY_BYTES = 512 * 1024;
 
 const recordSchema = z.object({
   syncId: z.string().min(1).max(256),
@@ -73,11 +76,26 @@ chatgptPlanInboxRoutes.post('/lookup', async (c) => {
 
 chatgptPlanInboxRoutes.post('/', async (c) => {
   if (!await authorized(c.env, c.req.header('Authorization'))) return c.json({ error: 'Invalid recovery key' }, 401);
+  const contentLength = Number(c.req.header('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_INBOX_BODY_BYTES) {
+    return c.json({ error: 'Inbox payload too large' }, 413);
+  }
   const parsed = recordSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: 'Invalid inbox create request' }, 400);
+  const normalizedPayload = (() => {
+    try {
+      const payload = normalizeChatGPTInboxPayload(parsed.data.payload);
+      const weeks = expectedWeekCount(payload);
+      if (!Number.isInteger(weeks) || weeks <= 0) throw new Error('Invalid');
+      return payload;
+    } catch {
+      return null;
+    }
+  })();
+  if (!normalizedPayload) return c.json({ error: 'Invalid inbox payload' }, 400);
   try {
     const created = await new D1ChatGPTPlanInboxStorage(c.env.SYNC_DB).createIfAbsent(
-      parsed.data as unknown as PendingChatGPTPlanRecord,
+      { ...parsed.data, payload: normalizedPayload } as PendingChatGPTPlanRecord,
     );
     return c.json({ success: true, data: created }, created.created ? 201 : 200);
   } catch (error) {

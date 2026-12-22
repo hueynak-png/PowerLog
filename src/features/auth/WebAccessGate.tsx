@@ -5,120 +5,120 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
-type SessionResponse = { authenticated?: boolean };
+type SessionResponse = {
+  authenticated?: boolean;
+  email?: string;
+  reason?: string;
+  allowedEmail?: string;
+  authMode?: string;
+};
 
 const isWeb = Platform.OS === 'web';
-
-const getSession = async (): Promise<boolean> => {
-  const response = await fetch('/api/auth/session', { credentials: 'include' });
-  if (!response.ok) return false;
-
-  const body = await response.json() as SessionResponse;
-  return body.authenticated === true;
-};
+const DEFAULT_ALLOWED_EMAIL = 'hueynak@gmail.com';
 
 export function WebAccessGate({ children }: PropsWithChildren) {
   const [checkingSession, setCheckingSession] = useState(isWeb);
   const [authenticated, setAuthenticated] = useState(false);
-  const [password, setPassword] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [reason, setReason] = useState<string | null>(null);
+  const [allowedEmail, setAllowedEmail] = useState(DEFAULT_ALLOWED_EMAIL);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!isWeb) return;
-
-    let mounted = true;
-    void getSession()
-      .then((isAuthenticated) => {
-        if (mounted) setAuthenticated(isAuthenticated);
-      })
-      .catch(() => {
-        if (mounted) setAuthenticated(false);
-      })
-      .finally(() => {
-        if (mounted) setCheckingSession(false);
-      });
-
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  const handleUnlock = async () => {
-    if (!password || submitting) return;
-
-    setSubmitting(true);
+  const checkSession = async () => {
+    setCheckingSession(true);
     setError(null);
+
     try {
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
+      const response = await fetch('/api/auth/session', { credentials: 'include' });
       const body = await response.json().catch(() => ({})) as SessionResponse;
 
+      setAllowedEmail(body.allowedEmail ?? DEFAULT_ALLOWED_EMAIL);
+
       if (response.ok && body.authenticated === true) {
-        setPassword('');
         setAuthenticated(true);
+        setReason(null);
         return;
       }
 
-      setPassword('');
-      setError(response.status === 401 ? '密码不正确，请重试。' : '暂时无法解锁，请稍后重试。');
+      setAuthenticated(false);
+      setReason(body.reason ?? null);
+
+      if (!response.ok) {
+        setError('暂时无法验证 Cloudflare 登录状态，请稍后重试。');
+      }
     } catch {
-      setError('暂时无法解锁，请稍后重试。');
+      setAuthenticated(false);
+      setReason(null);
+      setAllowedEmail(DEFAULT_ALLOWED_EMAIL);
+      setError('暂时无法验证 Cloudflare 登录状态，请稍后重试。');
     } finally {
-      setSubmitting(false);
+      setCheckingSession(false);
     }
   };
+
+  useEffect(() => {
+    if (!isWeb) return;
+    void checkSession();
+  }, []);
 
   if (!isWeb) return <>{children}</>;
   if (authenticated) return <>{children}</>;
 
+  const subtitle = checkingSession
+    ? '正在验证 Cloudflare 登录状态…'
+    : reason === 'forbidden_email'
+      ? `当前登录账号无访问权限，请使用 ${allowedEmail} 登录。`
+      : reason === 'not_configured'
+        ? '服务端尚未配置 Cloudflare Access（CF_ACCESS_TEAM_DOMAIN / CF_ACCESS_AUD）。'
+        : `请使用 Cloudflare Access（${allowedEmail}）一键登录。`;
+
+  const primaryLabel = reason === 'forbidden_email'
+    ? '切换 Cloudflare 账号'
+    : '使用 Cloudflare 一键登录';
+
+  const handlePrimaryPress = () => {
+    if (reason === 'forbidden_email') {
+      window.location.assign('/cdn-cgi/access/logout');
+      return;
+    }
+
+    window.location.assign('/');
+  };
+
   return (
     <View style={styles.page}>
       <View style={styles.card}>
-        <Text style={styles.eyebrow}>PRIVATE TRAINING LOG</Text>
+        <Text style={styles.eyebrow}>CLOUDFLARE ACCESS</Text>
         <Text style={styles.title}>IronBase</Text>
-        <Text style={styles.subtitle}>
-          {checkingSession ? '正在验证访问权限…' : '请输入访问密码以解锁。'}
-        </Text>
-        {checkingSession ? (
-          <ActivityIndicator color="#f4b860" style={styles.spinner} />
-        ) : (
-          <>
-            <TextInput
-              accessibilityLabel="访问密码"
-              autoCapitalize="none"
-              autoCorrect={false}
-              onChangeText={setPassword}
-              onSubmitEditing={() => void handleUnlock()}
-              placeholder="访问密码"
-              placeholderTextColor="#8b8b8b"
-              secureTextEntry
-              style={styles.input}
-              value={password}
-            />
-            {error ? <Text style={styles.error}>{error}</Text> : null}
-            <Pressable
-              accessibilityRole="button"
-              disabled={!password || submitting}
-              onPress={() => void handleUnlock()}
-              style={({ pressed }) => [
-                styles.button,
-                (!password || submitting) && styles.buttonDisabled,
-                pressed && styles.buttonPressed,
-              ]}
-            >
-              <Text style={styles.buttonText}>{submitting ? '正在解锁…' : '解锁'}</Text>
-            </Pressable>
-          </>
-        )}
+        <Text style={styles.subtitle}>{subtitle}</Text>
+        {checkingSession ? <ActivityIndicator color="#f4b860" style={styles.spinner} /> : null}
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+        <Pressable
+          accessibilityRole="button"
+          disabled={checkingSession}
+          onPress={handlePrimaryPress}
+          style={({ pressed }) => [
+            styles.button,
+            checkingSession && styles.buttonDisabled,
+            pressed && styles.buttonPressed,
+          ]}
+        >
+          <Text style={styles.buttonText}>{primaryLabel}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={checkingSession}
+          onPress={() => void checkSession()}
+          style={({ pressed }) => [
+            styles.secondaryButton,
+            checkingSession && styles.buttonDisabled,
+            pressed && styles.secondaryButtonPressed,
+          ]}
+        >
+          <Text style={styles.secondaryButtonText}>重新检查</Text>
+        </Pressable>
       </View>
     </View>
   );
@@ -162,17 +162,8 @@ const styles = StyleSheet.create({
   },
   spinner: {
     alignSelf: 'flex-start',
-    marginVertical: 12,
-  },
-  input: {
-    backgroundColor: '#101113',
-    borderColor: '#464a51',
-    borderRadius: 12,
-    borderWidth: 1,
-    color: '#f6f7f9',
-    fontSize: 16,
-    height: 48,
-    paddingHorizontal: 14,
+    marginBottom: 8,
+    marginTop: 4,
   },
   error: {
     color: '#ff8c8c',
@@ -198,5 +189,24 @@ const styles = StyleSheet.create({
     color: '#1c160d',
     fontSize: 16,
     fontWeight: '800',
+  },
+  secondaryButton: {
+    alignItems: 'center',
+    backgroundColor: '#101113',
+    borderColor: '#464a51',
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 10,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+  },
+  secondaryButtonPressed: {
+    backgroundColor: '#22252a',
+  },
+  secondaryButtonText: {
+    color: '#bec2c9',
+    fontSize: 15,
+    fontWeight: '700',
   },
 });
