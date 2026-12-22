@@ -625,7 +625,7 @@ export function HomeDashboard() {
   if (!db || isLoading) {
     return (
       <GeminiBackdrop>
-        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+        <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
           <View style={styles.loadingContainer}>
             <ActivityIndicator color={theme.primary} />
             <Text style={styles.loadingText}>{t('common.loadingDashboard')}</Text>
@@ -637,10 +637,10 @@ export function HomeDashboard() {
 
   return (
     <GeminiBackdrop>
-      <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+      <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
         <ScrollView
           style={styles.scrollView}
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[styles.content, { paddingBottom: spacing.dockBottomInset + 28 + insets.bottom }]}
           showsVerticalScrollIndicator={false}
         >
           {/* Airy Google/Gemini Daylight Header */}

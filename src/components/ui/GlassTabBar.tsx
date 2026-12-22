@@ -278,11 +278,11 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
   });
 
   const focusedKey = state.routes[state.index]?.key;
-  const bottomOffset = Math.max(insets.bottom, 12);
+  const bottomOffset = insets.bottom > 0 ? Math.max(insets.bottom - 12, 16) : 12;
 
   const fadeGradient = isDark
-    ? 'linear-gradient(to top, #080B14 0%, rgba(8,11,20,0.92) 38%, rgba(8,11,20,0) 100%)'
-    : 'linear-gradient(to top, #F3F6FC 0%, rgba(243,246,252,0.92) 38%, rgba(243,246,252,0) 100%)';
+    ? 'linear-gradient(to top, rgba(8,11,20,0.88) 0%, rgba(8,11,20,0.48) 42%, rgba(8,11,20,0) 100%)'
+    : 'linear-gradient(to top, rgba(243,246,252,0.88) 0%, rgba(243,246,252,0.48) 42%, rgba(243,246,252,0) 100%)';
 
   const activeBackground = isDark
     ? 'rgba(138, 180, 248, 0.16)'

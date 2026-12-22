@@ -53,6 +53,21 @@ body,
 #root {
   min-height: 100%;
   height: 100%;
+  height: 100dvh;
+}
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html,
+  body,
+  #root {
+    height: 100vh;
+    min-height: 100vh;
+  }
+}
+html.powerlog-standalone,
+html.powerlog-standalone body,
+html.powerlog-standalone #root {
+  height: 100vh;
+  min-height: 100vh;
 }
 @media (prefers-color-scheme: dark) {
   html:not(.powerlog-light),
@@ -98,6 +113,11 @@ const initialColorSchemeScript = `
     document.documentElement.classList.toggle('powerlog-dark', isDark);
     document.documentElement.classList.toggle('powerlog-light', saved === 'light');
     document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    var isStandalone = Boolean(
+      (window.navigator && window.navigator.standalone === true) ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    );
+    document.documentElement.classList.toggle('powerlog-standalone', isStandalone);
   } catch (error) {}
 })();`;
 
@@ -111,6 +131,11 @@ if (colorSchemeQuery) {
     document.documentElement.classList.toggle('powerlog-dark', isDark);
     document.documentElement.classList.toggle('powerlog-light', saved === 'light');
     document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    var isStandalone = Boolean(
+      (window.navigator && window.navigator.standalone === true) ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    );
+    document.documentElement.classList.toggle('powerlog-standalone', isStandalone);
   };
   syncColorSchemeClass();
   if (colorSchemeQuery.addEventListener) {

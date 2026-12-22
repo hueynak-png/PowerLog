@@ -384,8 +384,8 @@ export function CalendarScreen() {
 
   return (
     <GeminiBackdrop>
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: spacing.dockBottomInset + 48 + insets.bottom }]} showsVerticalScrollIndicator={false}>
         <View style={[styles.hero, { paddingTop: insets.top + spacing.xs }]}>
           <Text style={styles.eyebrow}>{t('calendar.trainingHistory')}</Text>
           <Text style={styles.title}>{t('nav.calendar')}</Text>

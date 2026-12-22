@@ -141,7 +141,7 @@ export function AnalyticsScreen() {
   if (!db || isLoading) {
     return (
       <GeminiBackdrop>
-        <SafeAreaView style={styles.safeArea}>
+        <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
           <View style={styles.loading}>
             <ActivityIndicator color={theme.primary} />
             <Text style={styles.loadingText}>{t('common.loadingAnalytics')}</Text>
@@ -178,8 +178,8 @@ export function AnalyticsScreen() {
 
   return (
     <GeminiBackdrop>
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: spacing.dockBottomInset + 24 + insets.bottom }]} showsVerticalScrollIndicator={false}>
         <View style={[styles.hero, { paddingTop: insets.top }]}>
           <Text style={styles.eyebrow}>{t('analytics.trainingIntelligence')}</Text>
           <Text style={styles.pageTitle}>{t('nav.analytics')}</Text>
