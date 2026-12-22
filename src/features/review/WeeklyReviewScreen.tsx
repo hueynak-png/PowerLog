@@ -46,6 +46,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   };
 
   const activePeriod = initialPeriod || period || getDefaultPeriod();
+  const showEmptyState = !showHistory && !review && !isLoading;
 
   // Load saved reviews list
   useEffect(() => {
@@ -223,8 +224,22 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
 
   return (
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+      <View style={[styles.navBar, { paddingTop: insets.top }]}>
+        <Pressable
+          style={styles.backButton}
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)' as Href))}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.back')}
+        >
+          <Text style={styles.backButtonText}>‹ {t('common.back')}</Text>
+        </Pressable>
+        <Text style={styles.navTitle} numberOfLines={1}>
+          {t('home.weeklyReview')}
+        </Text>
+      </View>
+
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={{ paddingTop: insets.top }}>
+        <View>
           <Text style={styles.title}>{t('review.weeklyReview')}</Text>
           <Text style={styles.subtitle}>
             {period ? t('reviewExtras.aiAnalysisPeriod', { start: period.start, end: period.end }) : t('reviewExtras.aiPoweredAnalysis')}
@@ -237,8 +252,38 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
           <Button title={t('review.backToLatest')} onPress={handleBackToLatest} variant="secondary" size="sm" />
         )}
 
+        {/* Empty state when no review exists for the current period */}
+        {showEmptyState && (
+          <Card variant="outlined" style={styles.card}>
+            <Text style={styles.emptyStateTitle}>
+              {t('review.noReviewYetTitle', { defaultValue: '暂无周报' })}
+            </Text>
+            <Text style={styles.emptyText}>
+              {t('reviewExtras.noReviewGeneratedYet', {
+                defaultValue: `还没有为 ${activePeriod.start} → ${activePeriod.end} 生成周报。生成 AI 周报，或先从日历选择日期范围。`,
+                start: activePeriod.start,
+                end: activePeriod.end,
+              })}
+            </Text>
+            <View style={styles.emptyStateActions}>
+              <Button
+                title={t('review.generateReview', { defaultValue: t('review.generateWeeklyReview') })}
+                onPress={handleGenerateReview}
+                size="md"
+                disabled={!db}
+              />
+              <Button
+                title={t('review.selectFromCalendar')}
+                onPress={() => router.push('/(tabs)/calendar' as Href)}
+                variant="secondary"
+                size="md"
+              />
+            </View>
+          </Card>
+        )}
+
         {/* Generate button when no review loaded or in custom period mode */}
-        {(!review || initialPeriod) && !isLoading && (
+        {!showEmptyState && (!review || initialPeriod) && !isLoading && (
           <Button
             title={initialPeriod ? t('review.generateReviewForPeriod', { start: activePeriod.start, end: activePeriod.end }) : t('review.generateWeeklyReview')}
             onPress={handleGenerateReview}
@@ -247,13 +292,13 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         )}
 
         {/* Select from Calendar button */}
-        {!isLoading && (
+        {!showEmptyState && !isLoading && (
           <View style={{ marginTop: spacing.sm }}>
             <Button
               title={t('review.selectFromCalendar')}
               onPress={() => router.push('/(tabs)/calendar' as Href)}
               variant="secondary"
-              size="sm"
+              size="md"
             />
           </View>
         )}
@@ -368,7 +413,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                         <Button
                           title={t('review.deleteReport')}
                           size="sm"
-                          variant="secondary"
+                          variant="dangerSoft"
                           onPress={() => handleDeleteReview(item)}
                         />
                       </View>
@@ -386,6 +431,32 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
+  navBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.sm,
+    paddingBottom: spacing.sm,
+    backgroundColor: colors.background,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.divider,
+  },
+  backButton: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
+  },
+  backButtonText: {
+    ...typography.body,
+    color: colors.primary,
+    fontWeight: '600',
+  },
+  navTitle: {
+    flex: 1,
+    ...typography.headline,
+    color: colors.textPrimary,
+    textAlign: 'center',
+    paddingRight: spacing.lg,
+  },
   content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset },
   title: { ...typography.largeTitle, color: colors.textPrimary },
   subtitle: { ...typography.body, color: colors.textSecondary, marginTop: spacing.xs, marginBottom: spacing.lg },
@@ -403,6 +474,8 @@ const styles = StyleSheet.create({
   suggestionType: { ...typography.caption, color: colors.primary, fontWeight: '700', textTransform: 'uppercase', marginBottom: 2 },
   deloadStatus: { ...typography.headline, color: colors.success, marginBottom: spacing.xs },
   deloadNeeded: { color: colors.warning },
+  emptyStateTitle: { ...typography.headline, color: colors.textPrimary, marginBottom: spacing.xs },
+  emptyStateActions: { marginTop: spacing.md, gap: spacing.sm },
   // History section styles
   segmentRow: { flexDirection: 'row', backgroundColor: colors.surfaceSecondary, borderRadius: 10, padding: 3 },
   segment: { flex: 1, paddingVertical: spacing.sm, alignItems: 'center', borderRadius: 8 },

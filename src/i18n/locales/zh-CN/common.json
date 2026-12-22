@@ -1,6 +1,6 @@
 {
   "nav": {
-    "home": "首页",
+    "home": "今日",
     "workout": "训练",
     "calendar": "日历",
     "program": "计划",
@@ -431,7 +431,8 @@
     "Hamstrings": "腘绳",
     "Lower Back": "下背",
     "Upper Back": "上背",
-    "Full Body": "全身"
+    "Full Body": "全身",
+    "Abs": "腹肌"
   },
   "seedPrograms": {
     "seed-program-brad-full-cycle": {
@@ -469,6 +470,7 @@
     "noData": "暂无数据",
     "logMoreSessions": "记录更多训练以填充此图表。",
     "logFewSessions": "记录几次训练以解锁此趋势。",
+    "logFewBodyweights": "记录几次体重数据以解锁此趋势。",
     "latestSample": "最新样本：{{label}}",
     "peak": "峰值 {{value}}"
   },
@@ -539,7 +541,7 @@
     "cycleDeactivateConfirm": "结束当前训练周期？",
     "heroSubtitle": "一站式生成、存储并激活结构化训练周期。",
     "createNewCycle": "根据你的目标、最大重量和日程创建新的训练周期。",
-    "activeBlockHint": "IronBase 应将此视为你的当前训练模块。",
+    "activeBlockHint": "当前生效的训练周期，系统将按此安排训练日与进度。",
     "activeBlock": "当前模块",
     "unknown": "未知",
     "week": "周",

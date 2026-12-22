@@ -1,9 +1,8 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { View, Text, TextInput, Pressable, StyleSheet } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
 import { spacing } from '@/src/theme/spacing';
-import { typography } from '@/src/theme/typography';
 import { radius } from '@/src/theme/radius';
 import { CompletionBadge } from './CompletionBadge';
 
@@ -31,6 +30,8 @@ export function SetInput({
   onUpdate, rpeRequired,
 }: SetInputProps) {
   const { t } = useTranslation();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [weightText, setWeightText] = useState(actualWeight != null ? String(actualWeight) : '');
   const [repsText, setRepsText] = useState(actualReps != null ? String(actualReps) : '');
   const [rpeText, setRpeText] = useState(actualRpe != null ? String(actualRpe) : '');
@@ -176,70 +177,197 @@ export function SetInput({
 
   const labelText = setLabel ?? (isWarmup ? 'W' : String(setNumber));
   const filmBadge = plannedNotes && plannedNotes.toLowerCase().includes('film');
+  const rpeMissing = rpeRequired && actualRpe == null;
 
   return (
-    <View style={[styles.row, completed && styles.completedRow, isWarmup && styles.warmup]}>
-      <View style={styles.setInfo}>
-        <View style={styles.setLabelCol}>
-          <Text style={[styles.setLabel, completed && styles.setNumCompleted]} numberOfLines={1}>{labelText}</Text>
-          {filmBadge && <Text style={styles.filmBadge}>film</Text>}
+    <View style={[styles.container, completed && styles.containerCompleted, isWarmup && styles.containerWarmup]}>
+      {(plannedSummary || filmBadge) ? (
+        <View style={styles.hintRow}>
+          {plannedSummary ? (
+            <Text style={styles.plannedSummary} numberOfLines={1}>{plannedSummary}</Text>
+          ) : null}
+          {filmBadge ? (
+            <Text style={styles.filmBadge} numberOfLines={1}>film</Text>
+          ) : null}
         </View>
-        {plannedSummary ? (
-          <Text style={styles.plannedSummary} numberOfLines={1}>{plannedSummary}</Text>
-        ) : null}
-      </View>
-      <View style={styles.inputGroup}>
-        <TextInput ref={weightRef} style={[styles.input, styles.weightInput, completed && styles.completedInput]} value={weightText}
-          onChangeText={handleWeightText} onBlur={commitWeight} keyboardType="decimal-pad" inputMode="decimal"
-          placeholder={t('setInput.kg')} placeholderTextColor={colors.textTertiary}
-          selectTextOnFocus returnKeyType="next" blurOnSubmit={false} onSubmitEditing={() => repsRef.current?.focus()}
-          accessibilityLabel={t('setInput.setWeight', { setNumber })} />
-        <TextInput ref={repsRef} style={[styles.input, styles.repsInput, completed && styles.completedInput]} value={repsText}
-          onChangeText={handleRepsText} onBlur={commitReps} keyboardType="number-pad"
-          placeholder={t('setInput.reps')} placeholderTextColor={colors.textTertiary}
-          selectTextOnFocus returnKeyType="next" blurOnSubmit={false} onSubmitEditing={() => rpeRef.current?.focus()}
-          accessibilityLabel={t('setInput.setReps', { setNumber })} />
-        <TextInput ref={rpeRef} style={[styles.input, styles.rpeInput, completed && styles.completedInput, rpeRequired && actualRpe == null && styles.rpeRequiredInput]} value={rpeText}
-          onChangeText={handleRpeText} onBlur={commitRpe} keyboardType="decimal-pad"
+      ) : null}
+
+      <View style={styles.inputRow}>
+        <View style={styles.setLabelCol}>
+          <Text
+            style={[styles.setLabel, completed && styles.setLabelCompleted]}
+            numberOfLines={1}
+          >
+            {labelText}
+          </Text>
+        </View>
+
+        <TextInput
+          ref={weightRef}
+          style={[styles.input, styles.weightInput, completed && styles.completedInput]}
+          value={weightText}
+          onChangeText={handleWeightText}
+          onBlur={commitWeight}
+          keyboardType="decimal-pad"
+          inputMode="decimal"
+          placeholder={t('setInput.kg')}
+          placeholderTextColor={theme.textTertiary}
+          selectTextOnFocus
+          returnKeyType="next"
+          blurOnSubmit={false}
+          onSubmitEditing={() => repsRef.current?.focus()}
+          accessibilityLabel={t('setInput.setWeight', { setNumber })}
+        />
+
+        <TextInput
+          ref={repsRef}
+          style={[styles.input, styles.repsInput, completed && styles.completedInput]}
+          value={repsText}
+          onChangeText={handleRepsText}
+          onBlur={commitReps}
+          keyboardType="number-pad"
+          placeholder={t('setInput.reps')}
+          placeholderTextColor={theme.textTertiary}
+          selectTextOnFocus
+          returnKeyType="next"
+          blurOnSubmit={false}
+          onSubmitEditing={() => rpeRef.current?.focus()}
+          accessibilityLabel={t('setInput.setReps', { setNumber })}
+        />
+
+        <TextInput
+          ref={rpeRef}
+          style={[styles.input, styles.rpeInput, completed && styles.completedInput, rpeMissing && styles.rpeRequiredInput]}
+          value={rpeText}
+          onChangeText={handleRpeText}
+          onBlur={commitRpe}
+          keyboardType="decimal-pad"
           inputMode="decimal"
           placeholder={rpeRequired ? t('setInput.rpeRequired') : t('setInput.rpe')}
-          placeholderTextColor={rpeRequired ? colors.warning : colors.textTertiary}
-          accessibilityLabel={t('setInput.setRpe', { setNumber })} />
+          placeholderTextColor={rpeMissing ? theme.warning : theme.textTertiary}
+          accessibilityLabel={t('setInput.setRpe', { setNumber })}
+        />
+
+        <Pressable
+          style={styles.completeButton}
+          onPress={() => { flushPendingInputs(); onUpdate('completed', !completed); }}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: completed }}
+          accessibilityLabel={completed ? t('setInput.setUncomplete', { setNumber }) : t('setInput.setComplete', { setNumber })}
+        >
+          <CompletionBadge completed={completed} size="md" />
+        </Pressable>
       </View>
-      <Pressable style={styles.completeButton} onPress={() => { flushPendingInputs(); onUpdate('completed', !completed); }}
-        accessibilityLabel={completed ? t('setInput.setUncomplete', { setNumber }) : t('setInput.setComplete', { setNumber })}>
-        <CompletionBadge completed={completed} size="sm" />
-      </Pressable>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  row: {
-    flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.xs, paddingVertical: spacing.sm,
-    borderWidth: 1, borderColor: colors.borderLight, gap: spacing.sm,
-    backgroundColor: colors.surface, borderRadius: radius.lg, marginBottom: spacing.sm,
-  },
-  completedRow: { backgroundColor: colors.successSoft, borderColor: colors.successBorder },
-  warmup: { opacity: 0.7 },
-  setInfo: { flex: 1, minWidth: 0, justifyContent: 'center' },
-  setLabelCol: { alignItems: 'flex-start' },
-  setLabel: { ...typography.footnote, color: colors.primary, fontWeight: '800' },
-  setNum: { ...typography.footnote, color: colors.textSecondary, width: 22, textAlign: 'center', fontWeight: '800' },
-  setNumCompleted: { color: colors.success },
-  filmBadge: { ...typography.caption, color: colors.warning, fontWeight: '600', fontSize: 9, marginTop: 1 },
-  plannedSummary: { ...typography.caption, color: colors.textTertiary, minWidth: 0, flexShrink: 1, textAlign: 'left', marginTop: 2 },
-  inputGroup: { flexDirection: 'row', gap: spacing.xs, flexShrink: 0, width: 128 },
-  input: {
-    ...typography.callout, color: colors.textPrimary, textAlign: 'center',
-    backgroundColor: colors.surfaceMuted, borderRadius: radius.md,
-    paddingHorizontal: 2, paddingVertical: spacing.xs,
-    flexShrink: 0, minHeight: 36, borderWidth: 1, borderColor: colors.borderLight,
-  },
-  weightInput: { width: 56 },
-  repsInput: { width: 32 },
-  rpeInput: { width: 32 },
-  completeButton: { width: 28, height: 32, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  completedInput: { backgroundColor: colors.surface, borderColor: colors.successBorder },
-  rpeRequiredInput: { borderColor: colors.warningBorder, backgroundColor: colors.warningSoft },
-});
+function createStyles(theme: ReturnType<typeof useThemeColors>) {
+  return StyleSheet.create({
+    container: {
+      width: '100%',
+      alignSelf: 'stretch',
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      backgroundColor: theme.surface,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+      marginBottom: spacing.sm,
+    },
+    containerCompleted: {
+      backgroundColor: theme.successSoft,
+      borderColor: theme.successBorder,
+    },
+    containerWarmup: {
+      opacity: 0.78,
+    },
+    hintRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginBottom: 6,
+      gap: 6,
+    },
+    plannedSummary: {
+      flexShrink: 1,
+      minWidth: 0,
+      fontSize: 12,
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    filmBadge: {
+      flexShrink: 0,
+      fontSize: 11,
+      fontWeight: '600',
+      color: theme.warning,
+      backgroundColor: theme.warningSoft,
+      borderWidth: 1,
+      borderColor: theme.warningBorder,
+      borderRadius: 4,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+    },
+    inputRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    setLabelCol: {
+      minWidth: 28,
+      flexShrink: 0,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    setLabel: {
+      fontSize: 13,
+      fontWeight: '800',
+      fontVariant: ['tabular-nums'],
+      color: theme.primary,
+    },
+    setLabelCompleted: {
+      color: theme.success,
+    },
+    input: {
+      minWidth: 0,
+      minHeight: 44,
+      fontSize: 16,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+      textAlign: 'center',
+      textAlignVertical: 'center',
+      color: theme.textPrimary,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      borderRadius: radius.md,
+      paddingVertical: 0,
+    },
+    weightInput: {
+      flex: 1.35,
+      paddingHorizontal: 6,
+    },
+    repsInput: {
+      flex: 1,
+      paddingHorizontal: 4,
+    },
+    rpeInput: {
+      flex: 0.95,
+      paddingHorizontal: 4,
+    },
+    completedInput: {
+      backgroundColor: theme.surface,
+      borderColor: theme.successBorder,
+    },
+    rpeRequiredInput: {
+      borderColor: theme.warningBorder,
+      backgroundColor: theme.warningSoft,
+    },
+    completeButton: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+  });
+}

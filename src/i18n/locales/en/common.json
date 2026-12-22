@@ -1,6 +1,6 @@
 {
   "nav": {
-    "home": "Home",
+    "home": "Today",
     "workout": "Workout",
     "calendar": "Calendar",
     "program": "Program",
@@ -431,7 +431,8 @@
     "Hamstrings": "Hamstrings",
     "Lower Back": "Lower Back",
     "Upper Back": "Upper Back",
-    "Full Body": "Full Body"
+    "Full Body": "Full Body",
+    "Abs": "Abs"
   },
   "seedPrograms": {
     "seed-program-brad-full-cycle": {
@@ -469,6 +470,7 @@
     "noData": "No data",
     "logMoreSessions": "Log more sessions to fill this chart.",
     "logFewSessions": "Log a few sessions to unlock this trend.",
+    "logFewBodyweights": "Log a few bodyweight entries to unlock this trend.",
     "latestSample": "Latest sample: {{label}}",
     "peak": "Peak {{value}}"
   },

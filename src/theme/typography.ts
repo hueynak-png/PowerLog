@@ -54,5 +54,6 @@ export const typography: Record<string, TextStyle> = {
     fontSize: 30,
     fontWeight: '800',
     letterSpacing: -0.5,
+    fontVariant: ['tabular-nums'],
   },
 } as const;

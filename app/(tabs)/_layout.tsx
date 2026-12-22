@@ -32,21 +32,15 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="workout"
+        name="program"
         options={{
-          title: t('nav.workout'),
+          title: t('nav.program'),
         }}
       />
       <Tabs.Screen
         name="calendar"
         options={{
           title: t('nav.calendar'),
-        }}
-      />
-      <Tabs.Screen
-        name="program"
-        options={{
-          title: t('nav.program'),
         }}
       />
       <Tabs.Screen
@@ -59,6 +53,13 @@ export default function TabLayout() {
         name="settings"
         options={{
           title: t('nav.settings'),
+        }}
+      />
+      <Tabs.Screen
+        name="workout"
+        options={{
+          href: null,
+          title: t('nav.workout'),
         }}
       />
     </Tabs>

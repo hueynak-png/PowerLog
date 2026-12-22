@@ -70,6 +70,10 @@ export const getPersistedActiveSession = (): string | null => {
   return null;
 };
 
+export const clearPersistedActiveSession = (): void => {
+  persistActiveSession(null);
+};
+
 const getSetVolume = (set: WorkoutSet): number => {
   if (!set.completed) {
     return 0;

@@ -3,12 +3,14 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { useRouter, type Href } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button, Card, SectionHeader } from '@/src/components/ui';
@@ -29,6 +31,7 @@ export function BackupRecoveryScreen() {
   const { t } = useTranslation();
   const db = useDatabase();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
 
   const [loading, setLoading] = useState(true);
   const [currentMeta, setCurrentMeta] = useState<DatabaseSnapshotMeta | null>(
@@ -40,6 +43,14 @@ export function BackupRecoveryScreen() {
   const [restoringKey, setRestoringKey] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const handleBack = () => {
+    if (typeof router?.canGoBack === 'function' && router.canGoBack()) {
+      router.back?.();
+    } else {
+      router.replace?.('/(tabs)/settings' as Href);
+    }
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -168,9 +179,27 @@ export function BackupRecoveryScreen() {
     );
   };
 
+  const topNav = (
+    <View style={[styles.topNav, { paddingTop: insets.top }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="返回设置"
+        onPress={handleBack}
+        style={styles.backButton}
+      >
+        <Text style={styles.backButtonText}>‹ 返回</Text>
+      </Pressable>
+      <Text style={styles.topNavTitle} numberOfLines={1}>
+        本地备份恢复
+      </Text>
+      <View style={styles.topNavSpacer} />
+    </View>
+  );
+
   if (!db) {
     return (
       <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+        {topNav}
         <View style={styles.loadingContainer}>
           <ActivityIndicator color={colors.primary} />
           <Text style={styles.loadingText}>{t('common.loading')}</Text>
@@ -181,13 +210,13 @@ export function BackupRecoveryScreen() {
 
   return (
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+      {topNav}
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        <View style={[styles.hero, { paddingTop: insets.top }]}>
+        <View style={styles.hero}>
           <Text style={styles.eyebrow}>数据管理</Text>
-          <Text style={styles.title}>本地备份恢复</Text>
           <Text style={styles.subtitle}>
             直接在应用内查看和恢复保存的数据库快照，无需使用开发者工具。
           </Text>
@@ -276,6 +305,34 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
+  topNav: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.sm,
+    backgroundColor: colors.background,
+  },
+  backButton: {
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: 'center',
+    paddingRight: spacing.sm,
+  },
+  backButtonText: {
+    ...typography.subhead,
+    color: colors.primary,
+    fontWeight: '600',
+  },
+  topNavTitle: {
+    ...typography.headline,
+    flex: 1,
+    color: colors.textPrimary,
+    textAlign: 'center',
+  },
+  topNavSpacer: {
+    minWidth: 44,
+    height: 44,
+  },
   content: {
     padding: spacing.lg,
     paddingBottom: spacing.dockBottomInset,
@@ -293,17 +350,12 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   hero: {
-    paddingTop: spacing.lg,
     paddingBottom: spacing.sm,
   },
   eyebrow: {
     ...typography.overline,
     color: colors.primary,
     marginBottom: spacing.xs,
-  },
-  title: {
-    ...typography.largeTitle,
-    color: colors.textPrimary,
   },
   subtitle: {
     ...typography.body,

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter, type Href } from 'expo-router';
 
 import { BarChart } from '@/src/components/charts/BarChart';
 import { LineChart } from '@/src/components/charts/LineChart';
-import { Card, MetricCard, SectionHeader } from '@/src/components/ui';
+import { Button, Card, MetricCard, SectionHeader } from '@/src/components/ui';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import {
   getBodyweightTrend,
@@ -18,18 +19,36 @@ import {
 } from '@/src/repositories';
 import { useTranslation } from 'react-i18next';
 
-import { colors, spacing, typography } from '@/src/theme';
+import { spacing, typography } from '@/src/theme';
+import { useThemeColors } from '@/src/theme/colors';
 
-const MAIN_LIFTS: Array<{ liftFamily: string; label: string; color: string }> = [
-  { liftFamily: 'squat', label: 'Squat', color: colors.primary },
-  { liftFamily: 'bench', label: 'Bench', color: colors.success },
-  { liftFamily: 'deadlift', label: 'Deadlift', color: colors.warning },
+const MAIN_LIFTS: Array<{ liftFamily: 'squat' | 'bench' | 'deadlift'; label: string }> = [
+  { liftFamily: 'squat', label: 'Squat' },
+  { liftFamily: 'bench', label: 'Bench' },
+  { liftFamily: 'deadlift', label: 'Deadlift' },
 ];
 
 export function AnalyticsScreen() {
   const db = useDatabase();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const mainLifts = useMemo(
+    () =>
+      MAIN_LIFTS.map((lift) => ({
+        ...lift,
+        color:
+          lift.liftFamily === 'squat'
+            ? theme.primary
+            : lift.liftFamily === 'bench'
+              ? theme.success
+              : theme.warning,
+      })),
+    [theme],
+  );
 
   const [e1rmData, setE1rmData] = useState<Record<string, { date: string; e1rm: number }[]>>({});
   const [currentE1rm, setCurrentE1rm] = useState<Record<string, number | null>>({});
@@ -78,7 +97,7 @@ export function AnalyticsScreen() {
     return (
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.loading}>
-          <ActivityIndicator color={colors.primary} />
+          <ActivityIndicator color={theme.primary} />
           <Text style={styles.loadingText}>{t('common.loadingAnalytics')}</Text>
         </View>
       </SafeAreaView>
@@ -90,6 +109,17 @@ export function AnalyticsScreen() {
   const latestCompletion = completionRate.at(-1)?.rate ?? 0;
   const latestBodyweight = bodyweight.at(-1)?.bodyweight;
 
+  const getMuscleGroupLabel = (muscleGroup: string) => {
+    const normalized = muscleGroup.trim().toLowerCase();
+    const language = (i18n.resolvedLanguage ?? i18n.language ?? '').toLowerCase();
+
+    if (normalized === 'abs' && language.startsWith('zh')) {
+      return '腹肌';
+    }
+
+    return t(`muscleGroups.${muscleGroup}`, { defaultValue: muscleGroup });
+  };
+
   return (
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -99,15 +129,25 @@ export function AnalyticsScreen() {
           <Text style={styles.subtitle}>{t('analytics.strengthTrendsWorkload')}</Text>
         </View>
 
+        <View style={styles.reviewShortcut}>
+          <Button
+            title="查看 AI 周报"
+            onPress={() => router.push('/review' as Href)}
+            variant="secondary"
+            size="md"
+            fullWidth
+          />
+        </View>
+
         <View style={styles.metricsRow}>
           <View style={styles.metricWrap}>
-            <MetricCard label={t('analytics.thisWeek')} value={latestVolume ? Math.round(latestVolume).toLocaleString() : '—'} unit={latestVolume ? 'kg' : undefined} color={colors.volume} tone="default" />
+            <MetricCard label={t('analytics.thisWeek')} value={latestVolume ? Math.round(latestVolume).toLocaleString() : '—'} unit={latestVolume ? 'kg' : undefined} color={theme.volume} tone="default" />
           </View>
           <View style={styles.metricWrap}>
-            <MetricCard label={t('common.complete')} value={`${Math.round(latestCompletion * 100)}`} unit="%" color={colors.success} tone="success" />
+            <MetricCard label={t('common.complete')} value={`${Math.round(latestCompletion * 100)}`} unit="%" color={theme.success} tone="success" />
           </View>
           <View style={styles.metricWrap}>
-            <MetricCard label={t('analytics.bodyweight')} value={latestBodyweight ? String(latestBodyweight) : '—'} unit={latestBodyweight ? 'kg' : undefined} color={colors.textPrimary} tone="coach" />
+            <MetricCard label={t('analytics.bodyweight')} value={latestBodyweight ? String(latestBodyweight) : '—'} unit={latestBodyweight ? 'kg' : undefined} color={theme.textPrimary} tone="coach" />
           </View>
         </View>
 
@@ -115,7 +155,7 @@ export function AnalyticsScreen() {
         <SectionHeader title={t('analytics.strengthBoard')} subtitle={t('analytics.currentEstimated1RM')} />
         <Card variant="elevated" style={styles.card}>
           <View style={styles.metricsRowCompact}>
-            {MAIN_LIFTS.map((lift) => {
+            {mainLifts.map((lift) => {
               const value = currentE1rm[lift.liftFamily];
               return (
                 <View key={lift.liftFamily} style={styles.metricWrap}>
@@ -129,7 +169,7 @@ export function AnalyticsScreen() {
         {/* e1RM Curves */}
         <SectionHeader title={t('analytics.estimated1RMTrend')} subtitle={t('analytics.followMainLiftStrength')} />
         <Card style={styles.card}>
-          {MAIN_LIFTS.map((lift) => (
+          {mainLifts.map((lift) => (
             <LineChart
               key={lift.liftFamily}
               title={t(`analytics.${lift.liftFamily}`)}
@@ -146,7 +186,7 @@ export function AnalyticsScreen() {
           <LineChart
             title={t('analytics.totalVolumeKg')}
             data={weeklyVolume.map((d) => ({ label: d.weekStart.slice(5), value: d.totalVolume }))}
-            color={colors.primary}
+            color={theme.primary}
             unit="kg"
           />
         </Card>
@@ -157,7 +197,7 @@ export function AnalyticsScreen() {
           <LineChart
             title={t('analytics.avgCompletionPct')}
             data={completionRate.map((d) => ({ label: d.weekStart.slice(5), value: d.rate * 100 }))}
-            color={colors.success}
+            color={theme.success}
             unit="%"
           />
         </Card>
@@ -166,13 +206,13 @@ export function AnalyticsScreen() {
         <SectionHeader title={t('analytics.rpeDistribution30Days')} subtitle={t('analytics.intensityBalance')} />
         <View style={styles.metricsRow}>
           <View style={styles.metricWrap}>
-              <MetricCard label={t('analytics.low67')} value={`${rpe.low}`} color={colors.rpeLow} tone="success" />
+              <MetricCard label={t('analytics.low67')} value={`${rpe.low}`} color={theme.rpeLow} tone="success" />
           </View>
           <View style={styles.metricWrap}>
-              <MetricCard label={t('analytics.med7585')} value={`${rpe.medium}`} color={colors.rpeMedium} tone="warning" />
+              <MetricCard label={t('analytics.med7585')} value={`${rpe.medium}`} color={theme.rpeMedium} tone="warning" />
           </View>
           <View style={styles.metricWrap}>
-              <MetricCard label={t('analytics.high9plus')} value={`${rpe.high}`} color={colors.rpeHigh} tone="danger" />
+              <MetricCard label={t('analytics.high9plus')} value={`${rpe.high}`} color={theme.rpeHigh} tone="danger" />
           </View>
         </View>
         {rpeTotal > 0 && (
@@ -180,9 +220,9 @@ export function AnalyticsScreen() {
             <BarChart
               title={t('analytics.rpeBreakdown')}
               data={[
-                { label: t('analytics.low'), value: rpe.low, color: colors.rpeLow },
-                { label: t('analytics.med'), value: rpe.medium, color: colors.rpeMedium },
-                { label: t('analytics.high'), value: rpe.high, color: colors.rpeHigh },
+                { label: t('analytics.low'), value: rpe.low, color: theme.rpeLow },
+                { label: t('analytics.med'), value: rpe.medium, color: theme.rpeMedium },
+                { label: t('analytics.high'), value: rpe.high, color: theme.rpeHigh },
               ]}
             />
           </Card>
@@ -193,7 +233,7 @@ export function AnalyticsScreen() {
         <Card style={styles.card}>
           <BarChart
             title={t('analytics.volumeByMuscleGroup')}
-            data={muscleVolume.slice(0, 8).map((d) => ({ label: t(`muscleGroups.${d.muscleGroup}`), value: Math.round(d.volume) }))}
+            data={muscleVolume.slice(0, 8).map((d) => ({ label: getMuscleGroupLabel(d.muscleGroup), value: Math.round(d.volume) }))}
           />
         </Card>
 
@@ -206,15 +246,15 @@ export function AnalyticsScreen() {
               const ratio = item.volume / maxVolume;
               
               // Scale color from muted (0) to successSoft to success
-              let backgroundColor: string = colors.surfaceMuted;
-              let textColor: string = colors.textPrimary;
+              let backgroundColor: string = theme.surfaceMuted;
+              let textColor: string = theme.textPrimary;
               if (item.volume > 0) {
                 if (ratio > 0.5) {
-                   backgroundColor = colors.success;
-                   textColor = colors.background; // ensure contrast
+                   backgroundColor = theme.success;
+                   textColor = theme.background; // ensure contrast
                 } else {
-                   backgroundColor = colors.successSoft;
-                   textColor = colors.success;
+                   backgroundColor = theme.successSoft;
+                   textColor = theme.success;
                 }
               }
 
@@ -224,7 +264,7 @@ export function AnalyticsScreen() {
 
               return (
                 <View key={item.muscleGroup} style={[styles.heatmapPill, { backgroundColor }]}>
-                  <Text style={[styles.heatmapPillText, { color: textColor }]}>{t(`muscleGroups.${item.muscleGroup}`)}</Text>
+                  <Text style={[styles.heatmapPillText, { color: textColor }]}>{getMuscleGroupLabel(item.muscleGroup)}</Text>
                   <Text style={[styles.heatmapPillVolume, { color: textColor }]}>
                     {item.volume > 0 ? formattedVolume + ' kg' : '0 kg'}
                   </Text>
@@ -240,8 +280,9 @@ export function AnalyticsScreen() {
           <LineChart
             title={t('analytics.bodyweight90Days')}
             data={bodyweight.map((d) => ({ label: d.date.slice(5), value: d.bodyweight }))}
-            color={colors.textPrimary}
+            color={theme.textPrimary}
             unit="kg"
+            emptyMessage={t('chart.logFewBodyweights', { defaultValue: '记录几次体重数据以解锁此趋势。' })}
           />
         </Card>
       </ScrollView>
@@ -249,21 +290,23 @@ export function AnalyticsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset, gap: spacing.md },
-  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
-  loadingText: { ...typography.subhead, color: colors.textSecondary },
-  hero: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
-  eyebrow: { ...typography.overline, color: colors.primary, marginBottom: spacing.xs },
-  pageTitle: { ...typography.largeTitle, color: colors.textPrimary },
-  subtitle: { ...typography.body, color: colors.textSecondary, marginTop: spacing.xs, lineHeight: 22 },
-  metricsRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm, minWidth: 0 },
-  metricsRowCompact: { flexDirection: 'row', gap: spacing.sm, minWidth: 0 },
-  metricWrap: { flex: 1, minWidth: 0 },
-  card: { marginBottom: spacing.sm },
-  heatmapContainer: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  heatmapPill: { paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: 100, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  heatmapPillText: { ...typography.footnote, fontWeight: '500' },
-  heatmapPillVolume: { ...typography.caption, opacity: 0.8 },
-});
+const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
+  StyleSheet.create({
+    safeArea: { flex: 1, backgroundColor: theme.background },
+    content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 24, gap: spacing.md },
+    loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
+    loadingText: { ...typography.subhead, color: theme.textSecondary },
+    hero: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
+    eyebrow: { ...typography.overline, color: theme.textSecondary, marginBottom: spacing.xs },
+    pageTitle: { ...typography.largeTitle, color: theme.textPrimary },
+    subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.xs, lineHeight: 22 },
+    reviewShortcut: { marginBottom: spacing.sm },
+    metricsRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm, minWidth: 0 },
+    metricsRowCompact: { flexDirection: 'row', gap: spacing.sm, minWidth: 0 },
+    metricWrap: { flex: 1, minWidth: 0 },
+    card: { marginBottom: spacing.sm },
+    heatmapContainer: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+    heatmapPill: { paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: 100, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    heatmapPillText: { ...typography.footnote, fontWeight: '500' },
+    heatmapPillVolume: { ...typography.caption, opacity: 0.8 },
+  });

@@ -53,5 +53,5 @@ const styles = StyleSheet.create({
     borderColor: colors.borderLight,
     minHeight: 46,
   },
-  multiline: { minHeight: 80, textAlignVertical: 'top' },
+  multiline: { minHeight: 150, textAlignVertical: 'top' },
 });

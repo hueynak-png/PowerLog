@@ -191,7 +191,7 @@ function MultiSelectChips({ label, values, options, onChange, t }: { label: stri
 }
 
 export function ProgramScreen() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const [programs, setPrograms] = useState<Program[]>([]);
@@ -730,7 +730,10 @@ export function ProgramScreen() {
         </Card>
 
         {/* Program Library */}
-        <SectionHeader title={t('program.programLibrary')} subtitle={`${programs.length} ${t('programOpts.savedProgram')}${programs.length === 1 ? '' : 's'}`} />
+        <SectionHeader
+          title={t('program.programLibrary')}
+          subtitle={`${programs.length} ${t('programOpts.savedProgram')}${i18n.language?.startsWith('zh') || programs.length === 1 ? '' : 's'}`}
+        />
         {programs.length === 0 ? (
           <Card variant="outlined" style={styles.card}>
             <Text style={styles.emptyText}>{t('programOpts.noSavedPrograms')}</Text>
@@ -744,7 +747,7 @@ export function ProgramScreen() {
               </View>
               <Text style={styles.programName}>{program.id.startsWith('seed-program-') ? t(`seedPrograms.${program.id}.name`) : program.name}</Text>
               <Text style={styles.programMeta}>
-                {t(`program.${program.type}`)} • {program.durationWeeks} {t('programOpts.weeks')} • {program.source === 'imported_excel' ? 'Excel 导入' : program.source === 'manual' ? '手动创建' : program.source.replace('_', ' ')}
+                {t(`program.${program.type}`)}
               </Text>
               {program.goal && (
                 <Text style={styles.programGoal}>{program.id.startsWith('seed-program-') ? t(`seedPrograms.${program.id}.goal`) : program.goal}</Text>
@@ -765,9 +768,9 @@ export function ProgramScreen() {
                   />
                 )}
                 <Button
-                    title={t('common.delete')}
+                  title={t('common.delete')}
                   onPress={() => handleDelete(program)}
-                  variant="ghost"
+                  variant="dangerSoft"
                   size="sm"
                 />
               </View>
@@ -904,7 +907,7 @@ export function ProgramScreen() {
               </Pressable>
             </View>
             <Card style={styles.card}>
-              <TextField testID="instantiate-start-date" label="Start date (YYYY-MM-DD)" value={instStartDate} onChangeText={setInstStartDate} placeholder="2026-06-12" />
+              <TextField testID="instantiate-start-date" label="开始日期 (YYYY-MM-DD)" value={instStartDate} onChangeText={setInstStartDate} placeholder="2026-06-12" />
 
               <Text style={styles.sectionKicker}>当前能力基准</Text>
               <Text style={{ ...typography.footnote, color: colors.textSecondary, marginBottom: spacing.sm }}>

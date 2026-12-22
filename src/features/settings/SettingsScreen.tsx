@@ -553,7 +553,7 @@ export function SettingsScreen() {
           ) : null}
           {syncExpanded && isWeb && (
             <>
-              <Text style={styles.cardText}>Recovery Key 仅保存在服务器，浏览器不会保存密钥或云端地址。</Text>
+              <Text style={styles.cardText}>恢复密钥仅保存在服务器，浏览器不会保存任何密钥或云端地址。</Text>
               <View style={styles.buttonRow}>
                 <Button title="立即备份" onPress={handleUploadSnapshot} loading={syncBusy} size="sm" style={styles.rowButton} />
                 <Button title="检查云端" onPress={handleCheckCloudSnapshot} variant="secondary" loading={syncBusy} size="sm" style={styles.rowButton} />
@@ -561,7 +561,7 @@ export function SettingsScreen() {
               <Button title="从云端恢复" onPress={handleRestoreSnapshot} variant="danger" loading={syncBusy} size="md" fullWidth />
               {(syncStatusMeta.state === 'conflict' || syncStatusMeta.state === 'needs-choice') ? (
                 <View style={styles.buttonRow}>
-                  <Button title="使用本机并覆盖云端" onPress={handleOverwriteCloud} variant="secondary" loading={syncBusy} size="sm" style={styles.rowButton} />
+                  <Button title="使用本机并覆盖云端" onPress={handleOverwriteCloud} variant="dangerSoft" loading={syncBusy} size="sm" style={styles.rowButton} />
                   <Button title="稍后处理" onPress={() => setSyncExpanded(false)} variant="ghost" size="sm" style={styles.rowButton} />
                 </View>
               ) : null}
@@ -692,7 +692,7 @@ const styles = StyleSheet.create({
   },
   eyebrow: {
     ...typography.overline,
-    color: colors.primary,
+    color: colors.textSecondary,
     marginBottom: spacing.xs,
   },
   title: {
@@ -705,8 +705,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   langToggle: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
     borderRadius: radius.md,
     backgroundColor: colors.primarySoft,
     borderWidth: 1,

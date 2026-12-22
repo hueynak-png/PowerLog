@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
 import type { Href } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -12,17 +12,24 @@ import type { BodyweightEntry, CurrentCycle, LiftType, NutritionEntry, ProgramDa
 import { useDatabase } from '@/src/hooks/useDatabase';
 import {
   addNutritionEntry,
+  deleteWorkoutSession,
   getCurrentE1rmForLift,
   getLatestBodyweight,
   getNutritionByDate,
   getRecentWorkouts,
+  getWorkoutSession,
   updateNutritionEntry,
 } from '@/src/repositories';
 import { getCurrentCycle, getProgramDayByWeekDay } from '@/src/repositories/programRepository';
 import { isAIConfigured, requestNutritionTags } from '@/src/services/aiService';
-import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
+import {
+  clearPersistedActiveSession,
+  getPersistedActiveSession,
+  useActiveWorkoutStore,
+} from '@/src/stores/useActiveWorkoutStore';
 import { confirmAction } from '@/src/lib/alert';
 import { colors, radius, spacing, typography } from '@/src/theme';
+import { useThemeColors } from '@/src/theme/colors';
 import { commonFoods, type FoodItem } from '@/src/data/foodDatabase';
 
 const MAIN_LIFTS: Array<{ liftType: LiftType; label: string; color: string }> = [
@@ -51,6 +58,8 @@ const formatVolume = (volume?: number) => {
 
 export function HomeDashboard() {
   const { t } = useTranslation();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -64,6 +73,7 @@ export function HomeDashboard() {
   const [todayProgramDay, setTodayProgramDay] = useState<ProgramDay | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isStarting, setIsStarting] = useState(false);
+  const [activeUnfinishedSession, setActiveUnfinishedSession] = useState<WorkoutSession | null>(null);
 
   // Nutrition state
   const [todayNutrition, setTodayNutrition] = useState<NutritionEntry | null>(null);
@@ -77,10 +87,13 @@ export function HomeDashboard() {
   const [foodQuantities, setFoodQuantities] = useState<Record<string, number>>({});
   const [showFoodList, setShowFoodList] = useState(false);
 
-  const todayLabel = useMemo(
-    () => new Intl.DateTimeFormat(i18n.language, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date()),
-    [],
-  );
+  const todayLabel = useMemo(() => {
+    const formatted = new Intl.DateTimeFormat(i18n.language, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
+    if (i18n.language.startsWith('zh')) {
+      return formatted.replace(/(\d+月\d+日)(星期|周)/, '$1 $2');
+    }
+    return formatted;
+  }, [i18n.language]);
 
   const loadDashboard = useCallback(async () => {
     if (!db) return;
@@ -113,12 +126,45 @@ export function HomeDashboard() {
       setSelectedTags(nutrition.statusTags);
       setAiTags(nutrition.aiTags ?? []);
     }
+
+    const persistedId = getPersistedActiveSession();
+    if (persistedId) {
+      const existing = await getWorkoutSession(db, persistedId);
+      if (existing && !existing.endedAt) {
+        setActiveUnfinishedSession(existing);
+      } else {
+        clearPersistedActiveSession();
+        setActiveUnfinishedSession(null);
+      }
+    } else {
+      setActiveUnfinishedSession(null);
+    }
+
     setIsLoading(false);
   }, [db]);
 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!db) return;
+      const persistedId = getPersistedActiveSession();
+      if (!persistedId) {
+        setActiveUnfinishedSession(null);
+        return;
+      }
+      void getWorkoutSession(db, persistedId).then((existing) => {
+        if (existing && !existing.endedAt) {
+          setActiveUnfinishedSession(existing);
+        } else {
+          clearPersistedActiveSession();
+          setActiveUnfinishedSession(null);
+        }
+      });
+    }, [db]),
+  );
 
   const NUTRITION_STATUS_OPTIONS = ['偏少', '正常', '偏多', '高蛋白', '外食多', '饮酒', '不规律'];
 
@@ -216,6 +262,21 @@ export function HomeDashboard() {
     }
   }, [db, router, startWorkout]);
 
+  const handleAbandonSession = useCallback(() => {
+    if (!db || !activeUnfinishedSession) return;
+    const session = activeUnfinishedSession;
+    confirmAction(
+      '放弃这次训练',
+      '确定要放弃并删除这次训练吗？此操作无法撤销。',
+      async () => {
+        await deleteWorkoutSession(db, session.id);
+        clearPersistedActiveSession();
+        setActiveUnfinishedSession(null);
+        await loadDashboard();
+      },
+    );
+  }, [db, activeUnfinishedSession, loadDashboard]);
+
   const handleRestDay = () => {
     confirmAction(
       t('home.restDay'),
@@ -246,9 +307,33 @@ export function HomeDashboard() {
           <Text style={styles.subtitle}>{t('home.trackBodySignals')}</Text>
         </View>
 
+        {activeUnfinishedSession && (
+          <Card variant="outlined" style={styles.recoveryCard}>
+            <View style={styles.recoveryHeader}>
+              <Text style={styles.recoveryTitle}>进行中的训练</Text>
+              <Text style={styles.recoveryTime}>{formatDate(activeUnfinishedSession.date)}</Text>
+            </View>
+            <Text style={styles.recoveryCopy}>你有一场未完成的训练，继续还是放弃？</Text>
+            <View style={styles.recoveryActions}>
+              <Button
+                title="继续训练"
+                size="md"
+                onPress={() => router.push(`/workout/${activeUnfinishedSession.id}` as Href)}
+                style={styles.recoveryButton}
+              />
+              <Button
+                title="放弃这次"
+                size="md"
+                variant="dangerSoft"
+                onPress={handleAbandonSession}
+                style={styles.recoveryButton}
+              />
+            </View>
+          </Card>
+        )}
+
         <Card variant="elevated" style={styles.heroCard}>
           <View style={styles.cardTopRow}>
-            <Text style={styles.cardKicker}>{t('home.primaryAction')}</Text>
             <Text style={styles.statusPill}>{t('common.offlineReady')}</Text>
           </View>
           {todayProgramDay ? (
@@ -283,25 +368,48 @@ export function HomeDashboard() {
             <>
               <Text style={styles.cardTitle}>{t('home.startTodaysWorkout')}</Text>
               <Text style={styles.cardText}>{t('home.jumpIntoLogging')}</Text>
-              <Button title={t('home.startWorkout')} onPress={() => router.push('../workout')} style={styles.cardButton} fullWidth />
+              <Button
+                title={t('home.startWorkout')}
+                onPress={() => void handleStartFreeWorkout()}
+                loading={isStarting}
+                disabled={isStarting}
+                style={styles.cardButton}
+                fullWidth
+              />
             </>
           )}
         </Card>
 
         <View style={styles.quickGrid}>
-          <Card style={styles.quickCard} variant="coach" padding={spacing.md}>
+          <Card style={styles.quickCard} variant="outlined" padding={spacing.md}>
             <Text style={styles.quickLabel}>{t('home.weeklyReview')}</Text>
             <Text style={styles.quickCopy}>{t('home.aiTrainingRecap')}</Text>
             <Button title={t('common.view')} onPress={() => router.push('/review')} variant="secondary" size="sm" />
           </Card>
-          <Card style={styles.quickCard} variant="tonal" padding={spacing.md}>
+          <Card style={styles.quickCard} variant="outlined" padding={spacing.md}>
             <Text style={styles.quickLabel}>{t('home.currentCycle')}</Text>
             {cycle ? (
-              <Text style={styles.quickCopy}>
-                {t('programOpts.week')} {cycle.currentWeek} • Day {cycle.currentDay} • {cycle.currentPhase}
-              </Text>
+              <>
+                <Text style={styles.quickCopy}>
+                  {t('programOpts.week')} {cycle.currentWeek} • Day {cycle.currentDay} • {cycle.currentPhase}
+                </Text>
+                <Button
+                  title="查看计划"
+                  onPress={() => router.push('/(tabs)/program' as Href)}
+                  variant="ghost"
+                  size="sm"
+                />
+              </>
             ) : (
-              <Text style={styles.quickCopy}>{t('home.noActiveProgram')}</Text>
+              <>
+                <Text style={styles.quickCopy}>{t('home.noActiveProgram')}</Text>
+                <Button
+                  title="前往计划库"
+                  onPress={() => router.push('/(tabs)/program' as Href)}
+                  variant="secondary"
+                  size="sm"
+                />
+              </>
             )}
           </Card>
         </View>
@@ -348,15 +456,15 @@ export function HomeDashboard() {
               <Text style={styles.macroLabel}>{t('settingsExtras.kcal')}</Text>
             </View>
             <View style={styles.macroItem}>
-              <Text style={[styles.macroValue, { color: colors.primary }]}>{foodTotals.protein}</Text>
+              <Text style={[styles.macroValue, { color: colors.primary }]}>{`${foodTotals.protein}g`}</Text>
               <Text style={styles.macroLabel}>{t('home.protein')}</Text>
             </View>
             <View style={styles.macroItem}>
-              <Text style={[styles.macroValue, { color: colors.warning }]}>{foodTotals.carbs}</Text>
+              <Text style={[styles.macroValue, { color: colors.warning }]}>{`${foodTotals.carbs}g`}</Text>
               <Text style={styles.macroLabel}>{t('home.carbs')}</Text>
             </View>
             <View style={styles.macroItem}>
-              <Text style={[styles.macroValue, { color: colors.danger }]}>{foodTotals.fat}</Text>
+              <Text style={[styles.macroValue, { color: colors.danger }]}>{`${foodTotals.fat}g`}</Text>
               <Text style={styles.macroLabel}>{t('home.fat')}</Text>
             </View>
           </View>
@@ -393,10 +501,33 @@ export function HomeDashboard() {
             <Text style={styles.addFoodText}>{t('home.addFood')}</Text>
           </Pressable>
 
-          {showFoodList && (
-            <View style={styles.foodPicker}>
-              <TextField label={t('home.searchFoods')} value={foodSearch} onChangeText={setFoodSearch} placeholder={t('home.foodSearchPlaceholder')} />
-              <ScrollView style={styles.foodPickerList} nestedScrollEnabled>
+          <Modal
+            visible={showFoodList}
+            animationType="slide"
+            presentationStyle="pageSheet"
+            onRequestClose={() => setShowFoodList(false)}
+          >
+            <SafeAreaView style={styles.modalContainer} edges={['top', 'bottom']}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>添加食物</Text>
+                <Pressable onPress={() => setShowFoodList(false)} style={styles.modalDoneButton}>
+                  <Text style={styles.modalDoneText}>完成</Text>
+                </Pressable>
+              </View>
+              <View style={styles.modalSearchWrap}>
+                <TextField
+                  label={t('home.searchFoods')}
+                  value={foodSearch}
+                  onChangeText={setFoodSearch}
+                  placeholder={t('home.foodSearchPlaceholder')}
+                />
+              </View>
+              <ScrollView
+                style={styles.modalList}
+                contentContainerStyle={styles.modalListContent}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
                 {filteredFoods.map((food) => (
                   <Pressable key={food.id} onPress={() => addFood(food.id)} style={styles.foodPickerItem}>
                     <View style={{ flex: 1 }}>
@@ -407,8 +538,8 @@ export function HomeDashboard() {
                   </Pressable>
                 ))}
               </ScrollView>
-            </View>
-          )}
+            </SafeAreaView>
+          </Modal>
 
           <Text style={styles.cardText}>{t('home.statusTags')}</Text>
           <View style={styles.tagsRow}>
@@ -432,18 +563,18 @@ export function HomeDashboard() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (theme: ReturnType<typeof useThemeColors>) => StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: theme.background,
   },
   scrollView: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: theme.background,
   },
   content: {
     padding: spacing.lg,
-    paddingBottom: spacing.dockBottomInset,
+    paddingBottom: spacing.dockBottomInset + 24,
     gap: spacing.md,
   },
   loadingContainer: {
@@ -454,7 +585,7 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     ...typography.subhead,
-    color: colors.textSecondary,
+    color: theme.textSecondary,
   },
   hero: {
     paddingTop: spacing.lg,
@@ -462,33 +593,63 @@ const styles = StyleSheet.create({
   },
   eyebrow: {
     ...typography.overline,
-    color: colors.primary,
+    color: theme.textSecondary,
     marginBottom: spacing.xs,
   },
   title: {
     ...typography.largeTitle,
-    color: colors.textPrimary,
+    color: theme.textPrimary,
   },
   subtitle: {
     ...typography.body,
-    color: colors.textSecondary,
+    color: theme.textSecondary,
     marginTop: spacing.xs,
     lineHeight: 22,
+  },
+  recoveryCard: {
+    gap: spacing.sm,
+    borderColor: theme.primaryBorder,
+    backgroundColor: theme.surfaceMuted,
+  },
+  recoveryHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  recoveryTitle: {
+    ...typography.headline,
+    color: theme.textPrimary,
+  },
+  recoveryTime: {
+    ...typography.footnote,
+    color: theme.textSecondary,
+  },
+  recoveryCopy: {
+    ...typography.body,
+    color: theme.textSecondary,
+  },
+  recoveryActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  recoveryButton: {
+    flex: 1,
   },
   heroCard: { gap: spacing.md, marginBottom: spacing.sm },
   card: {
     marginBottom: spacing.sm,
   },
-  cardTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
-  cardKicker: { ...typography.overline, color: colors.primary },
-  statusPill: { ...typography.caption, color: colors.recovery, fontWeight: '800', backgroundColor: colors.successSoft, borderRadius: radius.full, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden' },
+  cardTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: spacing.md },
+  statusPill: { ...typography.caption, color: theme.recovery, fontWeight: '800', backgroundColor: theme.successSoft, borderRadius: radius.full, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden' },
   cardTitle: {
     ...typography.title3,
-    color: colors.textPrimary,
+    color: theme.textPrimary,
   },
   cardText: {
     ...typography.body,
-    color: colors.textSecondary,
+    color: theme.textSecondary,
     marginTop: spacing.xs,
     marginBottom: spacing.sm,
   },
@@ -497,7 +658,7 @@ const styles = StyleSheet.create({
   },
   programDayExtra: {
     ...typography.footnote,
-    color: colors.primary,
+    color: theme.primary,
     marginBottom: spacing.xs,
   },
   programActions: {
@@ -511,7 +672,7 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     ...typography.body,
-    color: colors.textSecondary,
+    color: theme.textSecondary,
   },
   summaryGrid: {
     flexDirection: 'row',
@@ -521,18 +682,18 @@ const styles = StyleSheet.create({
   summaryItem: {
     flex: 1,
     minWidth: 0,
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: theme.surfaceMuted,
     borderRadius: radius.lg,
     padding: spacing.md,
   },
   summaryLabel: {
     ...typography.caption,
-    color: colors.textSecondary,
+    color: theme.textSecondary,
     marginBottom: spacing.xs,
   },
   summaryValue: {
     ...typography.callout,
-    color: colors.textPrimary,
+    color: theme.textPrimary,
     flexShrink: 1,
   },
   metricsRow: {
@@ -546,36 +707,42 @@ const styles = StyleSheet.create({
   },
   quickGrid: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm },
   quickCard: { flex: 1, gap: spacing.sm },
-  quickLabel: { ...typography.headline, color: colors.textPrimary },
-  quickCopy: { ...typography.footnote, color: colors.textSecondary, lineHeight: 18 },
+  quickLabel: { ...typography.headline, color: theme.textPrimary },
+  quickCopy: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18 },
   tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md },
-  tag: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.full, backgroundColor: colors.surfaceMuted, borderWidth: 1, borderColor: colors.borderLight },
-  tagSelected: { backgroundColor: colors.primary, borderColor: colors.primary },
-  tagText: { ...typography.footnote, color: colors.textSecondary },
+  tag: { minHeight: 40, justifyContent: 'center', paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.full, backgroundColor: theme.surfaceMuted, borderWidth: 1, borderColor: theme.borderLight },
+  tagSelected: { backgroundColor: theme.primary, borderColor: theme.primary },
+  tagText: { ...typography.footnote, color: theme.textSecondary },
   tagTextSelected: { color: '#fff', fontWeight: '600' },
   aiTagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md, alignItems: 'center' },
-  aiTagsLabel: { ...typography.footnote, color: colors.textSecondary, marginRight: spacing.xs },
-  aiTag: { ...typography.footnote, color: colors.primary, backgroundColor: colors.surfaceSecondary, paddingHorizontal: spacing.sm, paddingVertical: 2, borderRadius: 10 },
+  aiTagsLabel: { ...typography.footnote, color: theme.textSecondary, marginRight: spacing.xs },
+  aiTag: { ...typography.footnote, color: theme.primary, backgroundColor: theme.surfaceSecondary, paddingHorizontal: spacing.sm, paddingVertical: 2, borderRadius: 10 },
   macroRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.lg },
-  macroItem: { flex: 1, alignItems: 'center', backgroundColor: colors.surfaceMuted, borderRadius: radius.lg, padding: spacing.md },
-  macroValue: { ...typography.title3, color: colors.textPrimary, fontWeight: '800' },
-  macroLabel: { ...typography.caption, color: colors.textSecondary, marginTop: 2 },
+  macroItem: { flex: 1, alignItems: 'center', backgroundColor: theme.surfaceMuted, borderRadius: radius.lg, padding: spacing.md },
+  macroValue: { ...typography.title3, color: theme.textPrimary, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  macroLabel: { ...typography.caption, color: theme.textSecondary, marginTop: 2 },
   foodList: { gap: spacing.sm, marginBottom: spacing.md },
-  foodRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.borderLight },
-  foodName: { flex: 1, ...typography.subhead, color: colors.textPrimary },
+  foodRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.borderLight },
+  foodName: { flex: 1, ...typography.subhead, color: theme.textPrimary },
   foodQtyRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  qtyBtn: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full, backgroundColor: colors.surfaceMuted, borderWidth: 1, borderColor: colors.borderLight },
-  qtyBtnText: { fontSize: 16, color: colors.primary, fontWeight: '700', lineHeight: 18 },
-  qtyValue: { ...typography.subhead, color: colors.textPrimary, minWidth: 24, textAlign: 'center' },
-  foodKcal: { ...typography.footnote, color: colors.textSecondary, minWidth: 44, textAlign: 'right' },
-  foodRemove: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full, backgroundColor: colors.dangerSoft },
-  foodRemoveText: { fontSize: 14, color: colors.danger, fontWeight: '700' },
-  addFoodBtn: { paddingVertical: spacing.sm, alignItems: 'center', borderRadius: radius.md, borderWidth: 1, borderColor: colors.primaryBorder, borderStyle: 'dashed', marginBottom: spacing.md },
-  addFoodText: { ...typography.subhead, color: colors.primary, fontWeight: '600' },
-  foodPicker: { marginBottom: spacing.md },
-  foodPickerList: { maxHeight: 200 },
-  foodPickerItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.borderLight },
-  foodPickerName: { ...typography.subhead, color: colors.textPrimary },
-  foodPickerMeta: { ...typography.footnote, color: colors.textSecondary, marginTop: 2 },
-  foodPickerAdd: { fontSize: 20, color: colors.primary, fontWeight: '700', paddingHorizontal: spacing.sm },
+  qtyBtn: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full, backgroundColor: theme.surfaceMuted, borderWidth: 1, borderColor: theme.borderLight },
+  qtyBtnText: { fontSize: 16, color: theme.primary, fontWeight: '700', lineHeight: 18 },
+  qtyValue: { ...typography.subhead, color: theme.textPrimary, minWidth: 24, textAlign: 'center' },
+  foodKcal: { ...typography.footnote, color: theme.textSecondary, minWidth: 44, textAlign: 'right' },
+  foodRemove: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full, backgroundColor: theme.dangerSoft },
+  foodRemoveText: { fontSize: 14, color: theme.danger, fontWeight: '700' },
+  addFoodBtn: { minHeight: 44, justifyContent: 'center', paddingVertical: spacing.sm, alignItems: 'center', borderRadius: radius.md, borderWidth: 1, borderColor: theme.primaryBorder, borderStyle: 'dashed', marginBottom: spacing.md },
+  addFoodText: { ...typography.subhead, color: theme.primary, fontWeight: '600' },
+  modalContainer: { flex: 1, backgroundColor: theme.background },
+  modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: theme.borderLight },
+  modalTitle: { ...typography.title3, color: theme.textPrimary },
+  modalDoneButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full, backgroundColor: theme.surfaceMuted },
+  modalDoneText: { ...typography.subhead, color: theme.primary, fontWeight: '600' },
+  modalSearchWrap: { paddingHorizontal: spacing.lg, paddingTop: spacing.md },
+  modalList: { flex: 1 },
+  modalListContent: { paddingHorizontal: spacing.lg, paddingBottom: spacing.dockBottomInset + 24 },
+  foodPickerItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.borderLight },
+  foodPickerName: { ...typography.subhead, color: theme.textPrimary },
+  foodPickerMeta: { ...typography.footnote, color: theme.textSecondary, marginTop: 2 },
+  foodPickerAdd: { fontSize: 20, color: theme.primary, fontWeight: '700', paddingHorizontal: spacing.sm },
 });

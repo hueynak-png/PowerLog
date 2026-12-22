@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { createElement, useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -13,7 +13,8 @@ import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
 
-import { colors, spacing, typography } from '@/src/theme';
+import { spacing, typography } from '@/src/theme';
+import { useThemeColors } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
 
 const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
@@ -36,9 +37,13 @@ const formatDuration = (seconds: number): string => {
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
 };
 
+type ThemeColors = ReturnType<typeof useThemeColors>;
+
 export function CalendarScreen() {
   const db = useDatabase();
   const router = useRouter();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const startWorkout = useActiveWorkoutStore((state) => state.startWorkout);
   const startWorkoutFromProgram = useActiveWorkoutStore((state) => state.startWorkoutFromProgram);
   const { t } = useTranslation();
@@ -274,18 +279,22 @@ export function CalendarScreen() {
     );
   }, [db]);
 
+  const completedCount = dayWorkouts.filter((w) => Boolean(w.endedAt || w.durationSeconds)).length;
+  const inProgressCount = dayWorkouts.length - completedCount;
+  const isPastDate = selectedDate < today;
+
   return (
     <>
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={[styles.hero, { paddingTop: insets.top }]}>
+        <View style={[styles.hero, { paddingTop: insets.top + spacing.xs }]}>
           <Text style={styles.eyebrow}>{t('calendar.trainingHistory')}</Text>
           <Text style={styles.title}>{t('nav.calendar')}</Text>
           <Text style={styles.subtitle}>{t('calendar.reviewCompletedSessions')}</Text>
         </View>
 
         {/* Month navigation */}
-        <Card variant="elevated" style={styles.calendarCard}>
+        <Card variant="elevated" style={styles.calendarCard} padding={spacing.md}>
           <View style={styles.monthNav}>
             <Pressable onPress={prevMonth} style={styles.navBtn}>
               <Text style={styles.navBtnText}>‹</Text>
@@ -440,7 +449,10 @@ export function CalendarScreen() {
             )}
 
             {/* Completed workouts */}
-            <SectionHeader title={selectedDate === today ? t('common.today') : selectedDate} subtitle={`${dayWorkouts.length} 已完成 · ${scheduledDays.length} 计划`} />
+            <SectionHeader
+              title={selectedDate === today ? t('common.today') : selectedDate}
+              subtitle={`${completedCount} 已完成${inProgressCount > 0 ? ` · ${inProgressCount} 进行中` : ''} · ${scheduledDays.length} 计划`}
+            />
             {dayWorkouts.length > 0 ? (
               dayWorkouts.map((workout) => (
                 <Card key={workout.id} variant="outlined" style={styles.workoutCard}>
@@ -458,7 +470,7 @@ export function CalendarScreen() {
                     <View style={styles.workoutActions}>
                       <Button title={t('common.view')} size="sm" variant="secondary"
                         onPress={() => router.push(`/workout/${workout.id}` as Href)} />
-                      <Button title={t('common.delete')} size="sm" variant="secondary"
+                      <Button title={t('common.delete')} size="sm" variant="dangerSoft"
                         onPress={() => void handleDeleteWorkout(workout)} />
                     </View>
                   </View>
@@ -474,7 +486,9 @@ export function CalendarScreen() {
               title={
                 scheduledDays.length > 1
                   ? `${t('calendar.selectPlan')} (${scheduledDays.length})`
-                  : t('calendar.startWorkoutFor', { date: selectedDate === today ? t('common.today') : selectedDate })
+                  : isPastDate && scheduledDays.length === 0
+                    ? `补录 ${selectedDate} 的训练`
+                    : t('calendar.startWorkoutFor', { date: selectedDate === today ? t('common.today') : selectedDate })
               }
               onPress={() => void handleStartWorkout(selectedDate)}
               disabled={!db}
@@ -491,19 +505,41 @@ export function CalendarScreen() {
         <View style={styles.content}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>选择推迟日期</Text>
-            <Pressable onPress={() => { setShowReschedulePicker(false); setRescheduleDayId(null); setCustomRescheduleDate(''); }}>
+            <Pressable
+              style={{ minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' }}
+              onPress={() => { setShowReschedulePicker(false); setRescheduleDayId(null); setCustomRescheduleDate(''); }}
+            >
               <Text style={styles.cancelText}>取消</Text>
             </Pressable>
           </View>
-          <Text style={{ ...typography.body, color: colors.textSecondary, marginBottom: spacing.sm }}>
+          <Text style={{ ...typography.body, color: theme.textSecondary, marginBottom: spacing.sm }}>
             输入目标日期 (YYYY-MM-DD):
           </Text>
-          <TextField
-            label="目标日期"
-            value={customRescheduleDate}
-            onChangeText={setCustomRescheduleDate}
-            placeholder="2026-07-01"
-          />
+          {Platform.OS === 'web' ? (
+            createElement('input', {
+              type: 'date',
+              value: customRescheduleDate,
+              onChange: (e: { target: { value: string } }) => setCustomRescheduleDate(e.target.value),
+              style: {
+                width: '100%',
+                boxSizing: 'border-box',
+                padding: 12,
+                borderRadius: radius.md,
+                border: `1px solid ${theme.primarySoft}`,
+                backgroundColor: theme.background,
+                color: theme.textPrimary,
+                fontSize: 16,
+                marginBottom: spacing.sm,
+              },
+            } as any)
+          ) : (
+            <TextField
+              label="目标日期"
+              value={customRescheduleDate}
+              onChangeText={setCustomRescheduleDate}
+              placeholder="2026-07-01"
+            />
+          )}
           <Button
             title="确认推迟"
             onPress={async () => {
@@ -536,47 +572,48 @@ export function CalendarScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset, gap: spacing.md },
-  hero: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
-  eyebrow: { ...typography.overline, color: colors.primary, marginBottom: spacing.xs },
-  title: { ...typography.largeTitle, color: colors.textPrimary },
-  subtitle: { ...typography.body, color: colors.textSecondary, marginTop: spacing.xs, lineHeight: 22 },
-  calendarCard: { gap: spacing.md },
-  monthNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  monthTitleBlock: { alignItems: 'center', flex: 1 },
-  monthKicker: { ...typography.overline, color: colors.primary, marginBottom: 2 },
-  navBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full, backgroundColor: colors.primarySoft },
-  navBtnText: { fontSize: 28, color: colors.primary, fontWeight: '600' },
-  monthTitle: { ...typography.title3, color: colors.textPrimary },
-  weekRow: { flexDirection: 'row' },
-  weekday: { flex: 1, textAlign: 'center', ...typography.caption, color: colors.textSecondary, fontWeight: '800' },
-  grid: { flexDirection: 'row', flexWrap: 'wrap' },
-  dayCell: { width: '14.28%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full },
-  dayCellToday: { backgroundColor: colors.primarySoft },
-  dayCellSelected: { backgroundColor: colors.primary },
-  dayText: { ...typography.callout, color: colors.textPrimary },
-  dayTextToday: { color: colors.primary, fontWeight: '700' },
-  dayTextSelected: { color: '#fff', fontWeight: '700' },
-  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.success, marginTop: 2 },
-  dotSelected: { backgroundColor: '#fff' },
-  scheduledDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary, marginTop: 2 },
-  workoutCard: { marginBottom: spacing.sm, gap: spacing.sm },
-  workoutRow: { flexDirection: 'row', alignItems: 'center' },
-  workoutTime: { ...typography.headline, color: colors.textPrimary },
-  workoutMeta: { ...typography.footnote, color: colors.textSecondary, marginTop: spacing.xs },
-  workoutActions: { flexDirection: 'row', gap: spacing.xs },
-  emptyText: { ...typography.callout, color: colors.textSecondary, lineHeight: 20 },
-  // Range mode styles
-  rangeToggleRow: { alignItems: 'flex-start' },
-  rangeInfoCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
-  rangeHint: { ...typography.callout, color: colors.textSecondary },
-  rangeText: { ...typography.callout, color: colors.textPrimary, fontWeight: '600' },
-  clearRangeText: { ...typography.footnote, color: colors.primary, fontWeight: '600' },
-  dayCellInRange: { backgroundColor: colors.primary, opacity: 0.25 },
-  // Modal styles
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.lg },
-  modalTitle: { ...typography.title2, color: colors.textPrimary, marginBottom: spacing.md },
-  cancelText: { ...typography.body, color: colors.primary },
-});
+const createStyles = (theme: ThemeColors) =>
+  StyleSheet.create({
+    safeArea: { flex: 1, backgroundColor: theme.background },
+    content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 28, gap: spacing.md },
+    hero: { paddingBottom: 2 },
+    eyebrow: { ...typography.overline, color: theme.textSecondary, marginBottom: spacing.xs },
+    title: { ...typography.title1, color: theme.textPrimary },
+    subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.xs, lineHeight: 20 },
+    calendarCard: { gap: spacing.sm },
+    monthNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    monthTitleBlock: { alignItems: 'center', flex: 1 },
+    monthKicker: { ...typography.overline, color: theme.textSecondary, marginBottom: 2 },
+    navBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full, backgroundColor: theme.primarySoft },
+    navBtnText: { fontSize: 28, color: theme.primary, fontWeight: '600' },
+    monthTitle: { ...typography.title3, color: theme.textPrimary },
+    weekRow: { flexDirection: 'row' },
+    weekday: { flex: 1, textAlign: 'center', ...typography.caption, color: theme.textSecondary, fontWeight: '800' },
+    grid: { flexDirection: 'row', flexWrap: 'wrap' },
+    dayCell: { width: '14.28%', height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full },
+    dayCellToday: { backgroundColor: theme.primarySoft },
+    dayCellSelected: { backgroundColor: theme.primary },
+    dayText: { ...typography.callout, color: theme.textPrimary },
+    dayTextToday: { color: theme.primary, fontWeight: '700' },
+    dayTextSelected: { color: '#fff', fontWeight: '700' },
+    dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.success, marginTop: 2 },
+    dotSelected: { backgroundColor: '#fff' },
+    scheduledDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.primary, marginTop: 2 },
+    workoutCard: { marginBottom: spacing.sm, gap: spacing.sm },
+    workoutRow: { flexDirection: 'row', alignItems: 'center' },
+    workoutTime: { ...typography.headline, color: theme.textPrimary },
+    workoutMeta: { ...typography.footnote, color: theme.textSecondary, marginTop: spacing.xs },
+    workoutActions: { flexDirection: 'row', gap: spacing.xs },
+    emptyText: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
+    // Range mode styles
+    rangeToggleRow: { alignItems: 'flex-start' },
+    rangeInfoCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
+    rangeHint: { ...typography.callout, color: theme.textSecondary },
+    rangeText: { ...typography.callout, color: theme.textPrimary, fontWeight: '600' },
+    clearRangeText: { ...typography.footnote, color: theme.primary, fontWeight: '600' },
+    dayCellInRange: { backgroundColor: theme.primary, opacity: 0.25 },
+    // Modal styles
+    modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.lg },
+    modalTitle: { ...typography.title2, color: theme.textPrimary, marginBottom: spacing.md },
+    cancelText: { ...typography.body, color: theme.primary },
+  });

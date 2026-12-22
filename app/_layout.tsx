@@ -83,7 +83,7 @@ function RootLayoutNav() {
           <Stack.Screen name="workout/[sessionId]" options={{ headerShown: false }} />
           <Stack.Screen name="workout/[sessionId]/summary" options={{ headerShown: false }} />
           <Stack.Screen name="review" options={{ headerShown: false }} />
-          <Stack.Screen name="debug/program-intensity" options={{ title: '强度检查', headerShown: true }} />
+          <Stack.Screen name="recovery" options={{ headerShown: false }} />
         </Stack>
       </View>
     </>

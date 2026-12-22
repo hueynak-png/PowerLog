@@ -19,9 +19,10 @@ interface LineChartProps {
   color?: string;
   height?: number;
   unit?: string;
+  emptyMessage?: string;
 }
 
-export function LineChart({ data, title, color = colors.primary, height = 160, unit = '' }: LineChartProps) {
+export function LineChart({ data, title, color = colors.primary, height = 160, unit = '', emptyMessage }: LineChartProps) {
   const { t } = useTranslation();
   if (data.length === 0) {
     return (
@@ -31,7 +32,7 @@ export function LineChart({ data, title, color = colors.primary, height = 160, u
           <Text style={styles.badge}>{t('chart.noData')}</Text>
         </View>
         <View style={styles.emptyPanel}>
-          <Text style={styles.empty}>{t('chart.logFewSessions')}</Text>
+          <Text style={styles.empty}>{emptyMessage ?? t('chart.logFewSessions')}</Text>
         </View>
       </View>
     );

@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
-import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { ExerciseCard } from '@/src/components/workout/ExerciseCard';
 import { RpeSelector } from '@/src/components/workout/RpeSelector';
 import { SetInput } from '@/src/components/workout/SetInput';
@@ -18,7 +17,7 @@ import { getSetLoadGuidance } from '@/src/lib/setGuidance';
 import { uploadCompletedWorkoutSnapshot } from '@/src/services/autoSyncService';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useTimerStore } from '@/src/stores/useTimerStore';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
@@ -28,11 +27,24 @@ type SetField = 'actualWeight' | 'actualReps' | 'actualRpe' | 'completed';
 
 const isMainLiftRole = (role: string): boolean => role === 'competition' || role === 'variation';
 
+const formatClock = (totalSeconds: number): string => {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+};
+
+const HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 };
+
 export function WorkoutRecordingScreen() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const db = useDatabase();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const isZh = useMemo(() => (i18n.language ?? '').toLowerCase().startsWith('zh'), [i18n.language]);
+
   const session = useActiveWorkoutStore((state) => state.session);
   const isActive = useActiveWorkoutStore((state) => state.isActive);
   const exercises = useActiveWorkoutStore((state) => state.exercises);
@@ -48,22 +60,32 @@ export function WorkoutRecordingScreen() {
   const elapsedSeconds = useTimerStore((state) => state.elapsedSeconds);
   const isRunning = useTimerStore((state) => state.isRunning);
   const resetTimer = useTimerStore((state) => state.reset);
+
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const [managingSetsExerciseId, setManagingSetsExerciseId] = useState<string | null>(null);
   const [showPicker, setShowPicker] = useState(false);
   const [isCompleting, setIsCompleting] = useState(false);
-  const [isReorderMode, setIsReorderMode] = useState(false);
   const [programContext, setProgramContext] = useState<{
     programName: string; weekNumber: number; dayNumber: number; phase: string; title: string;
   } | null>(null);
-  const restStartTimeRef = useRef<number | null>(null);
-  const [restElapsed, setRestElapsed] = useState<number | null>(null);
-  const restTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const scrollViewRef = useRef<ScrollView>(null);
+
+  const [restRemainingSec, setRestRemainingSec] = useState<number | null>(null);
+  const restEndAtRef = useRef<number | null>(null);
+  const restFinishedNotifiedRef = useRef(false);
+
+  const knownExerciseIdsRef = useRef<Set<string>>(new Set());
   const pendingWritesRef = useRef<Set<Promise<unknown>>>(new Set());
   const completingRef = useRef(false);
 
-  const progressLabel = useMemo(() => `${setsCompleted} / ${setsTotal} sets`, [setsCompleted, setsTotal]);
+  const progressLabel = useMemo(
+    () => `${setsCompleted} / ${setsTotal} ${isZh ? '组' : 'sets'}`,
+    [setsCompleted, setsTotal, isZh],
+  );
   const completionPct = setsTotal > 0 ? Math.round((setsCompleted / setsTotal) * 100) : 0;
+
+  const headerTitle = programContext
+    ? `W${programContext.weekNumber}D${programContext.dayNumber} · ${programContext.title || programContext.programName}`
+    : t('workoutRecording.title', { defaultValue: '训练记录' });
 
   const reportError = (error: unknown) => {
     showAlert(t('common.error'), error instanceof Error ? error.message : String(error));
@@ -104,53 +126,89 @@ export function WorkoutRecordingScreen() {
     })();
   }, [db, session?.programDayId]);
 
+  const handleBack = () => {
+    if (isActive && setsCompleted < setsTotal) {
+      confirmAction(t('workout.unsavedWorkout'), t('workout.leaveConfirm'), () => router.back());
+      return;
+    }
+    router.back();
+  };
+  const handleBackRef = useRef(handleBack);
+  handleBackRef.current = handleBack;
+
   // Exit confirmation: warn if workout has modifications
   useEffect(() => {
     const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
       if (isActive && setsCompleted < setsTotal) {
-        Alert.alert(
-          t('workout.unsavedWorkout'),
-          t('workout.leaveConfirm'),
-          [
-            { text: t('common.cancel'), style: 'cancel', onPress: () => {} },
-            { text: t('workout.discardWorkout'), style: 'destructive', onPress: () => router.back() },
-          ],
-        );
+        handleBackRef.current();
         return true; // Prevent default back behavior
       }
       return false;
     });
     return () => backHandler.remove();
-  }, [isActive, setsCompleted, setsTotal, router, t]);
+  }, [isActive, setsCompleted, setsTotal]);
 
+  // Target countdown rest timer -------------------------------------------------
   const clearRestTimer = () => {
-    if (restTimerRef.current) { clearInterval(restTimerRef.current); restTimerRef.current = null; }
-    restStartTimeRef.current = null;
-    setRestElapsed(null);
+    restEndAtRef.current = null;
+    restFinishedNotifiedRef.current = false;
+    setRestRemainingSec(null);
   };
 
-  const startRestTimer = () => {
-    clearRestTimer();
+  const startRestTimer = (rpeRequired: boolean) => {
+    const targetSec = rpeRequired ? 180 : 120;
+    restEndAtRef.current = Date.now() + targetSec * 1000;
+    restFinishedNotifiedRef.current = false;
+    setRestRemainingSec(targetSec);
+  };
+
+  const adjustRestTimer = (deltaSec: number) => {
     const now = Date.now();
-    restStartTimeRef.current = now;
-    setRestElapsed(0);
-    restTimerRef.current = setInterval(() => {
-      if (restStartTimeRef.current) {
-        setRestElapsed(Math.floor((Date.now() - restStartTimeRef.current) / 1000));
-      }
-    }, 1000);
+    const nextEndAt = Math.max(now, (restEndAtRef.current ?? now) + deltaSec * 1000);
+    restEndAtRef.current = nextEndAt;
+    restFinishedNotifiedRef.current = false;
+    setRestRemainingSec(Math.max(0, Math.ceil((nextEndAt - now) / 1000)));
   };
 
-  useEffect(() => () => clearRestTimer(), []);
+  const isRestTimerActive = restRemainingSec !== null;
 
   useEffect(() => {
-    if (showPicker) {
-      const timer = setTimeout(() => {
-        scrollViewRef.current?.scrollToEnd({ animated: true });
-      }, 150);
-      return () => clearTimeout(timer);
-    }
-  }, [showPicker]);
+    if (!isRestTimerActive) return;
+    const interval = setInterval(() => {
+      const endAt = restEndAtRef.current;
+      if (endAt == null) return;
+      const remaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+      setRestRemainingSec(remaining);
+      if (remaining === 0 && !restFinishedNotifiedRef.current) {
+        restFinishedNotifiedRef.current = true;
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate([120, 80, 120]);
+        }
+      }
+    }, 250);
+    return () => clearInterval(interval);
+  }, [isRestTimerActive]);
+
+  // Auto-expand newly added exercises (and the first actionable one on load)
+  useEffect(() => {
+    const known = knownExerciseIdsRef.current;
+    const isInitialLoad = known.size === 0;
+    const incomingIds = exercises.map((exercise) => exercise.id).filter((id) => !known.has(id));
+    exercises.forEach((exercise) => known.add(exercise.id));
+
+    if (incomingIds.length === 0) return;
+
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (isInitialLoad && current.size === 0) {
+        const focus = exercises.find((exercise) => exercise.sets.some((set) => !set.completed)) ?? exercises[0];
+        if (focus) next.add(focus.id);
+        return next;
+      }
+      incomingIds.forEach((id) => next.add(id));
+      return next;
+    });
+  }, [exercises]);
 
   const toggleExpanded = (id: string) => {
     setExpandedIds((current) => {
@@ -177,7 +235,7 @@ export function WorkoutRecordingScreen() {
           return;
         }
         await trackWrite(completeSet(db, set.id));
-        startRestTimer();
+        startRestTimer(rpeRequired);
         return;
       }
       await trackWrite(updateSet(db, set.id, { completed: false }));
@@ -209,7 +267,7 @@ export function WorkoutRecordingScreen() {
 
     confirmAction(
       t('workout.removeExercise'),
-      t('workoutRecording.confirmRemoveExercise', 'Remove this exercise and its sets from the workout?'),
+      t('workoutRecording.confirmRemoveExercise', '确定要从本次训练中移除该动作及其所有组记录吗？'),
       async () => {
         try {
           await removeExercise(db, workoutExerciseId);
@@ -218,6 +276,7 @@ export function WorkoutRecordingScreen() {
             next.delete(workoutExerciseId);
             return next;
           });
+          setManagingSetsExerciseId((current) => (current === workoutExerciseId ? null : current));
         } catch (error) {
           reportError(error);
         }
@@ -286,13 +345,99 @@ export function WorkoutRecordingScreen() {
   };
 
   return (
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-      <ScrollView ref={scrollViewRef} contentContainerStyle={[styles.content, { paddingTop: insets.top }]} keyboardShouldPersistTaps="handled">
-        {/* Back button */}
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
-          <Text style={styles.backBtnText}>{`‹ ${t('common.back')}`}</Text>
-        </Pressable>
+    <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
+      {/* Sticky cockpit header */}
+      <View style={[styles.header, { paddingTop: insets.top }]}>
+        <View style={styles.headerTopRow}>
+          <Pressable
+            onPress={handleBack}
+            style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+            hitSlop={HIT_SLOP}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.back')}
+          >
+            <Text style={styles.backBtnText}>{`‹ ${t('common.back')}`}</Text>
+          </Pressable>
 
+          <Text numberOfLines={1} style={styles.headerTitle}>{headerTitle}</Text>
+
+          <Pressable
+            onPress={() => setShowPicker(true)}
+            style={({ pressed }) => [styles.addExerciseBtn, pressed && styles.pressed]}
+            hitSlop={HIT_SLOP}
+            accessibilityRole="button"
+            accessibilityLabel={t('workout.addExercise')}
+          >
+            <Text style={styles.addExerciseBtnText}>{isZh ? '+ 动作' : '+ Exercise'}</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.progressRow}>
+          <TimerPill elapsedSeconds={elapsedSeconds} isRunning={isRunning} />
+          <Text style={styles.setCountText}>{progressLabel}</Text>
+        </View>
+
+        <View style={styles.progressTrack}>
+          <View style={[styles.progressFill, { width: `${completionPct}%` }]} />
+        </View>
+
+        {restRemainingSec !== null ? (
+          restRemainingSec > 0 ? (
+            <View style={styles.restRow}>
+              <Text numberOfLines={1} style={styles.restText}>
+                {`${isZh ? '休息倒计时' : 'Rest'} ${formatClock(restRemainingSec)}`}
+              </Text>
+              <View style={styles.restActions}>
+                <Pressable
+                  onPress={() => adjustRestTimer(-15)}
+                  style={({ pressed }) => [styles.restChip, pressed && styles.pressed]}
+                  hitSlop={HIT_SLOP}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.restChipText}>-15s</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => adjustRestTimer(30)}
+                  style={({ pressed }) => [styles.restChip, pressed && styles.pressed]}
+                  hitSlop={HIT_SLOP}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.restChipText}>+30s</Text>
+                </Pressable>
+                <Pressable
+                  onPress={clearRestTimer}
+                  style={({ pressed }) => [styles.restChip, pressed && styles.pressed]}
+                  hitSlop={HIT_SLOP}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.restChipText}>{isZh ? '跳过' : 'Skip'}</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <View style={styles.restDoneRow}>
+              <Text numberOfLines={1} style={styles.restDoneText}>
+                {isZh ? '休息结束 · 准备下一组' : 'Rest done · Ready for next set'}
+              </Text>
+              <Pressable
+                onPress={clearRestTimer}
+                style={({ pressed }) => [styles.restDoneChip, pressed && styles.pressed]}
+                hitSlop={HIT_SLOP}
+                accessibilityRole="button"
+              >
+                <Text style={styles.restDoneChipText}>{isZh ? '关闭' : 'Close'}</Text>
+              </Pressable>
+            </View>
+          )
+        ) : null}
+      </View>
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
         {programContext && (
           <Card testID="workout-program-context" variant="tonal" style={styles.programContextCard}>
             <Text style={styles.programContextTitle}>{programContext.programName}</Text>
@@ -303,55 +448,40 @@ export function WorkoutRecordingScreen() {
           </Card>
         )}
 
-        <Card variant="elevated" style={styles.topCard}>
-          <Text style={styles.sessionKicker}>{t('workout.activeWorkout')}</Text>
-          <Text style={styles.sessionTitle}>{t('workout.trainingCockpit')}</Text>
-          <View style={styles.topRow}>
-            <TimerPill elapsedSeconds={elapsedSeconds} isRunning={isRunning} />
-            <View style={styles.progressBlock}>
-              <Text style={styles.progressValue}>{completionPct}%</Text>
-              <Text style={styles.progressLabel}>{progressLabel}</Text>
-            </View>
-          </View>
-          {restElapsed !== null ? (
-            <View style={styles.restTimerBanner}>
-              <Text style={styles.restTimerLabel}>{t('workout.rest')}</Text>
-              <Text style={styles.restTimerValue}>{Math.floor(restElapsed / 60)}:{String(restElapsed % 60).padStart(2, '0')}</Text>
-              <Pressable onPress={clearRestTimer} style={styles.restSkipBtn}>
-                <Text style={styles.restSkipText}>{`⚡${t('workout.skip')}`}</Text>
-              </Pressable>
-            </View>
-          ) : null}
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${completionPct}%` }]} />
-          </View>
-        </Card>
-
-        <SectionHeader
-          title={t('workout.exercises')}
-          subtitle={t('workoutRecording.exercisesSubtitle')}
-          action={{ text: showPicker ? t('common.close') : t('common.add'), onPress: () => setShowPicker((value) => !value) }}
-          trailing={exercises.length > 1 ? (
-            <Pressable onPress={() => setIsReorderMode(!isReorderMode)} style={styles.reorderToggleBtn}>
-              <Text style={styles.reorderToggleText}>{isReorderMode ? t('common.done') : t('workout.reorder')}</Text>
-            </Pressable>
-          ) : null}
-        />
-
         {exercises.length === 0 ? (
-          <>
-            <Card variant="outlined" style={styles.emptyCard}>
-              <Text style={styles.emptyTitle}>{t('workout.buildTheSession')}</Text>
-              <Text style={styles.emptyCopy}>{t('workoutRecording.emptyStateHint')}</Text>
-              <Button title={t('workout.addExercise')} onPress={() => setShowPicker(true)} variant="secondary" />
-            </Card>
-            {showPicker && <ExercisePickerModal onSelect={() => setShowPicker(false)} />}
-          </>
+          <Card variant="outlined" style={styles.emptyCard}>
+            <Text style={styles.emptyTitle}>{t('workout.buildTheSession')}</Text>
+            <Text style={styles.emptyCopy}>{t('workoutRecording.emptyStateHint')}</Text>
+            <Button title={t('workout.addExercise')} onPress={() => setShowPicker(true)} variant="secondary" disabled={!db} />
+          </Card>
         ) : (
           exercises.map((workoutExercise, index) => {
-            const completed = workoutExercise.sets.filter((set) => set.completed).length;
+            const completedSets = workoutExercise.sets.filter((set) => set.completed);
+            const completed = completedSets.length;
             const rpeRequired = isMainLiftRole(workoutExercise.exercise.role);
             const guidance = getSetLoadGuidance(workoutExercise.sets);
+            const isManaging = managingSetsExerciseId === workoutExercise.id;
+            const firstIncompleteIndex = workoutExercise.sets.findIndex((set) => !set.completed);
+            const allCompletedHaveRpe = completed > 0 && completedSets.every((set) => set.actualRpe != null);
+
+            let plannedSummary: string;
+            let plannedStatusTone: 'default' | 'warning' | 'success';
+            if (rpeRequired) {
+              if (allCompletedHaveRpe && completed === workoutExercise.sets.length) {
+                plannedSummary = isZh ? '主项 · RPE 已填写' : `${t('workout.mainLift')} · RPE filled`;
+                plannedStatusTone = 'success';
+              } else if (allCompletedHaveRpe) {
+                plannedSummary = isZh ? '主项 · 已记录 RPE' : `${t('workout.mainLift')} · RPE logged`;
+                plannedStatusTone = 'success';
+              } else {
+                plannedSummary = `${t('workout.mainLift')} · ${t('workout.rpeRequired')}`;
+                plannedStatusTone = 'warning';
+              }
+            } else {
+              plannedSummary = t('workout.accessoryWork');
+              plannedStatusTone = 'default';
+            }
+
             return (
               <ExerciseCard
                 key={workoutExercise.id}
@@ -359,30 +489,61 @@ export function WorkoutRecordingScreen() {
                 exerciseNameZh={workoutExercise.exercise.nameZh}
                 category={workoutExercise.exercise.category}
                 muscleGroups={workoutExercise.exercise.muscleGroups}
-                plannedSummary={rpeRequired ? `${t('workout.mainLift')} · ${t('workout.rpeRequired')}` : t('workout.accessoryWork')}
+                plannedSummary={plannedSummary}
+                plannedStatusTone={plannedStatusTone}
                 progress={`${completed}/${workoutExercise.sets.length}`}
                 isExpanded={expandedIds.has(workoutExercise.id)}
                 onToggle={() => toggleExpanded(workoutExercise.id)}
-                headerAction={isReorderMode ? (
-                  <View style={styles.reorderActions}>
-                    <Pressable onPress={() => void handleMoveExercise(index, 'up')} disabled={index === 0}
-                      style={[styles.reorderArrowBtn, index === 0 && styles.reorderArrowDisabled]}>
-                      <Text style={styles.reorderArrowText}>↑</Text>
-                    </Pressable>
-                    <Pressable onPress={() => void handleMoveExercise(index, 'down')} disabled={index === exercises.length - 1}
-                      style={[styles.reorderArrowBtn, index === exercises.length - 1 && styles.reorderArrowDisabled]}>
-                      <Text style={styles.reorderArrowText}>↓</Text>
-                    </Pressable>
-                  </View>
-                ) : undefined}
               >
-                <Pressable
-                  onPress={() => void handleRemoveExercise(workoutExercise.id)}
-                  style={styles.deleteExerciseBtn}
-                  accessibilityLabel={t('workoutRecording.deleteExercise', { name: workoutExercise.exercise.nameEn })}
-                >
-                  <Text style={styles.deleteExerciseText}>{t('workout.removeExercise')}</Text>
-                </Pressable>
+                <View style={styles.cardActionRow}>
+                  <Pressable
+                    onPress={() => setManagingSetsExerciseId(isManaging ? null : workoutExercise.id)}
+                    style={({ pressed }) => [styles.actionChip, pressed && styles.pressed]}
+                    hitSlop={HIT_SLOP}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.actionChipText}>
+                      {isManaging ? (isZh ? '完成管理' : 'Done') : (isZh ? '管理组' : 'Manage sets')}
+                    </Text>
+                  </Pressable>
+
+                  {exercises.length > 1 ? (
+                    <View style={styles.moveGroup}>
+                      <Pressable
+                        onPress={() => void handleMoveExercise(index, 'up')}
+                        disabled={index === 0}
+                        style={({ pressed }) => [styles.iconChip, index === 0 && styles.disabledChip, pressed && styles.pressed]}
+                        hitSlop={HIT_SLOP}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.iconChipText}>↑</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => void handleMoveExercise(index, 'down')}
+                        disabled={index === exercises.length - 1}
+                        style={({ pressed }) => [
+                          styles.iconChip,
+                          index === exercises.length - 1 && styles.disabledChip,
+                          pressed && styles.pressed,
+                        ]}
+                        hitSlop={HIT_SLOP}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.iconChipText}>↓</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+
+                  <Pressable
+                    onPress={() => void handleRemoveExercise(workoutExercise.id)}
+                    style={({ pressed }) => [styles.removeChip, pressed && styles.pressed]}
+                    hitSlop={HIT_SLOP}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('workoutRecording.deleteExercise', { name: workoutExercise.exercise.nameEn })}
+                  >
+                    <Text style={styles.removeChipText}>{isZh ? '移除动作' : t('workout.removeExercise')}</Text>
+                  </Pressable>
+                </View>
 
                 {guidance ? (
                   <View style={styles.guidanceBox}>
@@ -390,96 +551,303 @@ export function WorkoutRecordingScreen() {
                     <Text style={styles.guidanceText}>{guidance.message}</Text>
                   </View>
                 ) : null}
-                {workoutExercise.sets.map((set) => (
-                  <View key={set.id} style={styles.setBlock}>
-                    <View style={styles.setRow}>
-                      <View style={{ flex: 1 }}>
-                        <SetInput
-                          setNumber={set.setNumber}
-                          setLabel={set.setLabel}
-                          plannedWeight={set.plannedWeight}
-                          plannedReps={set.plannedReps}
-                          plannedRepRange={set.plannedRepRange}
-                          plannedRpe={set.plannedRpe}
-                          plannedPercent={set.plannedPercent}
-                          plannedNotes={set.notes}
-                          actualWeight={set.actualWeight ?? null}
-                          actualReps={set.actualReps ?? null}
-                          actualRpe={set.actualRpe ?? null}
-                          completed={set.completed}
-                          isWarmup={set.isWarmup}
-                          rpeRequired={rpeRequired}
-                          onUpdate={(field, value) => void handleSetUpdate(set, field, value, rpeRequired)}
+
+                <View style={styles.columnHeaderRow}>
+                  <Text style={[styles.columnHeaderText, styles.colSetNum]}>{isZh ? '组' : 'SET'}</Text>
+                  <Text style={[styles.columnHeaderText, styles.colWeight]}>{isZh ? '重量(kg)' : 'WEIGHT (KG)'}</Text>
+                  <Text style={[styles.columnHeaderText, styles.colReps]}>{isZh ? '次数' : 'REPS'}</Text>
+                  <Text style={[styles.columnHeaderText, styles.colRpe]}>RPE</Text>
+                  <Text style={[styles.columnHeaderText, styles.colDone]}>{isZh ? '完成' : 'DONE'}</Text>
+                </View>
+
+                {workoutExercise.sets.map((set, setIndex) => {
+                  const showRpe =
+                    setIndex === firstIncompleteIndex || (rpeRequired && set.actualRpe == null && !set.completed);
+
+                  return (
+                    <View key={set.id} style={styles.setBlock}>
+                      <SetInput
+                        setNumber={set.setNumber}
+                        setLabel={set.setLabel}
+                        plannedWeight={set.plannedWeight}
+                        plannedReps={set.plannedReps}
+                        plannedRepRange={set.plannedRepRange}
+                        plannedRpe={set.plannedRpe}
+                        plannedPercent={set.plannedPercent}
+                        plannedNotes={set.notes}
+                        actualWeight={set.actualWeight ?? null}
+                        actualReps={set.actualReps ?? null}
+                        actualRpe={set.actualRpe ?? null}
+                        completed={set.completed}
+                        isWarmup={set.isWarmup}
+                        rpeRequired={rpeRequired}
+                        onUpdate={(field, value) => void handleSetUpdate(set, field, value, rpeRequired)}
+                      />
+
+                      {isManaging ? (
+                        <Pressable
+                          onPress={() => void handleRemoveSet(workoutExercise.id, set.id)}
+                          style={({ pressed }) => [styles.deleteSetBtn, pressed && styles.pressed]}
+                          hitSlop={HIT_SLOP}
+                          accessibilityRole="button"
+                          accessibilityLabel={t('workoutRecording.deleteSet', { number: set.setNumber })}
+                        >
+                          <Text style={styles.deleteSetText}>{isZh ? '删除此组' : 'Delete set'}</Text>
+                        </Pressable>
+                      ) : null}
+
+                      {showRpe ? (
+                        <RpeSelector
+                          value={set.actualRpe ?? null}
+                          required={rpeRequired}
+                          onChange={(rpe) => void handleRpeChange(set.id, rpe)}
                         />
-                      </View>
-                      <Pressable
-                        onPress={() => void handleRemoveSet(workoutExercise.id, set.id)}
-                        style={styles.deleteSetBtn}
-                        accessibilityLabel={t('workoutRecording.deleteSet', { number: set.setNumber })}
-                      >
-                        <Text style={styles.deleteSetText}>×</Text>
-                      </Pressable>
+                      ) : null}
                     </View>
-                    <RpeSelector value={set.actualRpe ?? null} required={rpeRequired} onChange={(rpe) => void handleRpeChange(set.id, rpe)} />
-                  </View>
-                ))}
-                <Button title={t('workout.addSet')} onPress={() => void handleAddSet(workoutExercise.id)} variant="secondary" size="md" disabled={!db} fullWidth />
+                  );
+                })}
+
+                <Button
+                  title={t('workout.addSet')}
+                  onPress={() => void handleAddSet(workoutExercise.id)}
+                  variant="secondary"
+                  size="md"
+                  disabled={!db}
+                  fullWidth
+                />
               </ExerciseCard>
             );
           })
         )}
-        {exercises.length > 0 && showPicker && <ExercisePickerModal onSelect={() => setShowPicker(false)} />}
-
-        <View style={styles.footerActions}>
-          <Button title={t('workout.addExercise')} onPress={() => setShowPicker(true)} variant="secondary" disabled={!db} fullWidth />
-          <Button testID="complete-workout-btn" title={t('workout.completeWorkout')} onPress={handleCompleteWorkout} loading={isCompleting} disabled={!db || !session || setsTotal === 0} fullWidth />
-        </View>
       </ScrollView>
+
+      {/* Sticky bottom complete bar */}
+      <View style={[styles.footerBar, { paddingBottom: Math.max(insets.bottom, spacing.md) }]}>
+        <Button
+          testID="complete-workout-btn"
+          title={t('workout.completeWorkout')}
+          onPress={handleCompleteWorkout}
+          loading={isCompleting}
+          disabled={!db || !session || setsTotal === 0}
+          fullWidth
+        />
+      </View>
+
+      <ExercisePickerModal
+        visible={showPicker}
+        onSelect={() => setShowPicker(false)}
+        onClose={() => setShowPicker(false)}
+      />
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset, gap: spacing.md },
-  backBtn: { paddingVertical: spacing.sm },
-  backBtnText: { ...typography.callout, color: colors.primary, fontWeight: '600' },
-  programContextCard: { marginBottom: spacing.sm, gap: spacing.xs },
-  programContextTitle: { ...typography.headline, color: colors.textPrimary },
-  programContextMeta: { ...typography.footnote, color: colors.textSecondary, lineHeight: 18 },
-  topCard: { marginBottom: spacing.sm, gap: spacing.md },
-  sessionKicker: { ...typography.overline, color: colors.primary },
-  sessionTitle: { ...typography.title2, color: colors.textPrimary },
-  topRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
-  progressBlock: { alignItems: 'flex-end' },
-  progressValue: { ...typography.metric, color: colors.textPrimary },
-  progressLabel: { ...typography.caption, color: colors.textSecondary, marginTop: 2, fontWeight: '700' },
-  progressTrack: { height: 10, borderRadius: radius.full, backgroundColor: colors.surfaceMuted, overflow: 'hidden' },
-  progressFill: { height: '100%', borderRadius: radius.full, backgroundColor: colors.primary },
-  emptyCard: { gap: spacing.md },
-  emptyTitle: { ...typography.headline, color: colors.textPrimary },
-  emptyCopy: { ...typography.callout, color: colors.textSecondary, lineHeight: 20 },
-  setBlock: { marginBottom: spacing.sm },
-  setRow: { flexDirection: 'row', alignItems: 'center' },
-  deleteExerciseBtn: { alignSelf: 'flex-start', marginBottom: spacing.sm, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radius.full, backgroundColor: colors.dangerSoft },
-  deleteExerciseText: { ...typography.footnote, color: colors.danger, fontWeight: '700' },
-  deleteSetBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginLeft: spacing.xs },
-  deleteSetText: { fontSize: 20, color: colors.danger, fontWeight: '700' },
-  reorderArrowBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full, backgroundColor: colors.surfaceMuted },
-  reorderArrowDisabled: { opacity: 0.3 },
-  reorderArrowText: { fontSize: 16, color: colors.primary, fontWeight: '900', lineHeight: 18 },
-  reorderActions: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.xs },
-  guidanceBox: { borderRadius: radius.lg, backgroundColor: colors.primarySoft, borderWidth: 1, borderColor: colors.primaryBorder, padding: spacing.md, marginBottom: spacing.sm },
-  guidanceTitle: { ...typography.subhead, color: colors.primary, fontWeight: '800', marginBottom: spacing.xs },
-  guidanceAlert: { color: colors.danger },
-  guidanceText: { ...typography.footnote, color: colors.textSecondary, lineHeight: 18 },
-  footerActions: { gap: spacing.sm, marginTop: spacing.sm },
-  reorderBar: { paddingHorizontal: spacing.lg, marginBottom: spacing.sm },
-  reorderToggleBtn: { paddingVertical: spacing.sm, paddingHorizontal: spacing.lg, borderRadius: radius.md, backgroundColor: colors.surfaceMuted, alignSelf: 'flex-start' },
-  reorderToggleText: { ...typography.subhead, color: colors.primary, fontWeight: '600' },
-  restTimerBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.lg, backgroundColor: colors.primarySoft, borderRadius: radius.lg, padding: spacing.md, marginBottom: spacing.md },
-  restTimerLabel: { ...typography.overline, color: colors.textSecondary },
-  restTimerValue: { ...typography.metric, color: colors.primary, fontSize: 36 },
-  restSkipBtn: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.full, backgroundColor: colors.primary },
-  restSkipText: { ...typography.footnote, color: '#FFFFFF', fontWeight: '800' },
-});
+const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
+  const tones = theme as typeof theme & { success?: string; successSoft?: string };
+  const successText = tones.success ?? theme.primary;
+  const successBg = tones.successSoft ?? theme.primarySoft;
+
+  return StyleSheet.create({
+    safeArea: { flex: 1, backgroundColor: theme.background },
+    scroll: { flex: 1 },
+    header: {
+      paddingHorizontal: spacing.lg,
+      paddingBottom: spacing.sm,
+      gap: spacing.xs,
+      backgroundColor: theme.background,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.surfaceMuted,
+    },
+    headerTopRow: {
+      minHeight: 48,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    backBtn: { minHeight: 44, minWidth: 44, justifyContent: 'center', paddingRight: spacing.sm },
+    backBtnText: { ...typography.callout, color: theme.primary, fontWeight: '700' },
+    headerTitle: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '700',
+      flex: 1,
+      textAlign: 'center',
+    },
+    addExerciseBtn: {
+      minHeight: 40,
+      minWidth: 44,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.md,
+      backgroundColor: theme.primarySoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    addExerciseBtnText: { ...typography.footnote, color: theme.primary, fontWeight: '800' },
+    progressRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    setCountText: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+    },
+    progressTrack: {
+      height: 4,
+      borderRadius: radius.full,
+      backgroundColor: theme.surfaceMuted,
+      overflow: 'hidden',
+    },
+    progressFill: { height: '100%', borderRadius: radius.full, backgroundColor: theme.primary },
+    restRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      marginTop: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 4,
+      borderRadius: radius.md,
+      backgroundColor: theme.primarySoft,
+    },
+    restText: {
+      ...typography.footnote,
+      color: theme.primary,
+      fontWeight: '800',
+      fontVariant: ['tabular-nums'],
+      flexShrink: 1,
+    },
+    restActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    restChip: {
+      minHeight: 36,
+      minWidth: 44,
+      paddingHorizontal: spacing.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: theme.primaryBorder,
+      backgroundColor: theme.background,
+    },
+    restChipText: { ...typography.footnote, color: theme.primary, fontWeight: '700' },
+    restDoneRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      marginTop: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 4,
+      borderRadius: radius.md,
+      backgroundColor: successBg,
+    },
+    restDoneText: { ...typography.footnote, color: successText, fontWeight: '800', flexShrink: 1 },
+    restDoneChip: {
+      minHeight: 36,
+      minWidth: 44,
+      paddingHorizontal: spacing.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: successText,
+      backgroundColor: 'transparent',
+    },
+    restDoneChipText: { ...typography.footnote, color: successText, fontWeight: '800' },
+    content: { padding: spacing.lg, paddingBottom: spacing.lg, gap: spacing.md },
+    programContextCard: { marginBottom: spacing.sm, gap: spacing.xs },
+    programContextTitle: { ...typography.headline, color: theme.textPrimary },
+    programContextMeta: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18 },
+    emptyCard: { gap: spacing.md },
+    emptyTitle: { ...typography.headline, color: theme.textPrimary },
+    emptyCopy: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
+    cardActionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: spacing.xs,
+      marginBottom: spacing.sm,
+    },
+    actionChip: {
+      minHeight: 36,
+      paddingHorizontal: spacing.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.full,
+      backgroundColor: theme.surfaceMuted,
+    },
+    actionChipText: { ...typography.footnote, color: theme.textPrimary, fontWeight: '700' },
+    moveGroup: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    iconChip: {
+      minHeight: 36,
+      minWidth: 36,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.full,
+      backgroundColor: theme.surfaceMuted,
+    },
+    iconChipText: { ...typography.subhead, color: theme.primary, fontWeight: '900' },
+    disabledChip: { opacity: 0.3 },
+    removeChip: {
+      minHeight: 36,
+      paddingHorizontal: spacing.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.full,
+      borderWidth: 1,
+      borderColor: theme.dangerSoft,
+      backgroundColor: theme.dangerSoft,
+    },
+    removeChipText: { ...typography.footnote, color: theme.danger, fontWeight: '700' },
+    columnHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: spacing.sm,
+      paddingBottom: 2,
+      marginBottom: 2,
+    },
+    columnHeaderText: { ...typography.caption, color: theme.textSecondary, fontWeight: '700' },
+    colSetNum: { width: 28, textAlign: 'center' },
+    colWeight: { flex: 1.35 },
+    colReps: { flex: 1 },
+    colRpe: { flex: 0.95, textAlign: 'center' },
+    colDone: { width: 44, textAlign: 'center' },
+    setBlock: { marginBottom: spacing.sm },
+    deleteSetBtn: {
+      minHeight: 36,
+      marginTop: spacing.xs,
+      alignSelf: 'flex-start',
+      paddingHorizontal: spacing.md,
+      justifyContent: 'center',
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: theme.danger,
+      backgroundColor: 'transparent',
+    },
+    deleteSetText: { ...typography.footnote, color: theme.danger, fontWeight: '800' },
+    guidanceBox: {
+      borderRadius: radius.lg,
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primaryBorder,
+      padding: spacing.md,
+      marginBottom: spacing.sm,
+    },
+    guidanceTitle: { ...typography.subhead, color: theme.primary, fontWeight: '800', marginBottom: spacing.xs },
+    guidanceAlert: { color: theme.danger },
+    guidanceText: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18 },
+    footerBar: {
+      paddingHorizontal: spacing.lg,
+      paddingTop: spacing.sm,
+      backgroundColor: theme.background,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.surfaceMuted,
+    },
+    pressed: { opacity: 0.65 },
+  });
+};

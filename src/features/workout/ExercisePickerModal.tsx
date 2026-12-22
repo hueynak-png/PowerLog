@@ -1,31 +1,92 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Card } from '@/src/components/ui/Card';
-import type { Exercise, LiftFamily } from '@/src/domain/types';
+import type { Exercise } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { getAllExercises } from '@/src/repositories/exerciseRepository';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
-import { colors } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
+import type { ColorPalette } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 
 interface ExercisePickerModalProps {
-  onSelect?: () => void;
+  visible?: boolean;
+  onSelect: () => void;
+  onClose?: () => void;
 }
 
-const familyOrder: LiftFamily[] = ['squat', 'bench', 'deadlift', 'upper', 'lower', 'accessory'];
+const familyOrder: string[] = [
+  'squat',
+  'bench',
+  'deadlift',
+  'upper',
+  'lower',
+  'core',
+  'other',
+  'accessory',
+];
 
-export function ExercisePickerModal({ onSelect }: ExercisePickerModalProps) {
-  const { t } = useTranslation();
+const groupLabelsZh: Record<string, string> = {
+  squat: '深蹲类',
+  bench: '卧推类',
+  deadlift: '硬拉类',
+  upper: '上肢辅助',
+  lower: '下肢辅助',
+  core: '核心',
+  other: '其他',
+  accessory: '辅助',
+};
+
+const roleLabelsZh: Record<string, string> = {
+  competition: '主项',
+  variation: '变式',
+  accessory: '辅助',
+  main: '主项',
+  secondary: '次项',
+};
+
+const normalizeEnglishName = (value?: string | null) =>
+  (value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const normalizeChineseName = (value?: string | null) =>
+  (value ?? '').toLowerCase().replace(/\s+/g, '').trim();
+
+const getGroupLabel = (family: string, isZh: boolean) =>
+  isZh ? groupLabelsZh[family] ?? family.replace(/_/g, ' ') : family.replace(/_/g, ' ');
+
+const getRoleLabel = (role: string, isZh: boolean) =>
+  isZh ? roleLabelsZh[role] ?? role.replace(/_/g, ' ') : role.replace(/_/g, ' ');
+
+export function ExercisePickerModal({
+  visible = true,
+  onSelect,
+  onClose,
+}: ExercisePickerModalProps) {
+  const { t, i18n } = useTranslation();
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const db = useDatabase();
   const addExercise = useActiveWorkoutStore((state) => state.addExercise);
   const [query, setQuery] = useState('');
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const isZh = Boolean(i18n.language?.startsWith('zh'));
+  const closeLabel = isZh ? '关闭' : t('common.close', { defaultValue: 'Close' });
 
   useEffect(() => {
     if (!db) {
@@ -51,27 +112,75 @@ export function ExercisePickerModal({ onSelect }: ExercisePickerModalProps) {
     };
   }, [db]);
 
+  const dedupedExercises = useMemo(() => {
+    const seen = new Set<string>();
+
+    return exercises.filter((exercise) => {
+      const groupKey = String(exercise.liftFamily ?? 'other');
+      const nameKey =
+        normalizeChineseName(exercise.nameZh) ||
+        normalizeEnglishName(exercise.nameEn) ||
+        exercise.id;
+      const dedupeKey = `${groupKey}::${nameKey}`;
+
+      if (seen.has(dedupeKey)) {
+        return false;
+      }
+
+      seen.add(dedupeKey);
+      return true;
+    });
+  }, [exercises]);
+
   const filtered = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    if (!normalized) {
-      return exercises;
+    const normalizedQuery = query.trim().toLowerCase();
+    if (!normalizedQuery) {
+      return dedupedExercises;
     }
 
-    return exercises.filter(
-      (exercise) =>
-        exercise.nameEn.toLowerCase().includes(normalized) ||
-        exercise.nameZh.toLowerCase().includes(normalized) ||
-        exercise.liftFamily.toLowerCase().includes(normalized),
-    );
-  }, [exercises, query]);
+    return dedupedExercises.filter((exercise) => {
+      const searchable = [exercise.nameEn, exercise.nameZh, exercise.liftFamily, exercise.role]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
 
-  const grouped = useMemo(
-    () =>
-      familyOrder
-        .map((family) => ({ family, items: filtered.filter((exercise) => exercise.liftFamily === family) }))
-        .filter((group) => group.items.length > 0),
-    [filtered],
-  );
+      return searchable.includes(normalizedQuery);
+    });
+  }, [dedupedExercises, query]);
+
+  const grouped = useMemo(() => {
+    const itemsByFamily = new Map<string, Exercise[]>();
+
+    for (const exercise of filtered) {
+      const family = exercise.liftFamily || 'other';
+      const items = itemsByFamily.get(family);
+      if (items) {
+        items.push(exercise);
+      } else {
+        itemsByFamily.set(family, [exercise]);
+      }
+    }
+
+    const extraFamilies = Array.from(itemsByFamily.keys()).filter(
+      (family) => !familyOrder.includes(family),
+    );
+
+    return [...familyOrder, ...extraFamilies]
+      .map((family) => ({
+        family,
+        items: itemsByFamily.get(family) ?? [],
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [filtered]);
+
+  const handleClose = () => {
+    if (onClose) {
+      onClose();
+      return;
+    }
+
+    onSelect();
+  };
 
   const handleSelect = async (exerciseId: string) => {
     if (!db || selectedId) {
@@ -81,73 +190,266 @@ export function ExercisePickerModal({ onSelect }: ExercisePickerModalProps) {
     setSelectedId(exerciseId);
     try {
       await addExercise(db, exerciseId);
-      onSelect?.();
+      onSelect();
     } finally {
       setSelectedId(null);
     }
   };
 
   return (
-    <Card variant="outlined" style={styles.container}>
-      <Text style={styles.title}>{t('workout.addExercise')}</Text>
-      <TextInput
-        value={query}
-        onChangeText={setQuery}
-        placeholder={t('settingsExtras.searchExerciseHint')}
-        placeholderTextColor={colors.textTertiary}
-        style={styles.search}
-      />
-      {isLoading ? (
-        <ActivityIndicator color={colors.primary} />
-      ) : (
-        <ScrollView style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-          {grouped.map((group) => (
-            <View key={group.family} style={styles.group}>
-              <Text style={styles.groupTitle}>{group.family.replace('_', ' ')}</Text>
-              {group.items.map((exercise) => (
-                <Pressable
-                  key={exercise.id}
-                  onPress={() => void handleSelect(exercise.id)}
-                  disabled={Boolean(selectedId)}
-                  style={({ pressed }) => [styles.item, pressed && styles.pressed]}
-                >
-                  <View style={styles.itemText}>
-                    <Text style={styles.nameEn}>{exercise.nameEn}</Text>
-                    <Text style={styles.nameZh}>{exercise.nameZh}</Text>
-                  </View>
-                  <Text style={styles.role}>{selectedId === exercise.id ? t('workout.adding') : exercise.role}</Text>
-                </Pressable>
-              ))}
-            </View>
-          ))}
-          {filtered.length === 0 && <Text style={styles.empty}>{t('settingsExtras.noExercisesFound')}</Text>}
-        </ScrollView>
-      )}
-    </Card>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={handleClose}
+    >
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+        <View style={styles.header}>
+          <Text style={styles.title} numberOfLines={1}>
+            {t('workout.addExercise')}
+          </Text>
+          <Pressable
+            onPress={handleClose}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={closeLabel}
+            style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.closeText}>{closeLabel}</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.searchWrap}>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t('settingsExtras.searchExerciseHint')}
+            placeholderTextColor={theme.textTertiary}
+            style={styles.search}
+            returnKeyType="search"
+            autoCorrect={false}
+            autoCapitalize="none"
+          />
+        </View>
+
+        {isLoading ? (
+          <View style={styles.loading}>
+            <ActivityIndicator color={theme.primary} />
+          </View>
+        ) : (
+          <ScrollView
+            style={styles.list}
+            contentContainerStyle={styles.listContent}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+          >
+            {grouped.map((group) => (
+              <View key={group.family} style={styles.group}>
+                <Text style={styles.groupTitle}>{getGroupLabel(group.family, isZh)}</Text>
+                {group.items.map((exercise) => {
+                  const primaryName = isZh
+                    ? exercise.nameZh || exercise.nameEn
+                    : exercise.nameEn || exercise.nameZh;
+                  const secondaryName = isZh
+                    ? exercise.nameEn && exercise.nameEn !== primaryName
+                      ? exercise.nameEn
+                      : null
+                    : exercise.nameZh && exercise.nameZh !== primaryName
+                      ? exercise.nameZh
+                      : null;
+                  const isSelected = selectedId === exercise.id;
+
+                  return (
+                    <Pressable
+                      key={exercise.id}
+                      onPress={() => void handleSelect(exercise.id)}
+                      disabled={Boolean(selectedId)}
+                      accessibilityRole="button"
+                      accessibilityLabel={primaryName}
+                      style={({ pressed }) => [
+                        styles.item,
+                        isSelected && styles.itemSelected,
+                        pressed && styles.itemPressed,
+                      ]}
+                    >
+                      <View style={styles.itemText}>
+                        <Text style={styles.name} numberOfLines={1}>
+                          {primaryName}
+                        </Text>
+                        {secondaryName ? (
+                          <Text style={styles.subtitle} numberOfLines={1}>
+                            {secondaryName}
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      <Text style={styles.roleTag}>
+                        {getRoleLabel(exercise.role, isZh)}
+                      </Text>
+
+                      <View style={styles.indicatorWrap}>
+                        {isSelected ? (
+                          <ActivityIndicator size="small" color={theme.primary} />
+                        ) : (
+                          <Text style={styles.addIndicator}>+</Text>
+                        )}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))}
+
+            {filtered.length === 0 ? (
+              <Text style={styles.empty}>{t('settingsExtras.noExercisesFound')}</Text>
+            ) : null}
+          </ScrollView>
+        )}
+      </SafeAreaView>
+    </Modal>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { gap: spacing.md },
-  title: { ...typography.headline, color: colors.textPrimary },
-  search: {
-    ...typography.callout,
-    backgroundColor: colors.surfaceSecondary,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    color: colors.textPrimary,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  list: { maxHeight: 360 },
-  group: { marginBottom: spacing.md },
-  groupTitle: { ...typography.caption, color: colors.textTertiary, fontWeight: '700', marginBottom: spacing.xs, textTransform: 'uppercase' },
-  item: { alignItems: 'center', borderBottomColor: colors.borderLight, borderBottomWidth: 1, flexDirection: 'row', paddingVertical: spacing.md },
-  pressed: { opacity: 0.65 },
-  itemText: { flex: 1 },
-  nameEn: { ...typography.callout, color: colors.textPrimary, fontWeight: '600' },
-  nameZh: { ...typography.footnote, color: colors.textSecondary, marginTop: 2 },
-  role: { ...typography.caption, color: colors.primary, textTransform: 'capitalize' },
-  empty: { ...typography.callout, color: colors.textSecondary, paddingVertical: spacing.lg, textAlign: 'center' },
-});
+const createStyles = (theme: ColorPalette) =>
+  StyleSheet.create({
+    safeArea: {
+      backgroundColor: theme.background,
+      flex: 1,
+    },
+    header: {
+      alignItems: 'center',
+      backgroundColor: theme.surface,
+      borderBottomColor: theme.border,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      flexDirection: 'row',
+      gap: spacing.md,
+      minHeight: 56,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.sm,
+    },
+    title: {
+      ...typography.headline,
+      color: theme.textPrimary,
+      flex: 1,
+    },
+    closeButton: {
+      alignItems: 'center',
+      backgroundColor: theme.surfaceSecondary,
+      borderColor: theme.border,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      justifyContent: 'center',
+      minHeight: 44,
+      minWidth: 44,
+      paddingHorizontal: spacing.md,
+    },
+    closeText: {
+      ...typography.callout,
+      color: theme.textPrimary,
+      fontWeight: '600',
+    },
+    searchWrap: {
+      backgroundColor: theme.surface,
+      borderBottomColor: theme.borderLight,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.sm,
+    },
+    search: {
+      ...typography.callout,
+      backgroundColor: theme.surfaceSecondary,
+      borderColor: theme.border,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      color: theme.textPrimary,
+      minHeight: 44,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+    },
+    loading: {
+      alignItems: 'center',
+      flex: 1,
+      justifyContent: 'center',
+    },
+    list: {
+      flex: 1,
+    },
+    listContent: {
+      padding: spacing.lg,
+      paddingBottom: spacing.lg,
+    },
+    group: {
+      marginBottom: spacing.lg,
+    },
+    groupTitle: {
+      ...typography.caption,
+      color: theme.textTertiary,
+      fontWeight: '700',
+      letterSpacing: 0.5,
+      marginBottom: spacing.sm,
+      textTransform: 'uppercase',
+    },
+    item: {
+      alignItems: 'center',
+      borderBottomColor: theme.borderLight,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      flexDirection: 'row',
+      gap: spacing.sm,
+      minHeight: 52,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+    },
+    itemSelected: {
+      backgroundColor: theme.primarySoft,
+    },
+    itemPressed: {
+      backgroundColor: theme.surfacePressed,
+    },
+    pressed: {
+      opacity: 0.7,
+    },
+    itemText: {
+      flex: 1,
+      minWidth: 0,
+    },
+    name: {
+      ...typography.callout,
+      color: theme.textPrimary,
+      fontWeight: '600',
+    },
+    subtitle: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      marginTop: 2,
+    },
+    roleTag: {
+      ...typography.caption,
+      backgroundColor: theme.primarySoft,
+      borderRadius: radius.md,
+      color: theme.primary,
+      fontWeight: '600',
+      overflow: 'hidden',
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 3,
+      textTransform: 'capitalize',
+    },
+    indicatorWrap: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 24,
+      minWidth: 24,
+    },
+    addIndicator: {
+      ...typography.headline,
+      color: theme.primary,
+      fontWeight: '600',
+      textAlign: 'center',
+    },
+    empty: {
+      ...typography.callout,
+      color: theme.textSecondary,
+      paddingVertical: spacing.lg,
+      textAlign: 'center',
+    },
+  });
