@@ -16,8 +16,8 @@ ENVIRONMENT = "production"
 CF_ACCESS_TEAM_DOMAIN = "https://polished-shape-8458.cloudflareaccess.com"
 CF_ACCESS_AUD = "783395b3c71273b6f4b7e0384cd55b7ee630befe59cf17ad7a51e70864c9ce86"
 CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com"
-GEMINI_PRO_MODEL = "gemini-2.5-pro"
-GEMINI_FLASH_MODEL = "gemini-2.5-flash"
+GEMINI_PRO_MODEL = "gemini-3.1-pro-preview"
+GEMINI_FLASH_MODEL = "gemini-flash-latest"
 
 [[d1_databases]]
 binding = "SYNC_DB"
@@ -54,8 +54,8 @@ bucket_name = "powerlog-sync-snapshots-preview"
 # - CF_ACCESS_TEAM_DOMAIN         - https://polished-shape-8458.cloudflareaccess.com
 # - CF_ACCESS_AUD                 - Application Audience (AUD) Tag from Zero Trust Access
 # - CF_ACCESS_ALLOWED_EMAIL       - hueynak@gmail.com
-# - GEMINI_PRO_MODEL              - Deep programming/coaching tier (default: gemini-2.5-pro)
-# - GEMINI_FLASH_MODEL            - Fast structured extraction tier (default: gemini-2.5-flash)
+# - GEMINI_PRO_MODEL              - Deep programming/coaching tier (default: gemini-3.1-pro-preview)
+# - GEMINI_FLASH_MODEL            - Fast structured extraction tier (default: gemini-flash-latest)
 #
 # Optional vars:
 # - ALLOWED_ORIGIN                - Optional comma-separated CORS allowlist in production

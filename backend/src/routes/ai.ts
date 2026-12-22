@@ -19,6 +19,8 @@ const createFlashProvider = (apiKey: string, env: Env) =>
   createGeminiProvider(apiKey, {
     baseUrl: env.GEMINI_API_BASE_URL,
     model: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
+    fallbackModels: ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'],
+    tier: 'flash',
   });
 
 const createProProvider = (apiKey: string, env: Env) =>
@@ -26,6 +28,8 @@ const createProProvider = (apiKey: string, env: Env) =>
     baseUrl: env.GEMINI_API_BASE_URL,
     model: env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
     fallbackModel: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
+    fallbackModels: ['gemini-pro-latest', 'gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3-flash-preview'],
+    tier: 'pro',
     timeoutMs: 90_000,
   });
 
@@ -167,7 +171,7 @@ aiRoutes.post('/daily-strength-analysis', createAIHandler({
   schema: dailyStrengthAnalysisSchema,
   createProvider: createProProvider,
   buildPrompt: buildDailyStrengthAnalysisPrompt,
-  chatOptions: { temperature: 0.45, maxTokens: 4096 },
+  chatOptions: { temperature: 0.45, maxTokens: 8192 },
   envKey: 'GEMINI_API_KEY',
 }));
 
@@ -207,7 +211,7 @@ aiRoutes.post('/weekly-review', createAIHandler({
   schema: weeklyReviewSchema,
   createProvider: createProProvider,
   buildPrompt: buildWeeklyReviewPrompt,
-  chatOptions: { temperature: 0.6, maxTokens: 4096 },
+  chatOptions: { temperature: 0.6, maxTokens: 8192 },
   envKey: 'GEMINI_API_KEY',
 }));
 

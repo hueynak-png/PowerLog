@@ -125,6 +125,7 @@
     "workoutDetails": "训练详情",
     "sessionNotes": "训练备注",
     "viewSummary": "查看总结",
+    "viewDetails": "查看训练详情",
     "workoutSummary": "训练完成",
     "mainLift": "主项",
     "accessoryWork": "辅助动作",
@@ -441,6 +442,7 @@
     "Full Body": "全身",
     "Abs": "腹肌",
     "chest": "胸",
+    "upper_chest": "上胸",
     "back": "背",
     "lats": "背阔",
     "upper_back": "上背",
@@ -458,7 +460,11 @@
     "glutes": "臀",
     "calves": "小腿",
     "core": "核心",
-    "abs": "腹肌"
+    "abs": "腹肌",
+    "adductors": "内收肌",
+    "abductors": "外展肌",
+    "hip_flexors": "髋屈肌",
+    "obliques": "腹斜肌"
   },
   "seedPrograms": {
     "seed-program-brad-full-cycle": {
@@ -594,7 +600,7 @@
   "workoutDetail": {
     "completedSession": "已完成训练",
     "readonlyHint": "此训练的动作和组数仅供查看。",
-    "planWeight": "计划 {{weight}} 公斤",
+    "planWeight": "计划 {{weight}} kg",
     "planReps": "计划 {{reps}} 次",
     "planRpe": "计划 RPE {{rpe}}",
     "setNote": "组备注：",

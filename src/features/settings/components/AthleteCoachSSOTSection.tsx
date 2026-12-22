@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { StyleSheet, Switch, Text, View } from 'react-native';
 
-import { Button, Card, GeminiSparkle, SectionHeader, TextField } from '@/src/components/ui';
+import { Button, GeminiSparkle, TextField } from '@/src/components/ui';
 import type { PowerLogDatabase } from '@/src/db/types';
 import {
   getAthleteCoachProfile,
@@ -10,7 +10,8 @@ import {
   type AthleteCoachProfile,
 } from '@/src/services/athleteCoachContextService';
 import { importPersonalConfigAndHistory } from '@/src/services/personalMigrationService';
-import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
+import { spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
+import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
 interface AthleteCoachSSOTSectionProps {
   db: PowerLogDatabase | null;
@@ -43,7 +44,6 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [profile, setProfile] = useState<AthleteCoachProfile>(() => getAthleteCoachProfile());
-  const [expanded, setExpanded] = useState<boolean>(false);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [importing, setImporting] = useState<boolean>(false);
   const [importMessage, setImportMessage] = useState<string | null>(null);
@@ -62,7 +62,6 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
     [profile.blacklistExercises],
   );
 
-  const injurySnippet = useMemo(() => snippet(profile.injuryStatus, 64), [profile.injuryStatus]);
   const rpeSnippet = useMemo(() => snippet(profile.rpeDeloadRules, 56), [profile.rpeDeloadRules]);
 
   const handleFieldChange = (key: ProfileTextFieldKey, value: string): void => {
@@ -114,103 +113,76 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
   };
 
   return (
-    <View style={styles.container}>
-      <SectionHeader
+    <View style={{ gap: spacing.sm }}>
+      <CollapsibleSettingsCard
         title="AI 教练档案与伤病红线"
-        subtitle="每次排课、周报与训后分析自动注入（唯一事实来源 SSOT）"
-      />
-      <Card variant="glass">
-        <View style={styles.cardContent}>
-          <View style={styles.headerRow}>
-            <View style={styles.headerTitleRow}>
-              <GeminiSparkle size={16} />
-              <Text style={styles.headerTitle}>自动注入伤病黑名单与 RPE 减载铁律</Text>
-            </View>
-            <Switch
-              value={profile.enabled}
-              onValueChange={handleToggleEnabled}
-              trackColor={{ false: colors.disabledBorder, true: colors.primaryBorder }}
-              thumbColor={profile.enabled ? colors.primary : colors.surfaceMuted}
-              ios_backgroundColor={colors.disabledBorder}
-              accessibilityLabel="启用 AI 教练档案自动注入"
-            />
+        summary={`禁用黑名单 ${blacklistCount} 项 · ${rpeSnippet}`}
+        badge={profile.enabled ? '已启用' : '已暂停'}
+        badgeTone={profile.enabled ? 'success' : 'default'}
+      >
+        <View style={styles.headerRow}>
+          <View style={styles.headerTitleRow}>
+            <GeminiSparkle size={16} />
+            <Text style={styles.headerTitle}>自动注入伤病黑名单与 RPE 减载铁律</Text>
           </View>
-
-          {expanded ? (
-            <View style={styles.fields}>
-              {PROFILE_FIELDS.map((field) => (
-                <TextField
-                  key={field.key}
-                  label={field.label}
-                  value={profile[field.key]}
-                  onChangeText={(text: string) => handleFieldChange(field.key, text)}
-                  multiline
-                />
-              ))}
-              <View style={styles.actions}>
-                <Button title="保存 SSOT 档案" onPress={handleSave} variant="primary" size="md" />
-                <Button title="恢复 Config.csv 默认" onPress={handleReset} variant="ghost" size="sm" />
-              </View>
-            </View>
-          ) : (
-            <View style={styles.summary}>
-              <Text style={styles.summaryText}>• 伤病红线：{injurySnippet}</Text>
-              <Text style={styles.summaryText}>
-                • 禁用黑名单：{blacklistCount} 项（排课与建议中 100% 拦截）
-              </Text>
-              <Text style={styles.summaryText}>• RPE 锚点：{rpeSnippet}</Text>
-            </View>
-          )}
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={expanded ? '收起 SSOT 档案编辑' : '展开编辑 SSOT 档案'}
-            onPress={() => setExpanded((prev) => !prev)}
-            style={({ pressed }) => [styles.toggle, pressed && styles.togglePressed]}
-          >
-            <Text style={styles.toggleText}>{expanded ? '收起 ▴' : '展开编辑 SSOT 档案 ▾'}</Text>
-          </Pressable>
-
-          {savedMessage ? <Text style={styles.successMessage}>{savedMessage}</Text> : null}
-        </View>
-      </Card>
-
-      <SectionHeader
-        title="原表格迁移与初始接管"
-        subtitle="一键导入 Config 档案、V2 周期（W20–W23）与 W19 已完训记录"
-      />
-      <Card variant="outlined">
-        <View style={styles.cardContent}>
-          <Text style={styles.description}>
-            幂等导入（重复点击不会产生重复记录）：写入体重 90kg、三大项参考 1RM（185/140/240）、激活 V2
-            减脂保强度三日周期（从 W20 减载磨合开始）并补录 W19 三次收官训练。
-          </Text>
-          <Button
-            title="一键导入 Config + V2 周期 + W19 记录"
-            onPress={handleImport}
-            loading={importing}
-            disabled={!db || importing}
-            variant="primary"
-            size="md"
-            fullWidth
+          <Switch
+            value={profile.enabled}
+            onValueChange={handleToggleEnabled}
+            trackColor={{ false: colors.disabledBorder, true: colors.primaryBorder }}
+            thumbColor={profile.enabled ? colors.primary : colors.surfaceMuted}
+            ios_backgroundColor={colors.disabledBorder}
+            accessibilityLabel="启用 AI 教练档案自动注入"
           />
-          {importMessage ? <Text style={styles.successMessage}>{importMessage}</Text> : null}
-          {importError ? <Text style={styles.errorMessage}>{importError}</Text> : null}
         </View>
-      </Card>
+
+        <View style={styles.fields}>
+          {PROFILE_FIELDS.map((field) => (
+            <TextField
+              key={field.key}
+              label={field.label}
+              value={profile[field.key]}
+              onChangeText={(text: string) => handleFieldChange(field.key, text)}
+              multiline
+            />
+          ))}
+        </View>
+
+        <View style={styles.actions}>
+          <Button title="保存 SSOT 档案" onPress={handleSave} variant="primary" size="md" />
+          <Button title="恢复 Config.csv 默认" onPress={handleReset} variant="ghost" size="sm" />
+        </View>
+
+        {savedMessage ? <Text style={styles.successMessage}>{savedMessage}</Text> : null}
+      </CollapsibleSettingsCard>
+
+      <CollapsibleSettingsCard
+        title="原表格迁移与初始接管"
+        summary="Config 档案 · V2 周期（W20–W23）· W19 记录"
+        badge="幂等导入"
+        badgeTone="default"
+      >
+        <Text style={styles.description}>
+          幂等导入（重复点击不会产生重复记录）：写入体重 90kg、三大项参考 1RM（185/140/240）、激活 V2
+          减脂保强度三日周期（从 W20 减载磨合开始）并补录 W19 三次收官训练。
+        </Text>
+        <Button
+          title="一键导入 Config + V2 周期 + W19 记录"
+          onPress={handleImport}
+          loading={importing}
+          disabled={!db || importing}
+          variant="primary"
+          size="md"
+          fullWidth
+        />
+        {importMessage ? <Text style={styles.successMessage}>{importMessage}</Text> : null}
+        {importError ? <Text style={styles.errorMessage}>{importError}</Text> : null}
+      </CollapsibleSettingsCard>
     </View>
   );
 }
 
 function createStyles(colors: ColorPalette) {
   return StyleSheet.create({
-    container: {
-      gap: spacing.sm,
-      marginBottom: spacing.lg,
-    },
-    cardContent: {
-      gap: spacing.sm,
-    },
     headerRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -228,31 +200,6 @@ function createStyles(colors: ColorPalette) {
       flexShrink: 1,
       fontWeight: '600',
       color: colors.textPrimary,
-    },
-    summary: {
-      gap: spacing.xs,
-    },
-    summaryText: {
-      ...typography.caption,
-      color: colors.textSecondary,
-    },
-    toggle: {
-      minHeight: 40,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: spacing.md,
-      borderRadius: radius.md,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-      backgroundColor: colors.surfaceSecondary,
-    },
-    togglePressed: {
-      backgroundColor: colors.surfacePressed,
-    },
-    toggleText: {
-      ...typography.caption,
-      fontWeight: '600',
-      color: colors.primary,
     },
     fields: {
       gap: spacing.sm,

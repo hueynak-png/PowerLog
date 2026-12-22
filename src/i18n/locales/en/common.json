@@ -125,6 +125,7 @@
     "workoutDetails": "Workout details",
     "sessionNotes": "Session notes",
     "viewSummary": "View Summary",
+    "viewDetails": "View Details",
     "workoutSummary": "Session complete",
     "mainLift": "Main lift",
     "accessoryWork": "Accessory work",
@@ -441,6 +442,7 @@
     "Full Body": "Full Body",
     "Abs": "Abs",
     "chest": "Chest",
+    "upper_chest": "Up Chest",
     "back": "Back",
     "lats": "Lats",
     "upper_back": "Up Back",
@@ -458,7 +460,11 @@
     "glutes": "Glutes",
     "calves": "Calves",
     "core": "Core",
-    "abs": "Abs"
+    "abs": "Abs",
+    "adductors": "Adductors",
+    "abductors": "Abductors",
+    "hip_flexors": "Hip Flex",
+    "obliques": "Obliques"
   },
   "seedPrograms": {
     "seed-program-brad-full-cycle": {

@@ -10,7 +10,7 @@ export { bradExcelProgram } from './bradExcelProgram';
 export { normalizeExerciseName, resolveExerciseId } from './exerciseResolver';
 export type { PlannedExerciseSeed, ProgramDaySeed, ProgramSeed, ProgramWeekSeed } from './types';
 
-const PROGRAM_SEEDS: ProgramSeed[] = [bradExcelProgram, ...archetypePrograms];
+const PROGRAM_SEEDS: ProgramSeed[] = [bradExcelProgram];
 
 const weekId = (programId: string, weekNumber: number): string => `${programId}-week-${String(weekNumber).padStart(2, '0')}`;
 const dayId = (programId: string, weekNumber: number, dayNumber: number): string =>

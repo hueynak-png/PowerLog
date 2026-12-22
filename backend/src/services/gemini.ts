@@ -20,14 +20,16 @@ export interface AIProvider {
   ): Promise<AIResponse>;
 }
 
-export const DEFAULT_GEMINI_PRO_MODEL = 'gemini-2.5-pro';
-export const DEFAULT_GEMINI_FLASH_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_PRO_MODEL = 'gemini-3.1-pro-preview';
+export const DEFAULT_GEMINI_FLASH_MODEL = 'gemini-flash-latest';
 const DEFAULT_GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export interface GeminiProviderConfig {
   baseUrl?: string;
   model?: string;
   fallbackModel?: string;
+  fallbackModels?: string[];
+  tier?: 'pro' | 'flash';
   timeoutMs?: number;
 }
 
@@ -46,7 +48,9 @@ interface GeminiGenerateContentResponse {
   };
 }
 
-const FALLBACK_STATUSES = new Set([404, 429, 500, 503]);
+const FALLBACK_STATUSES = new Set([400, 404, 429, 500, 502, 503]);
+const EXCLUDED_DISCOVERED_MODEL =
+  /(embedding|tts|image|audio|veo|imagen|aqa|robotics|computer-use|vision|exp-0827|1\.0|1\.5)/i;
 
 const buildGeminiRequestBody = (
   messages: ChatMessage[],
@@ -94,10 +98,99 @@ const extractCandidateText = (data: GeminiGenerateContentResponse): string => {
     .trim();
 };
 
+const parseModelVersion = (id: string): number => {
+  const match = /^gemini-(\d+)(?:\.(\d+))?/i.exec(id);
+  if (!match) return 0;
+  const major = Number.parseInt(match[1] ?? '0', 10);
+  const minor = match[2] ? Number.parseInt(match[2], 10) : 0;
+  return major * 1000 + minor;
+};
+
+const getTierScore = (id: string, tier: 'pro' | 'flash'): number => {
+  const lower = id.toLowerCase();
+  const isPro = lower.includes('pro');
+  const isFlash = lower.includes('flash');
+  const isLite = lower.includes('lite');
+
+  if (tier === 'pro') {
+    if (isPro) return isLite ? 90 : 100;
+    if (isFlash) return isLite ? 40 : 50;
+    return 0;
+  }
+
+  if (isFlash) return isLite ? 90 : 100;
+  if (isPro) return isLite ? 30 : 40;
+  return 0;
+};
+
+const discoverLiveModels = async (
+  baseUrl: string,
+  apiKey: string,
+  tier: 'pro' | 'flash',
+  alreadyTried: Set<string>,
+): Promise<string[]> => {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10_000);
+
+  try {
+    const response = await fetch(baseUrl, {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: controller.signal,
+    });
+
+    if (!response.ok) return [];
+
+    const data = (await response.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+
+    const models = data.models ?? [];
+    const discoveredIds: string[] = [];
+    const seenIds = new Set<string>();
+
+    for (const model of models) {
+      const rawName = model.name;
+      if (!rawName) continue;
+
+      const id = rawName.replace(/^models\//, '');
+      if (!id.startsWith('gemini-')) continue;
+      if (!model.supportedGenerationMethods?.includes('generateContent')) continue;
+      if (EXCLUDED_DISCOVERED_MODEL.test(id)) continue;
+      if (alreadyTried.has(id) || seenIds.has(id)) continue;
+
+      seenIds.add(id);
+      discoveredIds.push(id);
+    }
+
+    const ranked = discoveredIds
+      .map((id) => ({
+        id,
+        tierScore: getTierScore(id, tier),
+        version: parseModelVersion(id),
+        latest: /-latest\b/i.test(id) ? 1 : 0,
+        exp: /(?:^|[-_])(exp|experimental)(?:[-_]|$)/i.test(id) ? 1 : 0,
+      }))
+      .sort((a, b) => {
+        if (b.tierScore !== a.tierScore) return b.tierScore - a.tierScore;
+        if (b.version !== a.version) return b.version - a.version;
+        if (b.latest !== a.latest) return b.latest - a.latest;
+        if (b.exp !== a.exp) return a.exp - b.exp;
+        return a.id.localeCompare(b.id);
+      });
+
+    return ranked.slice(0, 2).map((entry) => entry.id);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeoutId);
+  }
+};
+
 /**
  * Native Google AI Studio (Gemini API) provider.
  * Uses `x-goog-api-key` header and structured JSON `responseMimeType`,
- * with automatic fallback from Pro to Flash if quota/availability limits occur.
+ * with multi-model fallback and live model discovery if configured models return 404.
  */
 export const createGeminiProvider = (
   apiKey: string,
@@ -105,11 +198,22 @@ export const createGeminiProvider = (
 ): AIProvider => {
   const baseUrl = (config.baseUrl ?? DEFAULT_GEMINI_API_BASE).replace(/\/+$/, '');
   const primaryModel = config.model?.trim() || DEFAULT_GEMINI_FLASH_MODEL;
-  const fallbackModel =
-    config.fallbackModel?.trim() && config.fallbackModel.trim() !== primaryModel
-      ? config.fallbackModel.trim()
-      : undefined;
   const timeoutMs = config.timeoutMs ?? 60_000;
+
+  const rawCandidates: string[] = [
+    primaryModel,
+    ...(config.fallbackModel ? [config.fallbackModel] : []),
+    ...(config.fallbackModels ?? []),
+  ];
+
+  const candidates: string[] = [];
+  const seenCandidates = new Set<string>();
+  for (const raw of rawCandidates) {
+    const trimmed = raw?.trim();
+    if (!trimmed || seenCandidates.has(trimmed)) continue;
+    seenCandidates.add(trimmed);
+    candidates.push(trimmed);
+  }
 
   const callModel = async (
     model: string,
@@ -169,22 +273,50 @@ export const createGeminiProvider = (
   return {
     async chat(messages, options = {}) {
       const payload = buildGeminiRequestBody(messages, options);
-      const primary = await callModel(primaryModel, payload);
-      if (primary.ok) {
-        return primary.response;
-      }
+      const tried = new Set<string>();
+      const errors: string[] = [];
+      let lastErrorText = '';
+      let saw404 = false;
+      let stoppedEarly = false;
 
-      if (fallbackModel && FALLBACK_STATUSES.has(primary.status)) {
-        const fallback = await callModel(fallbackModel, payload);
-        if (fallback.ok) {
-          return fallback.response;
+      for (const model of candidates) {
+        const res = await callModel(model, payload);
+        if (res.ok) {
+          return res.response;
         }
-        throw new Error(
-          `Gemini API error (${primaryModel} -> ${primary.status}; fallback ${fallbackModel} -> ${fallback.status}): ${fallback.errorText}`,
-        );
+
+        tried.add(model);
+        errors.push(`${model} -> ${res.status}`);
+        lastErrorText = res.errorText;
+        if (res.status === 404) {
+          saw404 = true;
+        }
+        if (!FALLBACK_STATUSES.has(res.status)) {
+          stoppedEarly = true;
+          break;
+        }
       }
 
-      throw new Error(`Gemini API error (${primaryModel} -> ${primary.status}): ${primary.errorText}`);
+      if (!stoppedEarly && saw404 && errors.length === candidates.length) {
+        const discovered = await discoverLiveModels(
+          baseUrl,
+          apiKey,
+          config.tier ?? 'flash',
+          tried,
+        );
+
+        for (const model of discovered) {
+          tried.add(model);
+          const res = await callModel(model, payload);
+          if (res.ok) {
+            return res.response;
+          }
+          errors.push(`${model} -> ${res.status}`);
+          lastErrorText = res.errorText;
+        }
+      }
+
+      throw new Error(`Gemini API error (${errors.join('; ')}): ${lastErrorText}`);
     },
   };
 };

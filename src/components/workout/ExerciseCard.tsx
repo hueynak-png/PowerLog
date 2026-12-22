@@ -27,10 +27,15 @@ const muscleLabelsZh: Record<string, string> = {
   glutes: '臀部',
   hamstrings: '腘绳肌',
   chest: '胸肌',
+  upper_chest: '上胸',
   triceps: '肱三头肌',
   shoulders: '肩部',
+  front_delt: '前束',
+  side_delt: '中束',
+  rear_delt: '后束',
   back: '背部',
   lats: '背阔肌',
+  traps: '斜方',
   biceps: '肱二头肌',
   core: '核心',
   abs: '腹肌',
@@ -38,6 +43,10 @@ const muscleLabelsZh: Record<string, string> = {
   forearms: '前臂',
   lower_back: '下背',
   upper_back: '上背',
+  adductors: '内收肌',
+  abductors: '外展肌',
+  hip_flexors: '髋屈肌',
+  obliques: '腹斜肌',
 };
 
 interface ExerciseCardProps {

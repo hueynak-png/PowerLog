@@ -163,19 +163,33 @@ export function SetInput({
     commitRpe();
   };
 
-  // Build compact planned summary: e.g. "Top Set · 3 reps · 105kg · RPE 5.5 · film"
+  // Build compact planned summary: e.g. "顶组 · 3 次 · 105kg · RPE 5.5 · film"
+  const isZh = t('common.reps') === '次';
+  const repUnit = isZh ? '次' : 'reps';
   const plannedParts: string[] = [];
   if (plannedRepRange) {
-    plannedParts.push(`${plannedRepRange} reps`);
+    plannedParts.push(`${plannedRepRange} ${repUnit}`);
   } else if (plannedReps != null) {
-    plannedParts.push(`${plannedReps} reps`);
+    plannedParts.push(`${plannedReps} ${repUnit}`);
   }
   if (plannedWeight != null) plannedParts.push(`${plannedWeight}kg`);
   if (plannedRpe != null) plannedParts.push(`RPE ${plannedRpe}`);
   if (plannedPercent != null) plannedParts.push(`${plannedPercent}%`);
   const plannedSummary = plannedParts.join(' · ');
 
-  const labelText = setLabel ?? (isWarmup ? 'W' : String(setNumber));
+  const rawLabelText = setLabel ?? (isWarmup ? 'W' : String(setNumber));
+  const labelText = isZh
+    ? ({
+        deload: '减载',
+        'top single': '顶组',
+        'top set': '顶组',
+        'back-off': '退阶',
+        backoff: '退阶',
+        working: '正式',
+        warmup: '热身',
+        'warm-up': '热身',
+      }[rawLabelText.trim().toLowerCase()] ?? rawLabelText)
+    : rawLabelText;
   const filmBadge = plannedNotes && plannedNotes.toLowerCase().includes('film');
   const rpeMissing = rpeRequired && actualRpe == null;
 

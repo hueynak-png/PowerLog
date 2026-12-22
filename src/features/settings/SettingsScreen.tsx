@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { useTranslation } from 'react-i18next';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Button, Card, GeminiBackdrop, NumberField, SectionHeader } from '@/src/components/ui';
+import { Button, GeminiBackdrop, NumberField } from '@/src/components/ui';
 import type { BodyweightEntry, LiftType } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { addBodyweightEntry, getBodyweightByDate, getLatestBodyweight, updateBodyweightEntry } from '@/src/repositories';
@@ -14,6 +14,7 @@ import { radius, spacing, typography, useThemeColors } from '@/src/theme';
 import { AboutAndVersionSection, AppearanceSection } from './components/AppearanceAndAboutSection';
 import AthleteCoachSSOTSection from './components/AthleteCoachSSOTSection';
 import { CloudAndSyncSection } from './components/CloudAndSyncSection';
+import { CollapsibleSettingsCard } from './components/CollapsibleSettingsCard';
 
 export function SettingsScreen() {
   const { t, i18n } = useTranslation();
@@ -131,6 +132,9 @@ export function SettingsScreen() {
     );
   }
 
+  const isZh = i18n.language?.startsWith('zh');
+  const durationUnit = isZh ? '分钟' : 'min';
+
   return (
     <GeminiBackdrop>
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
@@ -152,19 +156,15 @@ export function SettingsScreen() {
 
         <AppearanceSection />
 
-        <SectionHeader title={t('settings.oneRMSettings')} subtitle={t('settingsExtras.currentMaxes')} />
-        <Card variant="elevated" style={styles.card}>
-          <View style={styles.cardTopRow}>
-            <Text style={styles.cardKicker}>{t('settingsExtras.strengthProfile')}</Text>
-            <Text style={styles.statusPill}>{t('settingsExtras.bigThree')}</Text>
-          </View>
+        <CollapsibleSettingsCard
+          title={isZh ? '三大项 1RM 与训练偏好' : t('settings.oneRMSettings')}
+          summary={`${squat ?? '—'} / ${bench ?? '—'} / ${deadlift ?? '—'} kg · ${duration ?? 60} ${durationUnit}`}
+          badge={t('settingsExtras.bigThree')}
+          badgeTone="primary"
+        >
           <NumberField label={t('settingsExtras.squat1RM')} value={squat} onChangeValue={setSquat} step={2.5} min={0} unit="kg" />
           <NumberField label={t('settingsExtras.bench1RM')} value={bench} onChangeValue={setBench} step={2.5} min={0} unit="kg" />
           <NumberField label={t('settingsExtras.deadlift1RM')} value={deadlift} onChangeValue={setDeadlift} step={2.5} min={0} unit="kg" />
-        </Card>
-
-        <SectionHeader title={t('settings.trainingPreferences')} subtitle={t('settingsExtras.trainingPrefsSubtitle')} />
-        <Card variant="tonal" style={styles.card}>
           <NumberField
             label={t('settingsExtras.defaultSessionDuration')}
             value={duration}
@@ -172,20 +172,19 @@ export function SettingsScreen() {
             step={5}
             min={30}
             max={180}
-            unit={i18n.language?.startsWith('zh') ? '分钟' : 'min'}
+            unit={durationUnit}
           />
-        </Card>
+          <Button title={t('settings.saveSettings')} onPress={handleSave} loading={isSaving} fullWidth />
+          {lastSavedAt ? <Text style={styles.savedText}>{t('settings.lastSaved', { date: new Date(lastSavedAt).toLocaleString(i18n.language) })}</Text> : null}
+          {saveError ? <Text style={styles.errorText}>{t('settings.saveFailed')}: {saveError}</Text> : null}
+        </CollapsibleSettingsCard>
 
-        <Button title={t('settings.saveSettings')} onPress={handleSave} loading={isSaving} fullWidth />
-        {lastSavedAt ? <Text style={styles.savedText}>{t('settings.lastSaved', { date: new Date(lastSavedAt).toLocaleString(i18n.language) })}</Text> : null}
-        {saveError ? <Text style={styles.errorText}>{t('settings.saveFailed')}: {saveError}</Text> : null}
-
-        <SectionHeader title={t('settings.bodyweight')} subtitle={t('settingsExtras.bodyweightHint')} />
-        <Card style={styles.card}>
-          <View style={styles.cardTopRow}>
-            <Text style={styles.cardKicker}>{t('settingsExtras.bodyContext')}</Text>
-            <Text style={styles.statusPill}>{latestBodyweight ? t('settingsExtras.tracked') : t('common.noData')}</Text>
-          </View>
+        <CollapsibleSettingsCard
+          title={t('settings.bodyweight')}
+          summary={latestBodyweight ? `${latestBodyweight.bodyweight} kg · ${new Date(latestBodyweight.date).toLocaleDateString(i18n.language)}` : t('common.noData')}
+          badge={latestBodyweight ? `${latestBodyweight.bodyweight} kg` : t('common.noData')}
+          badgeTone={latestBodyweight ? 'default' : 'warning'}
+        >
           <Text style={styles.cardText}>
             {t('settingsExtras.latest')}: {latestBodyweight ? `${latestBodyweight.bodyweight} kg · ${new Date(latestBodyweight.date).toLocaleDateString(i18n.language)}` : t('common.noData')}
           </Text>
@@ -198,7 +197,7 @@ export function SettingsScreen() {
             size="md"
             fullWidth
           />
-        </Card>
+        </CollapsibleSettingsCard>
 
         <AthleteCoachSSOTSection
           db={db}
@@ -226,7 +225,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
     content: {
       padding: spacing.lg,
       paddingBottom: spacing.dockBottomInset + 24,
-      gap: spacing.md,
+      gap: spacing.sm,
     },
     loadingContainer: {
       flex: 1,
@@ -277,45 +276,18 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
       marginTop: spacing.xs,
       lineHeight: 22,
     },
-    card: {
-      marginBottom: spacing.sm,
-      gap: spacing.md,
-    },
-    cardTopRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.md,
-    },
-    cardKicker: {
-      ...typography.overline,
-      color: theme.primary,
-    },
-    statusPill: {
-      ...typography.caption,
-      color: theme.primary,
-      fontWeight: '800',
-      backgroundColor: theme.primarySoft,
-      borderRadius: radius.full,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
-      overflow: 'hidden',
-    },
     cardText: {
       ...typography.body,
       color: theme.textSecondary,
-      marginBottom: spacing.md,
     },
     savedText: {
       ...typography.footnote,
       color: theme.success,
-      marginTop: spacing.sm,
       textAlign: 'center',
     },
     errorText: {
       ...typography.footnote,
       color: theme.danger,
-      marginTop: spacing.sm,
       textAlign: 'center',
     },
   });

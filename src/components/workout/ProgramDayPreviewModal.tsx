@@ -368,7 +368,19 @@ function buildPrescriptionLine(params: {
 
   let line = repText ? `${count} ${setWord} × ${repText}` : `${count} ${setWord}`;
 
-  const label = setLabel && setLabel.trim().length > 0 ? setLabel.trim() : null;
+  const rawLabel = setLabel && setLabel.trim().length > 0 ? setLabel.trim() : null;
+  const label = rawLabel && isZh
+    ? ({
+        deload: '减载',
+        'top single': '顶组',
+        'top set': '顶组',
+        'back-off': '退阶',
+        backoff: '退阶',
+        working: '正式',
+        warmup: '热身',
+        'warm-up': '热身',
+      }[rawLabel.toLowerCase()] ?? rawLabel)
+    : rawLabel;
   if (label) {
     line = `${label} · ${line}`;
   }

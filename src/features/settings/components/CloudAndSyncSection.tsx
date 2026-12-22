@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
-import { Button, Card, SectionHeader } from '@/src/components/ui';
+import { Button } from '@/src/components/ui';
 import type { PowerLogDatabase } from '@/src/db/types';
 import { getPrograms } from '@/src/repositories';
 import {
@@ -49,6 +49,7 @@ import {
 } from '@/src/services/syncService';
 import { isWebAccessEnabled, logoutWebAccess } from '@/src/services/webAccessService';
 import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
+import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
 interface CloudAndSyncSectionProps {
   db: PowerLogDatabase | null;
@@ -194,6 +195,13 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
       setLoadingHistory(false);
     }
   };
+
+  useEffect(() => {
+    if (advancedExpanded && historySnapshots.length === 0) {
+      void loadHistorySnapshots();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [advancedExpanded]);
 
   const handleToggleAdvanced = () => {
     const next = !advancedExpanded;
@@ -434,6 +442,21 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     }
   })();
 
+  const cloudBadgeTone: 'primary' | 'success' | 'warning' | 'danger' = (() => {
+    if (cloudState === 'conflict' || cloudState === 'error' || cloudState === 'unavailable') {
+      return 'danger';
+    }
+    if (
+      cloudState === 'remote-update' ||
+      cloudState === 'needs-choice' ||
+      cloudState === 'initial-backup-required'
+    ) {
+      return 'warning';
+    }
+    if (cloudState === 'synced') return 'success';
+    return 'primary';
+  })();
+
   const cloudStateTone =
     cloudState === 'synced'
       ? theme.success
@@ -509,12 +532,17 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   const cloudLatestSha = latestSnapshot?.sha256.slice(0, 8) ?? '—';
 
   return (
-    <>
-      <SectionHeader
+    <View style={styles.container}>
+      <CollapsibleSettingsCard
         title="AI 教练与访问安全"
-        subtitle="Google AI Studio · Gemini · Cloudflare Access"
-      />
-      <Card variant="outlined" style={styles.card}>
+        summary={
+          aiStatus?.configured
+            ? `${aiStatus.proModel} / ${aiStatus.flashModel} · hueynak@gmail.com`
+            : 'Google AI Studio · Cloudflare Access'
+        }
+        badge={aiStatus?.configured ? '已连接' : '待配置'}
+        badgeTone={aiStatus?.configured ? 'success' : 'warning'}
+      >
         <View style={styles.statusRow}>
           <View style={[styles.statusDot, { backgroundColor: aiTone }]} />
           <Text style={styles.statusHeadline}>{aiHeadline}</Text>
@@ -535,13 +563,20 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
             {webLockError ? <Text style={styles.errorText}>{webLockError}</Text> : null}
           </>
         ) : null}
-      </Card>
+      </CollapsibleSettingsCard>
 
-      <SectionHeader
+      <CollapsibleSettingsCard
         title="数据同步与多重备份"
-        subtitle="Cloudflare R2 云快照 · Google 表格镜像 · 本机 SQLite"
-      />
-      <Card variant="outlined" style={styles.card}>
+        summary={`Cloudflare 云快照 · Google 表格${
+          sheetsConfigured
+            ? sheetsPrefs.autoSyncOnWorkoutComplete
+              ? '自动同步'
+              : '已连接'
+            : '未配置'
+        }`}
+        badge={cloudStatusLabel}
+        badgeTone={cloudBadgeTone}
+      >
         <View style={styles.statusTilesRow}>
           <View style={styles.statusTile}>
             <Text style={styles.tileLabel}>Cloudflare 云快照</Text>
@@ -781,14 +816,14 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
             ) : null}
           </View>
         ) : null}
-      </Card>
-    </>
+      </CollapsibleSettingsCard>
+    </View>
   );
 }
 
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
-    card: { marginBottom: spacing.sm, gap: spacing.md },
+    container: { gap: spacing.sm },
     statusRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     statusDot: {
       width: 8,

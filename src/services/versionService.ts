@@ -1,8 +1,19 @@
-import Constants from 'expo-constants';
+export const APP_VERSION = '2.0.0';
 
-export const getAppVersion = (): string => Constants.expoConfig?.version ?? '1.0.0';
+export const getAppVersion = (): string => APP_VERSION;
 
 export const releaseNotes = [
+  {
+    version: '2.0.0',
+    date: '2026-12-22',
+    highlights: [
+      '全新 Gemini Spatial Glass 视觉体系、一体式固定哑铃与真实 IPF 校准钢片比例',
+      '全面接入 Google AI Studio（Gemini Pro / Flash 自动容灾）与个人教练档案 SSOT 自动注入',
+      '新增日历 3 日隔天排期、休息日管理、网页端单日/联动调期弹窗与三入口课次完整预览',
+      '升级 Cloudflare R2 时光机历史快照（保留最近 10 份）与练完自动静默推送 Google 表格',
+      '修复分析页完成率、肌群全中文化、周肌群覆盖热力图与单次 RPE 1RM 估算',
+    ],
+  },
   {
     version: '1.5.0',
     date: '2026-05-30',

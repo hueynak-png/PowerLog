@@ -6,7 +6,7 @@ import { seedPrograms } from './seedPrograms';
 import { formatLocalDate, getWeekStart, parseLocalDate } from '@/src/lib/date';
 import { scheduleProgramFromDate, setRestDay } from '@/src/repositories/programRepository';
 
-export const CURRENT_SCHEMA_VERSION = 13;
+export const CURRENT_SCHEMA_VERSION = 14;
 
 const ensureColumn = async (db: PowerLogDatabase, tableName: string, columnName: string, alterSql: string): Promise<void> => {
   const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${tableName})`);
@@ -249,6 +249,58 @@ CREATE TABLE IF NOT EXISTS schema_version (
        SET completion_rate = completion_rate / 100.0
        WHERE completion_rate > 1`,
     );
+  }
+
+  // v13→v14: Prune extra library programs, keeping Brad Excel 大周期, latest V2 cycle, and any active cycle.
+  if (fromVersion > 0 && fromVersion < 14) {
+    const keepName = 'V2 动态三日减脂保强度周期 (W20–W23)';
+    const extraPrograms = await db.getAllAsync<{ id: string }>(
+      `SELECT id FROM programs
+       WHERE id != 'seed-program-brad-full-cycle'
+         AND name != ?
+         AND id NOT IN (SELECT program_id FROM current_cycle WHERE is_active = 1)`,
+      [keepName],
+    );
+    for (const prog of extraPrograms) {
+      await db.runAsync(
+        `UPDATE workout_sessions SET program_day_id = NULL
+         WHERE program_day_id IN (
+           SELECT pd.id FROM program_days pd
+           INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+           WHERE pw.program_id = ?
+         )`,
+        [prog.id],
+      );
+      await db.runAsync(
+        `DELETE FROM planned_sets
+         WHERE planned_exercise_id IN (
+           SELECT pe.id FROM planned_exercises pe
+           INNER JOIN program_days pd ON pd.id = pe.program_day_id
+           INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+           WHERE pw.program_id = ?
+         )`,
+        [prog.id],
+      );
+      await db.runAsync(
+        `DELETE FROM planned_exercises
+         WHERE program_day_id IN (
+           SELECT pd.id FROM program_days pd
+           INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+           WHERE pw.program_id = ?
+         )`,
+        [prog.id],
+      );
+      await db.runAsync(
+        `DELETE FROM program_days
+         WHERE program_week_id IN (
+           SELECT id FROM program_weeks WHERE program_id = ?
+         )`,
+        [prog.id],
+      );
+      await db.runAsync('DELETE FROM program_weeks WHERE program_id = ?', [prog.id]);
+      await db.runAsync('DELETE FROM current_cycle WHERE program_id = ? AND is_active = 0', [prog.id]);
+      await db.runAsync('DELETE FROM programs WHERE id = ?', [prog.id]);
+    }
   }
 
   // ---------------------------------------------------------------------------

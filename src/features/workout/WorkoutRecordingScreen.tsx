@@ -444,8 +444,22 @@ export function WorkoutRecordingScreen() {
           <Card testID="workout-program-context" variant="tonal" style={styles.programContextCard}>
             <Text style={styles.programContextTitle}>{programContext.programName}</Text>
             <Text style={styles.programContextMeta}>
-              Week {programContext.weekNumber} · Day {programContext.dayNumber} · {programContext.title}{'\n'}
-              {programContext.phase} · {session?.date ?? '—'}
+              {isZh
+                ? `第 ${programContext.weekNumber} 周 · 第 ${programContext.dayNumber} 天 · ${programContext.title}`
+                : `Week ${programContext.weekNumber} · Day ${programContext.dayNumber} · ${programContext.title}`}
+              {'\n'}
+              {isZh
+                ? ({
+                    entry: '适应期',
+                    accumulation: '累积期',
+                    intensification: '强化期',
+                    deload: '减载期',
+                    peak: '冲顶期',
+                    test: '测试期',
+                    maintenance: '维持期',
+                  }[programContext.phase] ?? programContext.phase)
+                : programContext.phase}{' '}
+              · {session?.date ?? '—'}
             </Text>
           </Card>
         )}

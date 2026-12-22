@@ -232,6 +232,24 @@ export function WorkoutDetailScreen() {
           exercises.map((workoutExercise) => {
             const completed = workoutExercise.sets.filter((set) => set.completed).length;
             const rpeRequired = isMainLiftRole(workoutExercise.exercise.role);
+            const isZh = i18n.language?.startsWith('zh');
+            const roleLabel = isZh
+              ? ({ competition: '主项', variation: '变式', accessory: '辅助' }[workoutExercise.exercise.role] ?? workoutExercise.exercise.role)
+              : workoutExercise.exercise.role;
+            const familyLabel = isZh
+              ? ({
+                  squat: '深蹲',
+                  bench: '卧推',
+                  deadlift: '硬拉',
+                  upper: '上肢',
+                  lower: '下肢',
+                  back: '背部',
+                  push: '推举',
+                  pull: '拉类',
+                  core: '核心',
+                  accessory: '辅助',
+                }[workoutExercise.exercise.liftFamily] ?? workoutExercise.exercise.liftFamily)
+              : workoutExercise.exercise.liftFamily;
             return (
               <ExerciseCard
                 key={workoutExercise.id}
@@ -239,7 +257,7 @@ export function WorkoutDetailScreen() {
                 exerciseNameZh={workoutExercise.exercise.nameZh}
                 category={workoutExercise.exercise.category}
                 muscleGroups={workoutExercise.exercise.muscleGroups}
-                plannedSummary={`${workoutExercise.exercise.role} · ${workoutExercise.exercise.liftFamily}`}
+                plannedSummary={`${roleLabel} · ${familyLabel}`}
                 progress={`${completed}/${workoutExercise.sets.length}`}
                 isExpanded={expandedIds.has(workoutExercise.id)}
                 onToggle={() => toggleExpanded(workoutExercise.id)}

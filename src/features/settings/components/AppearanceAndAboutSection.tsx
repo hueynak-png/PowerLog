@@ -3,8 +3,6 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/src/components/ui/Button';
-import { Card } from '@/src/components/ui/Card';
-import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { getAppVersion, releaseNotes } from '@/src/services/versionService';
 import {
   hasPwaUpdateAvailable,
@@ -13,6 +11,7 @@ import {
 } from '@/src/services/pwaUpdateService';
 import { useThemeStore } from '@/src/stores/useThemeStore';
 import { useThemeColors } from '@/src/theme/colors';
+import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
 const themeOptions = [
   { value: 'system', label: '跟随系统' },
@@ -88,63 +87,63 @@ export function AppearanceSection() {
   const mode = useThemeStore((state) => state.mode);
   const setMode = useThemeStore((state) => state.setMode);
   const theme = useThemeColors();
+  const currentLabel =
+    themeOptions.find((option) => option.value === mode)?.label ?? '跟随系统';
 
   return (
-    <View style={styles.section}>
-      <SectionHeader
-        title="外观主题"
-        subtitle="浅色钛金属与深色曜石黑双模切换"
-      />
-      <Card variant="outlined">
-        <View
-          style={[
-            styles.segmentedContainer,
-            { backgroundColor: theme.surfaceMuted },
-          ]}
-        >
-          {themeOptions.map((option) => {
-            const selected = mode === option.value;
+    <CollapsibleSettingsCard
+      title="外观主题"
+      summary="浅色钛金属与深色曜石黑双模切换"
+      badge={currentLabel}
+      badgeTone="primary"
+    >
+      <View
+        style={[
+          styles.segmentedContainer,
+          { backgroundColor: theme.surfaceMuted },
+        ]}
+      >
+        {themeOptions.map((option) => {
+          const selected = mode === option.value;
 
-            return (
-              <Pressable
-                key={option.value}
-                accessibilityRole="radio"
-                accessibilityState={{ selected }}
-                testID={`theme-mode-${option.value}`}
-                onPress={() => setMode(option.value)}
-                style={({ pressed }) => [
-                  styles.segment,
+          return (
+            <Pressable
+              key={option.value}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+              testID={`theme-mode-${option.value}`}
+              onPress={() => setMode(option.value)}
+              style={({ pressed }) => [
+                styles.segment,
+                {
+                  backgroundColor: selected ? theme.primary : 'transparent',
+                },
+                pressed && !selected ? styles.segmentPressed : null,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.segmentLabel,
                   {
-                    backgroundColor: selected ? theme.primary : 'transparent',
+                    color: selected
+                      ? theme.primaryText
+                      : theme.textSecondary,
                   },
-                  pressed && !selected ? styles.segmentPressed : null,
                 ]}
               >
-                <Text
-                  style={[
-                    styles.segmentLabel,
-                    {
-                      color: selected
-                        ? theme.primaryText
-                        : theme.textSecondary,
-                    },
-                  ]}
-                >
-                  {option.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </Card>
-    </View>
+                {option.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </CollapsibleSettingsCard>
   );
 }
 
 export function AboutAndVersionSection() {
   const { t } = useTranslation();
   const theme = useThemeColors();
-  const [expanded, setExpanded] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState<boolean>(() =>
     hasPwaUpdateAvailable(),
   );
@@ -154,6 +153,7 @@ export function AboutAndVersionSection() {
     () => normalizeReleaseNotes(releaseNotes),
     [],
   );
+  const visibleNotes = normalizedNotes.slice(0, 3);
 
   useEffect(() => {
     const syncAvailability = (available?: boolean) => {
@@ -172,129 +172,88 @@ export function AboutAndVersionSection() {
   };
 
   return (
-    <View style={styles.section}>
-      <SectionHeader
-        title={t('settings.appVersion')}
-        subtitle={t('settingsExtras.pwaUpdateStatus')}
-      />
-      <Card variant="outlined">
-        <View style={styles.versionRow}>
-          <Text style={[styles.versionValue, { color: theme.textPrimary }]}>
-            v{version}
-          </Text>
-          <View
-            style={[
-              styles.statusPill,
-              {
-                backgroundColor: updateAvailable
-                  ? theme.primary
-                  : theme.surfaceMuted,
-              },
-            ]}
-          >
-            <Text
+    <CollapsibleSettingsCard
+      title={t('settings.appVersion')}
+      summary={
+        updateAvailable
+          ? '发现新版本，展开即可刷新更新'
+          : '更新说明与 MoveKit 版权声明'
+      }
+      badge={updateAvailable ? `v${version} · 可更新` : `v${version}`}
+      badgeTone={updateAvailable ? 'primary' : 'default'}
+    >
+      {updateAvailable ? (
+        <Button
+          title="立即刷新更新至最新版"
+          size="md"
+          variant="primary"
+          fullWidth
+          onPress={handleReloadForUpdate}
+        />
+      ) : null}
+
+      {visibleNotes.length > 0 ? (
+        <View style={styles.notesList}>
+          {visibleNotes.map((note) => (
+            <View
+              key={note.id}
               style={[
-                styles.statusText,
-                {
-                  color: updateAvailable
-                    ? theme.primaryText
-                    : theme.textSecondary,
-                },
+                styles.noteItem,
+                { borderColor: theme.surfaceMuted },
               ]}
             >
-              {updateAvailable
-                ? t('settings.updateReady')
-                : t('settingsExtras.current')}
-            </Text>
-          </View>
+              {note.title || note.date ? (
+                <View style={styles.noteHeader}>
+                  {note.title ? (
+                    <Text
+                      style={[styles.noteTitle, { color: theme.textPrimary }]}
+                    >
+                      {note.title}
+                    </Text>
+                  ) : null}
+                  {note.date ? (
+                    <Text
+                      style={[
+                        styles.noteDate,
+                        { color: theme.textSecondary },
+                      ]}
+                    >
+                      {note.date}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+
+              {note.lines.map((line, index) => (
+                <Text
+                  key={`${note.id}-line-${index}`}
+                  style={[
+                    styles.noteLine,
+                    { color: theme.textSecondary },
+                  ]}
+                >
+                  • {line}
+                </Text>
+              ))}
+            </View>
+          ))}
         </View>
+      ) : null}
 
-        <Button
-          title={expanded ? '收起更新说明' : '查看更新说明'}
-          size="md"
-          variant="secondary"
-          fullWidth
-          onPress={() => setExpanded((value) => !value)}
-        />
+      <View
+        style={[styles.divider, { backgroundColor: theme.surfaceMuted }]}
+      />
 
-        {expanded && normalizedNotes.length > 0 ? (
-          <View style={styles.notesList}>
-            {normalizedNotes.map((note) => (
-              <View
-                key={note.id}
-                style={[
-                  styles.noteItem,
-                  { borderColor: theme.surfaceMuted },
-                ]}
-              >
-                {note.title || note.date ? (
-                  <View style={styles.noteHeader}>
-                    {note.title ? (
-                      <Text
-                        style={[styles.noteTitle, { color: theme.textPrimary }]}
-                      >
-                        {note.title}
-                      </Text>
-                    ) : null}
-                    {note.date ? (
-                      <Text
-                        style={[
-                          styles.noteDate,
-                          { color: theme.textSecondary },
-                        ]}
-                      >
-                        {note.date}
-                      </Text>
-                    ) : null}
-                  </View>
-                ) : null}
-
-                {note.lines.map((line, index) => (
-                  <Text
-                    key={`${note.id}-line-${index}`}
-                    style={[
-                      styles.noteLine,
-                      { color: theme.textSecondary },
-                    ]}
-                  >
-                    • {line}
-                  </Text>
-                ))}
-              </View>
-            ))}
-          </View>
-        ) : null}
-
-        {updateAvailable ? (
-          <View style={styles.updateAction}>
-            <Button
-              title={t('settings.updateReady')}
-              size="md"
-              variant="primary"
-              fullWidth
-              onPress={handleReloadForUpdate}
-            />
-          </View>
-        ) : null}
-
-        <View
-          style={[styles.divider, { backgroundColor: theme.surfaceMuted }]}
-        />
-
-        <Text
-          style={[styles.attribution, { color: theme.textSecondary }]}
-        >
-          动作元数据由 MoveKit (CC BY 4.0) 提供，3D 动作动画预览仅用于个人训练评估。
-        </Text>
-      </Card>
-    </View>
+      <Text
+        style={[styles.attribution, { color: theme.textSecondary }]}
+      >
+        动作元数据由 MoveKit (CC BY 4.0) 提供，3D 动作动画预览仅用于个人训练评估。
+      </Text>
+    </CollapsibleSettingsCard>
   );
 }
 
 const styles = StyleSheet.create({
-  section: {
-    marginBottom: 24,
-  },
   segmentedContainer: {
     flexDirection: 'row',
     borderRadius: 14,
@@ -317,30 +276,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'center',
   },
-  versionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginBottom: 16,
-  },
-  versionValue: {
-    fontSize: 18,
-    fontWeight: '700',
-    letterSpacing: 0.2,
-  },
-  statusPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-  },
-  statusText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
   notesList: {
     gap: 12,
-    marginTop: 16,
   },
   noteItem: {
     borderWidth: 1,
@@ -364,9 +301,6 @@ const styles = StyleSheet.create({
   noteLine: {
     fontSize: 13,
     lineHeight: 20,
-  },
-  updateAction: {
-    marginTop: 16,
   },
   divider: {
     height: StyleSheet.hairlineWidth,

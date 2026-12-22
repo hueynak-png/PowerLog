@@ -1,4 +1,4 @@
-const CACHE_NAME = 'powerlog-v4';
+const CACHE_NAME = 'powerlog-v5';
 const STATIC_ASSETS = ['/', '/manifest.json', '/sql-wasm.wasm', '/icon-192.png', '/icon-512.png'];
 
 // Install: cache shell

@@ -175,7 +175,7 @@ export function WorkoutSummaryScreen() {
               <Text style={styles.cardSubtitle}>{lift.exerciseNameZh}</Text>
               <View style={styles.liftStats}>
                 <Text style={styles.stat}>{lift.topWeight} kg</Text>
-                <Text style={styles.stat}>{lift.topReps} reps</Text>
+                <Text style={styles.stat}>{lift.topReps} {t('common.reps')}</Text>
                 <Text style={styles.stat}>RPE {lift.avgRpe.toFixed(1)}</Text>
               </View>
               <Text style={[styles.status, { color: lift.allSetsCompleted ? colors.success : colors.warning }]}>
@@ -219,9 +219,20 @@ export function WorkoutSummaryScreen() {
             </View>
           )}
           {aiError && (
-            <Text style={styles.aiError}>
-              {aiError === 'AI service not configured' ? t('common.aiNotConfiguredSetup') : `${t('common.aiUnavailable')}: ${aiError}`}
-            </Text>
+            <View style={{ gap: spacing.sm }}>
+              <Text style={styles.aiError}>
+                {aiError === 'AI service not configured' ? t('common.aiNotConfiguredSetup') : `${t('common.aiUnavailable')}: ${aiError}`}
+              </Text>
+              {aiError !== 'AI service not configured' && (
+                <Button
+                  title={aiLoading ? t('workoutSummary.analyzing') : (currentLocale?.startsWith('zh') ? '重试分析' : 'Retry Analysis')}
+                  onPress={() => void requestAnalysis(true)}
+                  variant="secondary"
+                  size="sm"
+                  disabled={aiLoading || !db || !session || !isAIConfigured()}
+                />
+              )}
+            </View>
           )}
           {aiAnalysis && (
             <View style={styles.aiContent}>
@@ -306,16 +317,26 @@ export function WorkoutSummaryScreen() {
         </Card>
 
         <View style={styles.buttonRow}>
-          <Button
-            title={t('workout.viewDetails')}
-            onPress={() => {
-              if (!session) return;
-              router.push(`/workout/${session.id}` as any);
-            }}
-            variant="secondary"
-            disabled={!session}
-          />
-          <Button testID="summary-done-btn" title={t('common.done')} onPress={() => router.replace('/(tabs)/calendar')} />
+          <View style={{ flex: 1 }}>
+            <Button
+              title={t('workout.viewDetails')}
+              onPress={() => {
+                if (!session) return;
+                router.push(`/workout/${session.id}` as any);
+              }}
+              variant="secondary"
+              disabled={!session}
+              fullWidth
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Button
+              testID="summary-done-btn"
+              title={t('common.done')}
+              onPress={() => router.replace('/(tabs)')}
+              fullWidth
+            />
+          </View>
         </View>
       </ScrollView>
     </SafeAreaView>

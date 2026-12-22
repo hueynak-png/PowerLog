@@ -688,6 +688,7 @@ export function CalendarScreen() {
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>调整训练日期</Text>
             <Pressable
+              accessibilityRole="button"
               style={{ minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' }}
               onPress={closeRescheduleModal}
             >
@@ -806,7 +807,7 @@ export function CalendarScreen() {
 const createStyles = (theme: ThemeColors) =>
   StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: 'transparent' },
-    content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 28, gap: spacing.md },
+    content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 48, gap: spacing.md },
     hero: { paddingBottom: 2 },
     eyebrow: { ...typography.overline, color: theme.textSecondary, marginBottom: spacing.xs },
     title: { ...typography.title1, color: theme.textPrimary },
