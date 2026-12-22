@@ -30,6 +30,7 @@ import {
   BarbellPlateVisualizer,
   type EquipmentVisualizerMode,
 } from '@/src/components/workout/BarbellPlateVisualizer';
+import { ProgramDayPreviewModal } from '@/src/components/workout/ProgramDayPreviewModal';
 import type {
   BodyweightEntry,
   CurrentCycle,
@@ -169,6 +170,7 @@ export function HomeDashboard() {
   const [selectedLift, setSelectedLift] = useState<BigLiftKey>('bench');
   const [cycle, setCycle] = useState<CurrentCycle | null>(null);
   const [todayProgramDay, setTodayProgramDay] = useState<ProgramDay | null>(null);
+  const [showTodayPreview, setShowTodayPreview] = useState(false);
   const [todayTopLift, setTodayTopLift] = useState<TopPlannedLift | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isStarting, setIsStarting] = useState(false);
@@ -797,7 +799,11 @@ export function HomeDashboard() {
               </>
             ) : todayProgramDay ? (
               <>
-                <View style={styles.heroCopyBlock}>
+                <Pressable
+                  onPress={() => setShowTodayPreview(true)}
+                  style={styles.heroCopyBlock}
+                  accessibilityRole="button"
+                >
                   <Text style={styles.cardTitle}>{todayProgramDay.title}</Text>
                   <Text style={styles.cardText}>
                     {todayPrescriptionLine ||
@@ -810,7 +816,10 @@ export function HomeDashboard() {
                         .filter(Boolean)
                         .join(' · ')}
                   </Text>
-                </View>
+                  <Text style={styles.previewLink}>
+                    {isZh ? '查看今日完整课表 ›' : 'Preview full workout ›'}
+                  </Text>
+                </Pressable>
 
                 {todayTopLift?.equipmentMode && todayTopLift.targetLoad && todayTopLift.targetLoad > 0 ? (
                   <BarbellPlateVisualizer
@@ -860,13 +869,22 @@ export function HomeDashboard() {
                     disabled={isStarting}
                     fullWidth
                   />
-                  <Button
-                    title={t('home.restDay')}
-                    onPress={handleRestDay}
-                    variant="ghost"
-                    size="sm"
-                    style={styles.restDayButton}
-                  />
+                  <View style={styles.secondaryActionRow}>
+                    <Button
+                      title={isZh ? '预览今日课表' : 'Preview Plan'}
+                      onPress={() => setShowTodayPreview(true)}
+                      variant="secondary"
+                      size="sm"
+                      style={styles.secondaryActionBtn}
+                    />
+                    <Button
+                      title={t('home.restDay')}
+                      onPress={handleRestDay}
+                      variant="ghost"
+                      size="sm"
+                      style={styles.secondaryActionBtn}
+                    />
+                  </View>
                 </View>
               </>
             ) : (
@@ -1163,6 +1181,17 @@ export function HomeDashboard() {
           </Card>
         </ScrollView>
       </SafeAreaView>
+      <ProgramDayPreviewModal
+        visible={showTodayPreview}
+        db={db}
+        programDayId={todayProgramDay?.id ?? null}
+        weekNumber={cycle?.currentWeek ?? null}
+        dayNumber={cycle?.currentDay ?? null}
+        dayTitle={todayProgramDay?.title ?? null}
+        scheduledDate={todayProgramDay?.scheduledDate ?? null}
+        onClose={() => setShowTodayPreview(false)}
+        onStartWorkout={() => void handleStartProgramWorkout()}
+      />
     </GeminiBackdrop>
   );
 }
@@ -1361,6 +1390,12 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       color: theme.textSecondary,
       lineHeight: 20,
     },
+    previewLink: {
+      ...typography.footnote,
+      color: theme.primary,
+      fontWeight: '600',
+      marginTop: 2,
+    },
     heroMetricsStrip: {
       flexDirection: 'row',
       gap: spacing.sm,
@@ -1461,6 +1496,14 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     programActions: {
       gap: spacing.xs,
+    },
+    secondaryActionRow: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+      justifyContent: 'center',
+    },
+    secondaryActionBtn: {
+      flex: 1,
     },
     restDayButton: {
       alignSelf: 'center',

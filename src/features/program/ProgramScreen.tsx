@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +12,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router';
 
 import { Button, Card, GeminiBackdrop, SectionHeader } from '@/src/components/ui';
+import { ProgramDayPreviewModal } from '@/src/components/workout/ProgramDayPreviewModal';
 import type { CurrentCycle, CyclePhase, Program, ProgramDay } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
@@ -62,6 +64,8 @@ export function ProgramScreen() {
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [programs, setPrograms] = useState<Program[]>([]);
   const [cycle, setCycle] = useState<CurrentCycle | null>(null);
+  const [activeWeekDays, setActiveWeekDays] = useState<ProgramDay[]>([]);
+  const [previewDay, setPreviewDay] = useState<ProgramDay | null>(null);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [showForm, setShowForm] = useState(false);
@@ -117,6 +121,12 @@ export function ProgramScreen() {
     ]);
     setPrograms(progs);
     setCycle(activeCycle);
+    if (activeCycle) {
+      const days = await getProgramDaysForWeek(db, activeCycle.programId, activeCycle.currentWeek);
+      setActiveWeekDays(days);
+    } else {
+      setActiveWeekDays([]);
+    }
     setLoading(false);
   }, [db]);
 
@@ -472,6 +482,39 @@ export function ProgramScreen() {
                   }[cycle.currentPhase] ?? cycle.currentPhase)
                 : cycle.currentPhase}
             </Text>
+            {activeWeekDays.length > 0 && (
+              <View style={styles.weekList}>
+                <Text style={styles.weekListTitle}>本周课表（点击预览）</Text>
+                {activeWeekDays.map((day) => {
+                  const isCurrentDay = day.dayNumber === cycle.currentDay;
+                  const dateLabel = day.scheduledDate
+                    ? day.scheduledDate.length >= 10
+                      ? day.scheduledDate.slice(5, 10)
+                      : day.scheduledDate
+                    : null;
+                  return (
+                    <Pressable
+                      key={day.id}
+                      onPress={() => setPreviewDay(day)}
+                      style={({ pressed }) => [styles.dayRow, pressed && styles.dayRowPressed]}
+                    >
+                      <View style={[styles.dayPill, isCurrentDay && styles.dayPillCurrent]}>
+                        <Text style={[styles.dayPillText, isCurrentDay && styles.dayPillTextCurrent]}>
+                          Day {day.dayNumber}
+                        </Text>
+                      </View>
+                      <View style={styles.dayRowMain}>
+                        <Text style={styles.dayRowTitle} numberOfLines={1}>{day.title}</Text>
+                        {dateLabel ? (
+                          <Text style={styles.dayRowDate}>{dateLabel}</Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.dayRowPreview}>预览 ›</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
             <View style={styles.cycleActions}>
               <Button title={t('program.stopActivePlan')} onPress={handleDeactivate} variant="danger" size="md" fullWidth />
             </View>
@@ -652,6 +695,18 @@ export function ProgramScreen() {
         importSaving={importSaving}
         onSave={() => void handleSaveImported()}
       />
+
+      <ProgramDayPreviewModal
+        visible={previewDay != null}
+        db={db}
+        programDayId={previewDay?.id ?? null}
+        weekNumber={cycle?.currentWeek ?? null}
+        dayNumber={previewDay?.dayNumber ?? null}
+        dayTitle={previewDay?.title ?? null}
+        scheduledDate={previewDay?.scheduledDate ?? null}
+        programName={programs.find((p) => p.id === cycle?.programId)?.name ?? null}
+        onClose={() => setPreviewDay(null)}
+      />
     </SafeAreaView>
     </GeminiBackdrop>
   );
@@ -683,6 +738,36 @@ const createStyles = (theme: ColorPalette) =>
     },
     cycleName: { ...typography.title3, color: theme.textPrimary },
     cycleDetail: { ...typography.subhead, color: theme.textSecondary, lineHeight: 20 },
+    weekList: { gap: spacing.sm },
+    weekListTitle: { ...typography.overline, color: theme.textSecondary },
+    dayRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      borderRadius: radius.md,
+      padding: spacing.sm,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.surface,
+    },
+    dayRowPressed: { opacity: 0.7 },
+    dayPill: {
+      borderRadius: radius.full,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      backgroundColor: theme.surfaceMuted,
+    },
+    dayPillCurrent: { backgroundColor: theme.primarySoft },
+    dayPillText: { ...typography.caption, color: theme.textSecondary, fontWeight: '700' },
+    dayPillTextCurrent: { color: theme.primary },
+    dayRowMain: { flex: 1, gap: 2 },
+    dayRowTitle: { ...typography.subhead, color: theme.textPrimary, fontWeight: '600' },
+    dayRowDate: {
+      ...typography.caption,
+      color: theme.textTertiary,
+      fontVariant: ['tabular-nums'],
+    },
+    dayRowPreview: { ...typography.caption, color: theme.primary, fontWeight: '700' },
     cycleActions: { flexDirection: 'row', gap: spacing.sm },
     emptyText: { ...typography.body, color: theme.textTertiary, textAlign: 'center' },
     programName: { ...typography.headline, color: theme.textPrimary, marginTop: -spacing.xs },

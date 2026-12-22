@@ -4,6 +4,7 @@ import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button, Card, GeminiBackdrop, SectionHeader, TextField } from '@/src/components/ui';
+import { ProgramDayPreviewModal } from '@/src/components/workout/ProgramDayPreviewModal';
 import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import type { CurrentCycle, ProgramDay, WorkoutSession } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
@@ -83,6 +84,7 @@ export function CalendarScreen() {
   const [activeCycle, setActiveCycle] = useState<CurrentCycle | null>(null);
   const [selectedRestDay, setSelectedRestDay] = useState<RestDayEntry | null>(null);
   const [scheduledDays, setScheduledDays] = useState<Array<ProgramDay & { programName: string; programId: string; weekNumber: number; exerciseCount: number }>>([]);
+  const [previewDay, setPreviewDay] = useState<(ProgramDay & { programName: string; programId: string; weekNumber: number; exerciseCount: number }) | null>(null);
 
   // Range selection state
   const [isRangeMode, setIsRangeMode] = useState(false);
@@ -536,30 +538,53 @@ export function CalendarScreen() {
                 <SectionHeader title="计划训练" subtitle={`${scheduledDays.length} 个计划训练日`} />
                 {scheduledDays.map((sd) => (
                   <Card key={sd.id} variant="elevated" testID="scheduled-card" style={styles.workoutCard}>
-                    <View style={styles.workoutRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.workoutTime}>{sd.programName}</Text>
-                        <Text style={styles.workoutMeta}>
-                          第 {sd.weekNumber} 周第 {sd.dayNumber} 天 · {sd.title}
-                          {sd.exerciseCount > 0 ? ` · ${sd.exerciseCount} 个动作` : ''}
-                        </Text>
-                        {sd.mainFocus && <Text style={styles.workoutMeta}>{sd.mainFocus}</Text>}
-                        {sd.estimatedDuration && <Text style={styles.workoutMeta}>约 {sd.estimatedDuration} 分钟</Text>}
-                      </View>
-                      <View style={styles.workoutActions}>
+                    <Pressable
+                      style={{ flex: 1 }}
+                      onPress={() => setPreviewDay(sd)}
+                      testID={`scheduled-card-preview-area-${sd.id}`}
+                    >
+                      <Text style={styles.workoutTime}>{sd.programName}</Text>
+                      <Text style={styles.workoutMeta}>
+                        第 {sd.weekNumber} 周第 {sd.dayNumber} 天 · {sd.title}
+                        {sd.exerciseCount > 0 ? ` · ${sd.exerciseCount} 个动作` : ''}
+                      </Text>
+                      {sd.mainFocus && <Text style={styles.workoutMeta}>{sd.mainFocus}</Text>}
+                      {sd.estimatedDuration && <Text style={styles.workoutMeta}>约 {sd.estimatedDuration} 分钟</Text>}
+                      <Text style={styles.previewHint}>
+                        {sd.exerciseCount > 0
+                          ? `查看全部 ${sd.exerciseCount} 个动作 ›`
+                          : '点击查看完整动作课表 ›'}
+                      </Text>
+                    </Pressable>
+                    <View style={styles.scheduledActionBar}>
+                      <View style={styles.scheduledActionItem}>
                         <Button
-                          title="开始"
+                          title="预览"
                           size="sm"
-                          variant="primary"
-                          testID="scheduled-card-start-btn"
-                          onPress={() => void handleStartScheduledWorkout(sd.id)}
+                          variant="secondary"
+                          testID="scheduled-card-preview-btn"
+                          onPress={() => setPreviewDay(sd)}
+                          fullWidth
                         />
+                      </View>
+                      <View style={styles.scheduledActionItem}>
                         <Button
                           title="调期"
                           size="sm"
                           variant="secondary"
                           testID="scheduled-card-reschedule-btn"
                           onPress={() => handleReschedule(sd)}
+                          fullWidth
+                        />
+                      </View>
+                      <View style={styles.scheduledActionItem}>
+                        <Button
+                          title="开始"
+                          size="sm"
+                          variant="primary"
+                          testID="scheduled-card-start-btn"
+                          onPress={() => void handleStartScheduledWorkout(sd.id)}
+                          fullWidth
                         />
                       </View>
                     </View>
@@ -760,6 +785,20 @@ export function CalendarScreen() {
         </View>
       </SafeAreaView>
     </Modal>
+
+    <ProgramDayPreviewModal
+      visible={previewDay != null}
+      db={db}
+      programDayId={previewDay?.id ?? null}
+      weekNumber={previewDay?.weekNumber}
+      dayNumber={previewDay?.dayNumber}
+      dayTitle={previewDay?.title}
+      scheduledDate={previewDay?.scheduledDate ?? selectedDate}
+      programName={previewDay?.programName}
+      onClose={() => setPreviewDay(null)}
+      onStartWorkout={(id) => void handleStartScheduledWorkout(id)}
+      onReschedule={previewDay ? () => { const target = previewDay; setPreviewDay(null); handleReschedule(target); } : undefined}
+    />
     </GeminiBackdrop>
   );
 }
@@ -802,6 +841,9 @@ const createStyles = (theme: ThemeColors) =>
     workoutTime: { ...typography.headline, color: theme.textPrimary },
     workoutMeta: { ...typography.footnote, color: theme.textSecondary, marginTop: spacing.xs },
     workoutActions: { flexDirection: 'row', gap: spacing.xs },
+    scheduledActionBar: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.xs },
+    scheduledActionItem: { flex: 1 },
+    previewHint: { ...typography.footnote, fontSize: 12, color: theme.primary, fontWeight: '600', marginTop: spacing.xs },
     emptyText: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
     // Range mode styles
     rangeToggleRow: { alignItems: 'flex-start' },
