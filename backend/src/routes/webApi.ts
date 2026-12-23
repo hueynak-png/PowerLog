@@ -363,17 +363,27 @@ webApiRoutes.all('/backup/sheets', async (c) => {
     });
 
     const text = await response.text();
-    let result: Record<string, unknown> = {};
+    let result: Record<string, unknown> | null = null;
     try {
       const json = JSON.parse(text);
       if (json && typeof json === 'object' && !Array.isArray(json)) {
         result = json as Record<string, unknown>;
       }
     } catch {
-      result = { raw: text.slice(0, 240) };
+      result = null;
     }
 
-    if (!response.ok || result.ok === false) {
+    if (!result) {
+      const looksLikeHtmlAuth =
+        /<html|<!doctype|accounts\.google\.com|ServiceLogin/i.test(text) ||
+        response.url.includes('accounts.google.com');
+      const errorMessage = looksLikeHtmlAuth
+        ? 'Google Apps Script 要求登录（请将 Web 应用「谁可以访问」设为「所有人」并重新部署）'
+        : `Google Sheets webhook returned non-JSON response (${response.status})`;
+      return jsonResponse({ error: errorMessage }, 502);
+    }
+
+    if (!response.ok || result.ok !== true) {
       const errorMessage =
         typeof result.error === 'string' && result.error
           ? result.error

@@ -337,11 +337,13 @@ export async function syncBackupToGoogleSheets(
 ): Promise<SheetsSyncResult> {
   try {
     const payload = await buildSheetsBackupPayload(db);
+    const body = JSON.stringify(payload);
     const response = await fetch('/api/backup/sheets', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body,
+      keepalive: body.length < 55_000,
     });
 
     const data = (await response.json().catch(() => ({}))) as Partial<SheetsSyncResult> & {

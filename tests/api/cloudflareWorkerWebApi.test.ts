@@ -346,6 +346,41 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
       success: true,
       rowsWritten: 12,
     });
+
+    // Reject HTML login page returned with HTTP 200 instead of falsely reporting success
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('<!DOCTYPE html><html><title>Google Accounts</title></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }) as unknown as typeof fetch;
+
+    const htmlRejected = await app.request(
+      '/api/backup/sheets',
+      {
+        method: 'POST',
+        headers: {
+          'Cf-Access-Jwt-Assertion': jwt,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ exportedAt: '2026-12-22T00:00:00Z', config: {}, workoutRows: [] }),
+      },
+      baseEnv({
+        GOOGLE_SHEETS_WEBHOOK_URL: 'https://script.google.com/macros/s/test-deploy/exec',
+        GOOGLE_SHEETS_WEBHOOK_TOKEN: 'sheet-secret',
+      }),
+    );
+    expect(htmlRejected.status).toBe(502);
+    await expect(htmlRejected.json()).resolves.toMatchObject({
+      error: expect.stringContaining('所有人'),
+    });
   });
 
   it('serves static assets, SPA fallback for dynamic routes, and 404 JSON for unknown /api/*', async () => {
