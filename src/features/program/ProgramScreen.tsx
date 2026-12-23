@@ -536,14 +536,14 @@ export function ProgramScreen() {
             </View>
 
             {/* Active Cycle — Sculpted 28px Floating Hero Island */}
-            <SectionHeader title={t('home.currentCycle')} subtitle={t('programOpts.activeBlockHint')} />
+            <SectionHeader title={t('home.currentCycle')} />
             {cycle ? (
               <View style={[styles.heroIsland28, webIslandShadow]}>
                 <View style={styles.cycleHeroRow}>
                   <ProgressRing
                     progress={cycleProgress}
-                    size={56}
-                    strokeWidth={5}
+                    size={48}
+                    strokeWidth={4.5}
                     color={theme.primary}
                     trackColor={theme.surfaceMuted}
                   >
@@ -554,30 +554,17 @@ export function ProgramScreen() {
                     <Text style={styles.cycleName} numberOfLines={2}>
                       {activeProgram?.name ?? t('programOpts.unknown')}
                     </Text>
-                    <View style={styles.cyclePillsRow}>
-                      <View style={styles.weekBadgePill}>
-                        <Text style={styles.weekBadgeText}>
-                          {`${t('programOpts.week')} ${cycle.currentWeek}/${totalCycleWeeks}`}
-                        </Text>
-                      </View>
-                      <View style={styles.phaseBadgePill}>
-                        <Text style={styles.phaseBadgeText}>{cyclePhaseLabel}</Text>
-                      </View>
-                    </View>
+                    <Text style={styles.cycleMetaLine} numberOfLines={1}>
+                      {isZh
+                        ? `第 ${cycle.currentWeek}/${totalCycleWeeks} 周 · ${cyclePhaseLabel}${activeWeekDays.length > 0 ? ` · ${activeWeekDays.length} 练` : ''}`
+                        : `Week ${cycle.currentWeek}/${totalCycleWeeks} · ${cyclePhaseLabel}${activeWeekDays.length > 0 ? ` · ${activeWeekDays.length}d` : ''}`}
+                    </Text>
                   </View>
                 </View>
 
                 {activeWeekDays.length > 0 && (
-                  <View style={styles.weekInsetGroup}>
-                    <View style={styles.weekInsetHeader}>
-                      <Text style={styles.weekListTitle}>
-                        {isZh ? '本周课表（点击预览）' : 'This Week (Tap to Preview)'}
-                      </Text>
-                      <Text style={styles.weekListCount}>
-                        {`${activeWeekDays.length} ${isZh ? '练' : 'days'}`}
-                      </Text>
-                    </View>
-                    {activeWeekDays.map((day, idx) => {
+                  <View style={styles.cycleDayStrip}>
+                    {activeWeekDays.map((day) => {
                       const isCurrentDay = day.dayNumber === cycle.currentDay;
                       const dateLabel = day.scheduledDate
                         ? day.scheduledDate.length >= 10
@@ -585,44 +572,41 @@ export function ProgramScreen() {
                           : day.scheduledDate
                         : null;
                       return (
-                        <View key={day.id}>
-                          {idx > 0 ? <View style={styles.weekRowDivider} /> : null}
-                          <Pressable
-                            onPress={() => {
-                              triggerHapticSelection();
-                              setPreviewDay(day);
-                            }}
-                            accessibilityRole="button"
-                            accessibilityLabel={`D${day.dayNumber} ${day.title}`}
-                            style={({ pressed }) => [styles.dayRow, pressed && styles.rowPressed]}
-                          >
-                            <View style={[styles.dayPill, isCurrentDay && styles.dayPillCurrent]}>
-                              <Text style={[styles.dayPillText, isCurrentDay && styles.dayPillTextCurrent]}>
-                                D{day.dayNumber}
-                              </Text>
-                            </View>
-                            <View style={styles.dayRowMain}>
-                              <Text style={styles.dayRowTitle} numberOfLines={1}>
-                                {day.title}
-                              </Text>
-                              {dateLabel ? <Text style={styles.dayRowDate}>{dateLabel}</Text> : null}
-                            </View>
-                            {isCurrentDay ? (
-                              <View style={styles.currentDayBadge}>
-                                <Text style={styles.currentDayBadgeText}>
-                                  {isZh ? '当前' : 'Next'}
-                                </Text>
-                              </View>
-                            ) : null}
-                            <Text style={styles.chevron}>›</Text>
-                          </Pressable>
-                        </View>
+                        <Pressable
+                          key={day.id}
+                          onPress={() => {
+                            triggerHapticSelection();
+                            setPreviewDay(day);
+                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`D${day.dayNumber} ${day.title}`}
+                          style={({ pressed }) => [
+                            styles.cycleDayChip,
+                            isCurrentDay && styles.cycleDayChipCurrent,
+                            pressed && styles.pressedOpacity,
+                          ]}
+                        >
+                          <Text style={[styles.cycleDayChipText, isCurrentDay && styles.cycleDayChipTextCurrent]}>
+                            {`D${day.dayNumber}`}
+                          </Text>
+                          {dateLabel ? (
+                            <Text
+                              style={[
+                                styles.cycleDayChipDate,
+                                isCurrentDay && styles.cycleDayChipDateCurrent,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {dateLabel}
+                            </Text>
+                          ) : null}
+                        </Pressable>
                       );
                     })}
                   </View>
                 )}
 
-                <View style={styles.cycleActions}>
+                <View style={styles.cycleFooter}>
                   {currentCycleDay ? (
                     <Pressable
                       onPress={() => {
@@ -630,25 +614,29 @@ export function ProgramScreen() {
                         setPreviewDay(currentCycleDay);
                       }}
                       accessibilityRole="button"
+                      hitSlop={6}
                       style={({ pressed }) => [
-                        styles.pillActionPrimary,
-                        pressed && styles.pillPressed,
+                        styles.cycleFooterLink,
+                        pressed && styles.pressedOpacity,
                       ]}
                     >
-                      <Text style={styles.pillActionPrimaryText} numberOfLines={1}>
-                        {isZh ? `预览 D${currentCycleDay.dayNumber}` : `Preview D${currentCycleDay.dayNumber}`}
+                      <Text style={styles.cycleFooterLinkText} numberOfLines={1}>
+                        {isZh
+                          ? `预览 D${currentCycleDay.dayNumber} 课表 ›`
+                          : `Preview D${currentCycleDay.dayNumber} ›`}
                       </Text>
                     </Pressable>
                   ) : null}
                   <Pressable
                     onPress={handleDeactivate}
                     accessibilityRole="button"
+                    hitSlop={6}
                     style={({ pressed }) => [
-                      styles.pillActionDanger,
-                      pressed && styles.pillPressed,
+                      styles.cycleFooterDanger,
+                      pressed && styles.pressedOpacity,
                     ]}
                   >
-                    <Text style={styles.pillActionDangerText} numberOfLines={1}>
+                    <Text style={styles.cycleFooterDangerText} numberOfLines={1}>
                       {t('program.stopActivePlan')}
                     </Text>
                   </Pressable>
@@ -901,8 +889,8 @@ export function ProgramScreen() {
           setShowInstantiateModal(false);
           setInstantiatingProgram(null);
         }}
-        t={t}
         instantiatingProgram={instantiatingProgram}
+        t={t}
         instStartDate={instStartDate}
         setInstStartDate={setInstStartDate}
         instSquatMax={instSquatMax}
@@ -996,116 +984,80 @@ const createStyles = (theme: ColorPalette) =>
     cycleHeroInfo: {
       flex: 1,
       minWidth: 0,
-      gap: 6,
+      gap: 2,
     },
     cycleName: { ...typography.title3, color: theme.textPrimary, fontWeight: '700' },
-    cyclePillsRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      alignItems: 'center',
-      gap: spacing.xs,
-    },
-    weekBadgePill: {
-      borderRadius: radius.full,
-      backgroundColor: theme.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.primaryBorder,
-      paddingHorizontal: spacing.sm + 2,
-      paddingVertical: 3,
-    },
-    weekBadgeText: {
-      ...typography.caption,
-      color: theme.primary,
-      fontWeight: '700',
+    cycleMetaLine: {
+      ...typography.footnote,
+      color: theme.textSecondary,
       fontVariant: ['tabular-nums'],
     },
-    phaseBadgePill: {
-      borderRadius: radius.full,
+    cycleDayStrip: {
+      flexDirection: 'row',
+      alignItems: 'stretch',
+      gap: spacing.xs,
+    },
+    cycleDayChip: {
+      flex: 1,
+      borderRadius: 14,
       backgroundColor: theme.surfaceMuted,
-      paddingHorizontal: spacing.sm + 2,
-      paddingVertical: 3,
-    },
-    phaseBadgeText: {
-      ...typography.caption,
-      color: theme.textSecondary,
-      fontWeight: '700',
-    },
-    weekInsetGroup: {
-      borderRadius: radius.well,
-      backgroundColor: theme.surfaceSecondary,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.borderLight,
-      overflow: 'hidden',
+      paddingVertical: 8,
+      paddingHorizontal: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 2,
     },
-    weekInsetHeader: {
+    cycleDayChipCurrent: {
+      backgroundColor: theme.primarySoft,
+      borderColor: theme.primaryBorder,
+    },
+    cycleDayChipText: {
+      fontSize: 13,
+      lineHeight: 17,
+      fontWeight: '700',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    cycleDayChipTextCurrent: { color: theme.primary },
+    cycleDayChipDate: {
+      fontSize: 12,
+      lineHeight: 15,
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    cycleDayChipDateCurrent: { color: theme.primary },
+    cycleFooter: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      paddingHorizontal: spacing.md,
-      paddingTop: spacing.sm + 2,
-      paddingBottom: spacing.xs + 2,
-    },
-    weekListTitle: {
-      ...typography.caption,
-      color: theme.textSecondary,
-      fontWeight: '700',
-    },
-    weekListCount: {
-      ...typography.caption,
-      color: theme.textTertiary,
-      fontWeight: '700',
-      fontVariant: ['tabular-nums'],
-    },
-    weekRowDivider: {
-      height: StyleSheet.hairlineWidth,
-      backgroundColor: theme.divider,
-      marginLeft: spacing.md + 42,
-    },
-    dayRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
       gap: spacing.sm,
-      paddingHorizontal: spacing.md,
-      paddingVertical: 11,
-      minHeight: 46,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
+      paddingTop: spacing.sm,
     },
-    rowPressed: { backgroundColor: theme.surfaceMuted },
-    dayPill: {
-      minWidth: 34,
-      borderRadius: radius.full,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: 4,
-      alignItems: 'center',
+    cycleFooterLink: {
+      minHeight: 36,
       justifyContent: 'center',
-      backgroundColor: theme.surfaceMuted,
     },
-    dayPillCurrent: { backgroundColor: theme.primarySoft },
-    dayPillText: {
-      ...typography.caption,
-      color: theme.textSecondary,
-      fontWeight: '700',
-      fontVariant: ['tabular-nums'],
-    },
-    dayPillTextCurrent: { color: theme.primary },
-    dayRowMain: { flex: 1, minWidth: 0, gap: 1 },
-    dayRowTitle: { ...typography.subhead, color: theme.textPrimary, fontWeight: '600' },
-    dayRowDate: {
-      ...typography.caption,
-      color: theme.textTertiary,
-      fontVariant: ['tabular-nums'],
-    },
-    currentDayBadge: {
-      borderRadius: radius.full,
-      backgroundColor: theme.primarySoft,
-      paddingHorizontal: 8,
-      paddingVertical: 2,
-    },
-    currentDayBadgeText: {
-      fontSize: 11,
-      lineHeight: 15,
-      fontWeight: '700',
+    cycleFooterLinkText: {
+      ...typography.subhead,
       color: theme.primary,
+      fontWeight: '600',
     },
+    cycleFooterDanger: {
+      minHeight: 36,
+      justifyContent: 'center',
+      marginLeft: 'auto',
+    },
+    cycleFooterDangerText: {
+      ...typography.subhead,
+      color: theme.danger,
+      fontWeight: '600',
+    },
+    pressedOpacity: { opacity: 0.7 },
+    rowPressed: { backgroundColor: theme.surfaceMuted },
     chevron: {
       fontSize: 20,
       lineHeight: 22,
@@ -1113,44 +1065,6 @@ const createStyles = (theme: ColorPalette) =>
       fontWeight: '500',
       marginLeft: 2,
     },
-    cycleActions: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-    },
-    pillActionPrimary: {
-      flex: 1,
-      minHeight: 44,
-      borderRadius: radius.full,
-      backgroundColor: theme.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.primaryBorder,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: spacing.md,
-    },
-    pillActionPrimaryText: {
-      ...typography.subhead,
-      color: theme.primary,
-      fontWeight: '700',
-    },
-    pillActionDanger: {
-      flex: 1,
-      minHeight: 44,
-      borderRadius: radius.full,
-      backgroundColor: theme.dangerSoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.dangerBorder,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: spacing.md,
-    },
-    pillActionDangerText: {
-      ...typography.subhead,
-      color: theme.danger,
-      fontWeight: '700',
-    },
-    pillPressed: { opacity: 0.78, transform: [{ scale: 0.98 }] },
     insetIsland24: {
       backgroundColor: theme.surface,
       borderRadius: radius.bento,
