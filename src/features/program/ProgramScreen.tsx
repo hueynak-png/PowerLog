@@ -1,22 +1,38 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ViewStyle,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
+import Svg, { Path } from 'react-native-svg';
 
-import { Button, Card, GeminiBackdrop, SectionHeader } from '@/src/components/ui';
+import { useColorScheme } from '@/components/useColorScheme';
+import {
+  Button,
+  GeminiBackdrop,
+  GeminiSparkle,
+  ProgressRing,
+  SafeAreaView,
+  ScreenTransition,
+  ScrollCollapseHeader,
+  SectionHeader,
+} from '@/src/components/ui';
 import { ProgramDayPreviewModal } from '@/src/components/workout/ProgramDayPreviewModal';
 import type { CurrentCycle, CyclePhase, Program, ProgramDay } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { formatLocalDate, parseLocalDate, getFirstTrainingOffset } from '@/src/lib/date';
+import { triggerHapticSelection } from '@/src/lib/haptics';
 import {
   createProgram,
   createProgramWeek,
@@ -61,7 +77,19 @@ export function ProgramScreen() {
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const theme = useThemeColors();
+  const isDark = useColorScheme() === 'dark';
+  const isWeb = Platform.OS === 'web';
+  const isZh = i18n.language?.startsWith('zh');
   const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const [scrollY, setScrollY] = useState(0);
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const nextY = Math.max(0, event.nativeEvent.contentOffset.y);
+    setScrollY((prev) => {
+      const clampedNext = nextY > 80 ? 80 : Math.round(nextY);
+      return prev === clampedNext ? prev : clampedNext;
+    });
+  }, []);
   const [programs, setPrograms] = useState<Program[]>([]);
   const [cycle, setCycle] = useState<CurrentCycle | null>(null);
   const [activeWeekDays, setActiveWeekDays] = useState<ProgramDay[]>([]);
@@ -233,6 +261,7 @@ export function ProgramScreen() {
 
   const handleSetActive = async (program: Program) => {
     if (!db) return;
+    triggerHapticSelection();
 
     // If a different cycle is already active, confirm replacement
     if (cycle && cycle.programId !== program.id) {
@@ -313,6 +342,7 @@ export function ProgramScreen() {
 
   const handleDelete = (program: Program) => {
     if (!db) return;
+    triggerHapticSelection();
     confirmAction(t('program.deleteProgram'), t('programOpts.programDeleteConfirm', { name: program.name }), async () => {
       await deleteProgram(db, program.id);
       await refresh();
@@ -321,6 +351,7 @@ export function ProgramScreen() {
 
   const handleConfirmDay = async (dayNumber: number) => {
     if (!db || !pickingDayProgram) return;
+    triggerHapticSelection();
     setShowDayPicker(false);
     setPickingDayProgram(null);
     const wasReplacing = cycle != null;
@@ -428,11 +459,28 @@ export function ProgramScreen() {
 
   const handleDeactivate = () => {
     if (!db) return;
+    triggerHapticSelection();
     confirmAction(t('program.endCycle'), t('programOpts.cycleDeactivateConfirm'), async () => {
       await deactivateCurrentCycle(db);
       await refresh();
     });
   };
+
+  const webIslandShadow: ViewStyle | undefined = isWeb
+    ? ({
+        boxShadow: isDark
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.075), 0 14px 36px rgba(0, 0, 0, 0.44)'
+          : '0 10px 28px rgba(15, 23, 42, 0.065), 0 2px 6px rgba(15, 23, 42, 0.03)',
+      } as unknown as ViewStyle)
+    : undefined;
+
+  const webGroupedShadow: ViewStyle | undefined = isWeb
+    ? ({
+        boxShadow: isDark
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 8px 24px rgba(0, 0, 0, 0.34)'
+          : '0 6px 20px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.03)',
+      } as unknown as ViewStyle)
+    : undefined;
 
   if (!db || loading) {
     return (
@@ -447,178 +495,353 @@ export function ProgramScreen() {
     );
   }
 
+  const activeProgram = cycle ? programs.find((p) => p.id === cycle.programId) : undefined;
+  const totalCycleWeeks = cycle ? Math.max(activeProgram?.durationWeeks ?? cycle.currentWeek ?? 1, 1) : 1;
+  const clampedCycleWeek = cycle ? Math.max(1, Math.min(cycle.currentWeek, totalCycleWeeks)) : 1;
+  const cycleProgress = cycle ? Math.max(0, Math.min(1, clampedCycleWeek / totalCycleWeeks)) : 0;
+  const cyclePhaseLabel = cycle
+    ? isZh
+      ? ({
+          entry: '适应期',
+          accumulation: '累积期',
+          intensification: '强化期',
+          deload: '减载期',
+          peak: '冲顶期',
+          test: '测试期',
+          maintenance: '维持期',
+        }[cycle.currentPhase] ?? cycle.currentPhase)
+      : cycle.currentPhase
+    : '';
+  const currentCycleDay = cycle
+    ? activeWeekDays.find((day) => day.dayNumber === cycle.currentDay) ?? activeWeekDays[0] ?? null
+    : null;
+
   return (
     <GeminiBackdrop>
-    <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: spacing.dockBottomInset + 24 + insets.bottom }]} showsVerticalScrollIndicator={false}>
-        <View style={[styles.hero, { paddingTop: insets.top }]}>
-          <Text style={styles.eyebrow}>{t('program.programBuilder')}</Text>
-          <Text style={styles.title}>{t('nav.program')}</Text>
-          <Text style={styles.subtitle}>{t('programOpts.heroSubtitle')}</Text>
-        </View>
-
-        {/* Current Cycle */}
-        <SectionHeader title={t('home.currentCycle')} subtitle={t('programOpts.activeBlockHint')} />
-        {cycle ? (
-          <Card variant="elevated" style={styles.card}>
-            <View style={styles.cardTopRow}>
-              <Text style={styles.cardKicker}>{t('programOpts.activeBlock')}</Text>
-              <Text style={styles.statusPill}>{t('programOpts.week')} {cycle.currentWeek}</Text>
+      <ScreenTransition variant="tab">
+        <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
+          <ScrollView
+            contentContainerStyle={[
+              styles.content,
+              { paddingBottom: spacing.dockBottomInset + 24 + insets.bottom },
+            ]}
+            onScroll={handleScroll}
+            scrollEventThrottle={16}
+            showsVerticalScrollIndicator={false}
+          >
+            {/* Open A2 Frameless Large Title Header */}
+            <View style={[styles.hero, { paddingTop: insets.top + spacing.sm }]}>
+              <Text style={styles.title}>{t('nav.program')}</Text>
+              <Text style={styles.subtitle}>{t('programOpts.heroSubtitle')}</Text>
             </View>
-            <Text style={styles.cycleName}>
-              {programs.find((p) => p.id === cycle.programId)?.name ?? t('programOpts.unknown')}
-            </Text>
-            <Text style={styles.cycleDetail}>
-              {t('programOpts.week')} {cycle.currentWeek} · {t('programOpts.phase')}:{' '}
-              {i18n.language?.startsWith('zh')
-                ? ({
-                    entry: '适应期',
-                    accumulation: '累积期',
-                    intensification: '强化期',
-                    deload: '减载期',
-                    peak: '冲顶期',
-                    test: '测试期',
-                    maintenance: '维持期',
-                  }[cycle.currentPhase] ?? cycle.currentPhase)
-                : cycle.currentPhase}
-            </Text>
-            {activeWeekDays.length > 0 && (
-              <View style={styles.weekList}>
-                <Text style={styles.weekListTitle}>本周课表（点击预览）</Text>
-                {activeWeekDays.map((day) => {
-                  const isCurrentDay = day.dayNumber === cycle.currentDay;
-                  const dateLabel = day.scheduledDate
-                    ? day.scheduledDate.length >= 10
-                      ? day.scheduledDate.slice(5, 10)
-                      : day.scheduledDate
-                    : null;
-                  return (
-                    <Pressable
-                      key={day.id}
-                      onPress={() => setPreviewDay(day)}
-                      style={({ pressed }) => [styles.dayRow, pressed && styles.dayRowPressed]}
-                    >
-                      <View style={[styles.dayPill, isCurrentDay && styles.dayPillCurrent]}>
-                        <Text style={[styles.dayPillText, isCurrentDay && styles.dayPillTextCurrent]}>
-                          D{day.dayNumber}
+
+            {/* Active Cycle — Sculpted 28px Floating Hero Island */}
+            <SectionHeader title={t('home.currentCycle')} subtitle={t('programOpts.activeBlockHint')} />
+            {cycle ? (
+              <View style={[styles.heroIsland28, webIslandShadow]}>
+                <View style={styles.cycleHeroRow}>
+                  <ProgressRing
+                    progress={cycleProgress}
+                    size={56}
+                    strokeWidth={5}
+                    color={theme.primary}
+                    trackColor={theme.surfaceMuted}
+                  >
+                    <Text style={styles.cycleRingText}>{`W${cycle.currentWeek}`}</Text>
+                  </ProgressRing>
+
+                  <View style={styles.cycleHeroInfo}>
+                    <Text style={styles.cycleName} numberOfLines={2}>
+                      {activeProgram?.name ?? t('programOpts.unknown')}
+                    </Text>
+                    <View style={styles.cyclePillsRow}>
+                      <View style={styles.weekBadgePill}>
+                        <Text style={styles.weekBadgeText}>
+                          {`${t('programOpts.week')} ${cycle.currentWeek}/${totalCycleWeeks}`}
                         </Text>
                       </View>
-                      <View style={styles.dayRowMain}>
-                        <Text style={styles.dayRowTitle} numberOfLines={1}>{day.title}</Text>
-                        {dateLabel ? (
-                          <Text style={styles.dayRowDate}>{dateLabel}</Text>
-                        ) : null}
+                      <View style={styles.phaseBadgePill}>
+                        <Text style={styles.phaseBadgeText}>{cyclePhaseLabel}</Text>
                       </View>
-                      <Text style={styles.dayRowPreview}>预览 ›</Text>
+                    </View>
+                  </View>
+                </View>
+
+                {activeWeekDays.length > 0 && (
+                  <View style={styles.weekInsetGroup}>
+                    <View style={styles.weekInsetHeader}>
+                      <Text style={styles.weekListTitle}>
+                        {isZh ? '本周课表（点击预览）' : 'This Week (Tap to Preview)'}
+                      </Text>
+                      <Text style={styles.weekListCount}>
+                        {`${activeWeekDays.length} ${isZh ? '练' : 'days'}`}
+                      </Text>
+                    </View>
+                    {activeWeekDays.map((day, idx) => {
+                      const isCurrentDay = day.dayNumber === cycle.currentDay;
+                      const dateLabel = day.scheduledDate
+                        ? day.scheduledDate.length >= 10
+                          ? day.scheduledDate.slice(5, 10)
+                          : day.scheduledDate
+                        : null;
+                      return (
+                        <View key={day.id}>
+                          {idx > 0 ? <View style={styles.weekRowDivider} /> : null}
+                          <Pressable
+                            onPress={() => {
+                              triggerHapticSelection();
+                              setPreviewDay(day);
+                            }}
+                            accessibilityRole="button"
+                            accessibilityLabel={`D${day.dayNumber} ${day.title}`}
+                            style={({ pressed }) => [styles.dayRow, pressed && styles.rowPressed]}
+                          >
+                            <View style={[styles.dayPill, isCurrentDay && styles.dayPillCurrent]}>
+                              <Text style={[styles.dayPillText, isCurrentDay && styles.dayPillTextCurrent]}>
+                                D{day.dayNumber}
+                              </Text>
+                            </View>
+                            <View style={styles.dayRowMain}>
+                              <Text style={styles.dayRowTitle} numberOfLines={1}>
+                                {day.title}
+                              </Text>
+                              {dateLabel ? <Text style={styles.dayRowDate}>{dateLabel}</Text> : null}
+                            </View>
+                            {isCurrentDay ? (
+                              <View style={styles.currentDayBadge}>
+                                <Text style={styles.currentDayBadgeText}>
+                                  {isZh ? '当前' : 'Next'}
+                                </Text>
+                              </View>
+                            ) : null}
+                            <Text style={styles.chevron}>›</Text>
+                          </Pressable>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+
+                <View style={styles.cycleActions}>
+                  {currentCycleDay ? (
+                    <Pressable
+                      onPress={() => {
+                        triggerHapticSelection();
+                        setPreviewDay(currentCycleDay);
+                      }}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [
+                        styles.pillActionPrimary,
+                        pressed && styles.pillPressed,
+                      ]}
+                    >
+                      <Text style={styles.pillActionPrimaryText} numberOfLines={1}>
+                        {isZh ? `预览 D${currentCycleDay.dayNumber}` : `Preview D${currentCycleDay.dayNumber}`}
+                      </Text>
                     </Pressable>
+                  ) : null}
+                  <Pressable
+                    onPress={handleDeactivate}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.pillActionDanger,
+                      pressed && styles.pillPressed,
+                    ]}
+                  >
+                    <Text style={styles.pillActionDangerText} numberOfLines={1}>
+                      {t('program.stopActivePlan')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={[styles.insetIsland24, styles.emptyIsland, webGroupedShadow]}>
+                <Text style={styles.emptyText}>{t('home.noActiveProgram')}</Text>
+              </View>
+            )}
+
+            {/* Quick-Create & Import — Clean iOS Inset Grouped Island (24px) */}
+            <SectionHeader
+              title={isZh ? '创建与导入' : 'Create & Import'}
+              subtitle={t('programOpts.createNewCycle')}
+            />
+            <View style={[styles.insetIsland24, webGroupedShadow]}>
+              <Pressable
+                onPress={() => {
+                  triggerHapticSelection();
+                  setShowForm(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t('program.generateAIProgram')}
+                style={({ pressed }) => [styles.groupedActionRow, pressed && styles.rowPressed]}
+              >
+                <View style={[styles.actionIconBadge, { backgroundColor: theme.accentSoft }]}>
+                  <GeminiSparkle size={18} />
+                </View>
+                <View style={styles.groupedRowContent}>
+                  <Text style={styles.groupedRowTitle}>{t('program.generateAIProgram')}</Text>
+                  <Text style={styles.groupedRowSubtitle} numberOfLines={2}>
+                    {t('programOpts.aiDraftHint')}
+                  </Text>
+                </View>
+                <Text style={styles.chevron}>›</Text>
+              </Pressable>
+
+              <View style={styles.indentedDivider} />
+
+              <Pressable
+                onPress={() => {
+                  triggerHapticSelection();
+                  setShowImportModal(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t('program.importExternalPlan')}
+                style={({ pressed }) => [styles.groupedActionRow, pressed && styles.rowPressed]}
+              >
+                <View style={[styles.actionIconBadge, { backgroundColor: theme.primarySoft }]}>
+                  <Svg width={17} height={17} viewBox="0 0 24 24">
+                    <Path
+                      d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
+                      stroke={theme.primary}
+                      strokeWidth={2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                    <Path
+                      d="M14 2v6h6M12 18v-6M9 15h6"
+                      stroke={theme.primary}
+                      strokeWidth={2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                  </Svg>
+                </View>
+                <View style={styles.groupedRowContent}>
+                  <Text style={styles.groupedRowTitle}>{t('program.importExternalPlan')}</Text>
+                  <Text style={styles.groupedRowSubtitle} numberOfLines={2}>
+                    {t('programOpts.importPlanDescription')}
+                  </Text>
+                </View>
+                <Text style={styles.chevron}>›</Text>
+              </Pressable>
+            </View>
+
+            {/* Program Library — Single Sculpted 24px iOS Inset Grouped Island */}
+            <SectionHeader
+              title={t('program.programLibrary')}
+              subtitle={`${programs.length} ${t('programOpts.savedProgram')}${isZh || programs.length === 1 ? '' : 's'}`}
+            />
+            {programs.length === 0 ? (
+              <View style={[styles.insetIsland24, styles.emptyIsland, webGroupedShadow]}>
+                <Text style={styles.emptyText}>{t('programOpts.noSavedPrograms')}</Text>
+              </View>
+            ) : (
+              <View style={[styles.insetIsland24, webGroupedShadow]}>
+                {programs.map((program, idx) => {
+                  const sourceLabelMap: Record<string, string> = {
+                    imported_excel: 'Excel 导入',
+                    imported_text: '文本导入',
+                    ai_generated: 'AI 生成',
+                    manual: '手动创建',
+                  };
+                  const sourceLabel = sourceLabelMap[program.source] ?? program.source.replace(/_/g, ' ');
+                  const isSeedProgram = program.id.startsWith('seed-program-');
+                  const localizedGoal = program.goal
+                    ? isSeedProgram
+                      ? t(`seedPrograms.${program.id}.goal`)
+                      : ['strength', 'hypertrophy', 'powerbuilding', 'maintenance'].includes(program.goal.toLowerCase())
+                        ? t(`program.${program.goal.toLowerCase()}`)
+                        : program.goal
+                    : null;
+                  const typeLabel = t(`program.${program.type}`);
+                  const showGoal = Boolean(localizedGoal && localizedGoal.trim() !== typeLabel.trim());
+                  const isProgramActive = cycle?.programId === program.id;
+
+                  return (
+                    <View
+                      key={program.id}
+                      testID={program.id === 'seed-program-brad-full-cycle' ? 'brad-excel-card' : undefined}
+                    >
+                      {idx > 0 ? <View style={styles.indentedDivider} /> : null}
+                      <View style={styles.libraryRow}>
+                        <Pressable
+                          onPress={() => {
+                            if (!isProgramActive) {
+                              void handleSetActive(program);
+                            } else {
+                              triggerHapticSelection();
+                            }
+                          }}
+                          accessibilityRole="button"
+                          style={({ pressed }) => [styles.libraryRowTopPressable, pressed && styles.rowPressed]}
+                        >
+                          <View style={styles.libraryRowHeader}>
+                            <View style={styles.libraryBadgeRow}>
+                              <View style={styles.sourcePill}>
+                                <Text style={styles.sourcePillText}>{sourceLabel}</Text>
+                              </View>
+                              <View style={styles.weeksPill}>
+                                <Text style={styles.weeksPillText}>
+                                  {`${program.durationWeeks} ${t('programOpts.weeks')}`}
+                                </Text>
+                              </View>
+                            </View>
+                            <Text style={styles.chevron}>›</Text>
+                          </View>
+
+                          <Text style={styles.programName}>
+                            {isSeedProgram ? t(`seedPrograms.${program.id}.name`) : program.name}
+                          </Text>
+
+                          <View style={styles.programMetaRow}>
+                            <Text style={styles.programMeta}>{typeLabel}</Text>
+                            {showGoal && localizedGoal ? (
+                              <Text style={styles.programGoal} numberOfLines={1}>
+                                · {localizedGoal}
+                              </Text>
+                            ) : null}
+                          </View>
+
+                          {program.description ? (
+                            <Text style={styles.programDesc} numberOfLines={2}>
+                              {isSeedProgram ? t(`seedPrograms.${program.id}.description`) : program.description}
+                            </Text>
+                          ) : null}
+                        </Pressable>
+
+                        <View style={styles.programActions}>
+                          {isProgramActive ? (
+                            <View style={styles.activeBadgePill}>
+                              <Text style={styles.activeIndicator}>
+                                {isZh ? '当前已激活' : 'Active'}
+                              </Text>
+                            </View>
+                          ) : (
+                            <Button
+                              testID="brad-excel-activate-btn"
+                              title={program.requiresInstantiation ? '生成并激活' : t('program.setActive')}
+                              onPress={() => void handleSetActive(program)}
+                              variant="secondary"
+                              size="sm"
+                            />
+                          )}
+                          <Button
+                            title={t('common.delete')}
+                            onPress={() => handleDelete(program)}
+                            variant="dangerSoft"
+                            size="sm"
+                          />
+                        </View>
+                      </View>
+                    </View>
                   );
                 })}
               </View>
             )}
-            <View style={styles.cycleActions}>
-              <Button title={t('program.stopActivePlan')} onPress={handleDeactivate} variant="danger" size="md" fullWidth />
-            </View>
-          </Card>
-        ) : (
-          <Card variant="tonal" style={styles.card}>
-            <Text style={styles.emptyText}>{t('home.noActiveProgram')}</Text>
-          </Card>
-        )}
-
-        {/* Generate Button */}
-        <SectionHeader title={t('program.aiProgramGenerator')} subtitle={t('programOpts.createNewCycle')} />
-        <Card variant="outlined" style={styles.card}>
-          <Text style={styles.programDesc}>{t('programOpts.aiDraftHint')}</Text>
-          <Button
-            title={t('program.generateAIProgram')}
-            onPress={() => setShowForm(true)}
-            variant="primary"
-            fullWidth
-          />
-        </Card>
-
-        {/* Import External Plan */}
-        <SectionHeader title={t('program.importExternalPlan')} subtitle={t('programOpts.importPlanHint')} />
-        <Card variant="outlined" style={styles.card}>
-          <Text style={styles.programDesc}>{t('programOpts.importPlanDescription')}</Text>
-          <Button
-            title={t('program.importExternalPlan')}
-            onPress={() => setShowImportModal(true)}
-            variant="secondary"
-            size="md"
-            fullWidth
-          />
-        </Card>
-
-        {/* Program Library */}
-        <SectionHeader
-          title={t('program.programLibrary')}
-          subtitle={`${programs.length} ${t('programOpts.savedProgram')}${i18n.language?.startsWith('zh') || programs.length === 1 ? '' : 's'}`}
-        />
-        {programs.length === 0 ? (
-          <Card variant="outlined" style={styles.card}>
-            <Text style={styles.emptyText}>{t('programOpts.noSavedPrograms')}</Text>
-          </Card>
-        ) : (
-          programs.map((program) => {
-            const sourceLabelMap: Record<string, string> = {
-              imported_excel: 'Excel 导入',
-              imported_text: '文本导入',
-              ai_generated: 'AI 生成',
-              manual: '手动创建',
-            };
-            const sourceLabel = sourceLabelMap[program.source] ?? program.source.replace(/_/g, ' ');
-            const isSeedProgram = program.id.startsWith('seed-program-');
-            const localizedGoal = program.goal
-              ? isSeedProgram
-                ? t(`seedPrograms.${program.id}.goal`)
-                : ['strength', 'hypertrophy', 'powerbuilding', 'maintenance'].includes(program.goal.toLowerCase())
-                  ? t(`program.${program.goal.toLowerCase()}`)
-                  : program.goal
-              : null;
-            const typeLabel = t(`program.${program.type}`);
-            const showGoal = Boolean(localizedGoal && localizedGoal.trim() !== typeLabel.trim());
-
-            return (
-            <Card key={program.id} testID={program.id === 'seed-program-brad-full-cycle' ? 'brad-excel-card' : undefined} style={styles.card} variant="outlined">
-              <View style={styles.cardTopRow}>
-                <Text style={styles.cardKicker}>{sourceLabel}</Text>
-                <Text style={styles.statusPill}>{program.durationWeeks} {t('programOpts.weeks')}</Text>
-              </View>
-              <Text style={styles.programName}>{isSeedProgram ? t(`seedPrograms.${program.id}.name`) : program.name}</Text>
-              <Text style={styles.programMeta}>
-                {typeLabel}
-              </Text>
-              {showGoal && localizedGoal && (
-                <Text style={styles.programGoal}>{localizedGoal}</Text>
-              )}
-              {program.description && (
-                <Text style={styles.programDesc}>{isSeedProgram ? t(`seedPrograms.${program.id}.description`) : program.description}</Text>
-              )}
-              <View style={styles.programActions}>
-                {cycle?.programId === program.id ? (
-                  <Text style={styles.activeIndicator}>当前已激活</Text>
-                ) : (
-                  <Button
-                    testID="brad-excel-activate-btn"
-                    title={program.requiresInstantiation ? '生成并激活' : t('program.setActive')}
-                    onPress={() => handleSetActive(program)}
-                    variant="secondary"
-                    size="sm"
-                  />
-                )}
-                <Button
-                  title={t('common.delete')}
-                  onPress={() => handleDelete(program)}
-                  variant="dangerSoft"
-                  size="sm"
-                />
-              </View>
-            </Card>
-            );
-          })
-        )}
-      </ScrollView>
+          </ScrollView>
+          <ScrollCollapseHeader title={t('nav.program')} scrollY={scrollY} />
 
       <AIProgramGeneratorModal
         visible={showForm}
@@ -727,7 +950,8 @@ export function ProgramScreen() {
         programName={programs.find((p) => p.id === cycle?.programId)?.name ?? null}
         onClose={() => setPreviewDay(null)}
       />
-    </SafeAreaView>
+        </SafeAreaView>
+      </ScreenTransition>
     </GeminiBackdrop>
   );
 }
@@ -735,71 +959,322 @@ export function ProgramScreen() {
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: 'transparent' },
-    content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset + 24, gap: spacing.md },
+    content: {
+      paddingHorizontal: spacing.lg,
+      paddingBottom: spacing.dockBottomInset + 24,
+      gap: spacing.md,
+    },
     loadingContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
     loadingText: { ...typography.subhead, color: theme.textSecondary },
-    hero: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
-    eyebrow: { ...typography.overline, color: theme.textSecondary, marginBottom: spacing.xs },
+    hero: { paddingBottom: 2 },
     title: { ...typography.largeTitle, color: theme.textPrimary },
-    subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.xs, lineHeight: 22 },
-    card: { marginBottom: spacing.sm, gap: spacing.md },
-    cardTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
-    cardKicker: { ...typography.overline, color: theme.textSecondary },
-    statusPill: {
+    subtitle: { ...typography.subhead, color: theme.textSecondary, marginTop: 2, lineHeight: 20 },
+    heroIsland28: {
+      backgroundColor: theme.surface,
+      borderRadius: radius.island,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.borderLight,
+      padding: spacing.lg,
+      gap: spacing.md,
+      shadowColor: theme.shadowMedium,
+      shadowOffset: { width: 0, height: 10 },
+      shadowOpacity: 1,
+      shadowRadius: 24,
+      elevation: 2,
+    },
+    cycleHeroRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+    },
+    cycleRingText: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: theme.primary,
+      fontVariant: ['tabular-nums'],
+    },
+    cycleHeroInfo: {
+      flex: 1,
+      minWidth: 0,
+      gap: 6,
+    },
+    cycleName: { ...typography.title3, color: theme.textPrimary, fontWeight: '700' },
+    cyclePillsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    weekBadgePill: {
+      borderRadius: radius.full,
+      backgroundColor: theme.primarySoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.primaryBorder,
+      paddingHorizontal: spacing.sm + 2,
+      paddingVertical: 3,
+    },
+    weekBadgeText: {
       ...typography.caption,
-      color: theme.textPrimary,
+      color: theme.primary,
       fontWeight: '700',
       fontVariant: ['tabular-nums'],
-      backgroundColor: theme.surfaceMuted,
+    },
+    phaseBadgePill: {
       borderRadius: radius.full,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
+      backgroundColor: theme.surfaceMuted,
+      paddingHorizontal: spacing.sm + 2,
+      paddingVertical: 3,
+    },
+    phaseBadgeText: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '700',
+    },
+    weekInsetGroup: {
+      borderRadius: radius.well,
+      backgroundColor: theme.surfaceSecondary,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.borderLight,
       overflow: 'hidden',
     },
-    cycleName: { ...typography.title3, color: theme.textPrimary },
-    cycleDetail: { ...typography.subhead, color: theme.textSecondary, lineHeight: 20 },
-    weekList: { gap: spacing.sm },
-    weekListTitle: { ...typography.overline, color: theme.textSecondary },
+    weekInsetHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing.md,
+      paddingTop: spacing.sm + 2,
+      paddingBottom: spacing.xs + 2,
+    },
+    weekListTitle: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '700',
+    },
+    weekListCount: {
+      ...typography.caption,
+      color: theme.textTertiary,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+    },
+    weekRowDivider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: theme.divider,
+      marginLeft: spacing.md + 42,
+    },
     dayRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.sm,
-      borderRadius: radius.md,
-      padding: spacing.sm,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 11,
+      minHeight: 46,
     },
-    dayRowPressed: { opacity: 0.7 },
+    rowPressed: { backgroundColor: theme.surfaceMuted },
     dayPill: {
+      minWidth: 34,
       borderRadius: radius.full,
       paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
+      paddingVertical: 4,
+      alignItems: 'center',
+      justifyContent: 'center',
       backgroundColor: theme.surfaceMuted,
     },
     dayPillCurrent: { backgroundColor: theme.primarySoft },
-    dayPillText: { ...typography.caption, color: theme.textSecondary, fontWeight: '700' },
+    dayPillText: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+    },
     dayPillTextCurrent: { color: theme.primary },
-    dayRowMain: { flex: 1, gap: 2 },
+    dayRowMain: { flex: 1, minWidth: 0, gap: 1 },
     dayRowTitle: { ...typography.subhead, color: theme.textPrimary, fontWeight: '600' },
     dayRowDate: {
       ...typography.caption,
       color: theme.textTertiary,
       fontVariant: ['tabular-nums'],
     },
-    dayRowPreview: { ...typography.caption, color: theme.primary, fontWeight: '700' },
-    cycleActions: { flexDirection: 'row', gap: spacing.sm },
-    emptyText: { ...typography.body, color: theme.textTertiary, textAlign: 'center' },
-    programName: { ...typography.headline, color: theme.textPrimary, marginTop: -spacing.xs },
-    programMeta: { ...typography.footnote, color: theme.textSecondary, marginBottom: spacing.xs },
-    programGoal: { ...typography.footnote, color: theme.accent, fontWeight: '600', marginBottom: spacing.xs, lineHeight: 18 },
-    programDesc: { ...typography.subhead, color: theme.textSecondary, lineHeight: 20 },
-    programActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xs },
+    currentDayBadge: {
+      borderRadius: radius.full,
+      backgroundColor: theme.primarySoft,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+    },
+    currentDayBadgeText: {
+      fontSize: 11,
+      lineHeight: 15,
+      fontWeight: '700',
+      color: theme.primary,
+    },
+    chevron: {
+      fontSize: 20,
+      lineHeight: 22,
+      color: theme.textTertiary,
+      fontWeight: '500',
+      marginLeft: 2,
+    },
+    cycleActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    pillActionPrimary: {
+      flex: 1,
+      minHeight: 44,
+      borderRadius: radius.full,
+      backgroundColor: theme.primarySoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.primaryBorder,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: spacing.md,
+    },
+    pillActionPrimaryText: {
+      ...typography.subhead,
+      color: theme.primary,
+      fontWeight: '700',
+    },
+    pillActionDanger: {
+      flex: 1,
+      minHeight: 44,
+      borderRadius: radius.full,
+      backgroundColor: theme.dangerSoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.dangerBorder,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: spacing.md,
+    },
+    pillActionDangerText: {
+      ...typography.subhead,
+      color: theme.danger,
+      fontWeight: '700',
+    },
+    pillPressed: { opacity: 0.78, transform: [{ scale: 0.98 }] },
+    insetIsland24: {
+      backgroundColor: theme.surface,
+      borderRadius: radius.bento,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.borderLight,
+      shadowColor: theme.shadow,
+      shadowOffset: { width: 0, height: 6 },
+      shadowOpacity: 1,
+      shadowRadius: 18,
+      elevation: 1,
+      overflow: 'hidden',
+    },
+    emptyIsland: {
+      padding: spacing.lg,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    emptyText: { ...typography.subhead, color: theme.textTertiary, textAlign: 'center' },
+    groupedActionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: 14,
+      minHeight: 62,
+    },
+    actionIconBadge: {
+      width: 34,
+      height: 34,
+      borderRadius: radius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    groupedRowContent: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    groupedRowTitle: {
+      ...typography.headline,
+      color: theme.textPrimary,
+    },
+    groupedRowSubtitle: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      lineHeight: 18,
+    },
+    indentedDivider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: theme.divider,
+      marginLeft: spacing.lg,
+    },
+    libraryRow: {
+      paddingBottom: spacing.md,
+    },
+    libraryRowTopPressable: {
+      paddingHorizontal: spacing.lg,
+      paddingTop: spacing.md,
+      paddingBottom: spacing.sm,
+      gap: 4,
+    },
+    libraryRowHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    libraryBadgeRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    sourcePill: {
+      borderRadius: radius.full,
+      backgroundColor: theme.surfaceMuted,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 3,
+    },
+    sourcePillText: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '700',
+    },
+    weeksPill: {
+      borderRadius: radius.full,
+      backgroundColor: theme.primarySoft,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 3,
+    },
+    weeksPillText: {
+      ...typography.caption,
+      color: theme.primary,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+    },
+    programName: { ...typography.headline, color: theme.textPrimary, marginTop: 2 },
+    programMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    programMeta: { ...typography.footnote, color: theme.textSecondary },
+    programGoal: { ...typography.footnote, color: theme.accent, fontWeight: '600', flexShrink: 1 },
+    programDesc: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18, marginTop: 2 },
+    programActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.lg,
+      paddingTop: 2,
+    },
+    activeBadgePill: {
+      borderRadius: radius.full,
+      backgroundColor: theme.successSoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.successBorder,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 6,
+    },
     activeIndicator: {
       ...typography.footnote,
       color: theme.success,
-      fontWeight: '800',
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
+      fontWeight: '700',
     },
   });

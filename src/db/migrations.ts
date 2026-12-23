@@ -6,7 +6,7 @@ import { seedPrograms } from './seedPrograms';
 import { formatLocalDate, getWeekStart, parseLocalDate } from '@/src/lib/date';
 import { scheduleProgramFromDate, setRestDay } from '@/src/repositories/programRepository';
 
-export const CURRENT_SCHEMA_VERSION = 14;
+export const CURRENT_SCHEMA_VERSION = 15;
 
 const ensureColumn = async (db: PowerLogDatabase, tableName: string, columnName: string, alterSql: string): Promise<void> => {
   const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${tableName})`);
@@ -300,6 +300,126 @@ CREATE TABLE IF NOT EXISTS schema_version (
       await db.runAsync('DELETE FROM program_weeks WHERE program_id = ?', [prog.id]);
       await db.runAsync('DELETE FROM current_cycle WHERE program_id = ? AND is_active = 0', [prog.id]);
       await db.runAsync('DELETE FROM programs WHERE id = ?', [prog.id]);
+    }
+  }
+
+  // v14→v15: Convert V2 Cycle and W19 pull-up loads from 90kg-based total system weight
+  // to external added weight.
+  if (fromVersion > 0 && fromVersion < 15) {
+    const v2ProgramName = 'V2 动态三日减脂保强度周期 (W20–W23)';
+
+    await db.runAsync(
+      `UPDATE planned_sets
+       SET target_load = CASE
+             WHEN target_load >= 90 THEN ROUND((target_load - 90) * 4) / 4
+             ELSE target_load
+           END,
+           base_target_load = CASE
+             WHEN base_target_load >= 90 THEN ROUND((base_target_load - 90) * 4) / 4
+             ELSE base_target_load
+           END
+       WHERE planned_exercise_id IN (
+         SELECT pe.id
+         FROM planned_exercises pe
+         INNER JOIN program_days pd ON pd.id = pe.program_day_id
+         INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+         INNER JOIN programs p ON p.id = pw.program_id
+         INNER JOIN exercises e ON e.id = pe.exercise_id
+         WHERE p.name = ?
+           AND LOWER(e.name_en) IN ('pull-up', 'neutral-grip pull-up')
+       )
+         AND (target_load >= 90 OR base_target_load >= 90)`,
+      [v2ProgramName],
+    );
+
+    await db.runAsync(
+      `UPDATE planned_exercises
+       SET target_load = CASE
+             WHEN target_load >= 90 THEN ROUND((target_load - 90) * 4) / 4
+             ELSE target_load
+           END,
+           notes = CASE
+             WHEN notes LIKE '%系统负重约 100–102.5kg（体重 90kg + 外挂 10–12.5kg）%' THEN '外挂 +10–12.5kg ×5–6×2（减载）'
+             WHEN notes LIKE '%外挂 +10–12.5kg ×5–6×2（系统约 100–102.5kg）%' THEN '外挂 +10–12.5kg ×5–6×2（减载）'
+             WHEN notes LIKE '%体重 90kg + 外挂 20kg ×6×3%' THEN '外挂 +20kg ×6×3'
+             ELSE notes
+           END
+       WHERE id IN (
+         SELECT pe.id
+         FROM planned_exercises pe
+         INNER JOIN program_days pd ON pd.id = pe.program_day_id
+         INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+         INNER JOIN programs p ON p.id = pw.program_id
+         INNER JOIN exercises e ON e.id = pe.exercise_id
+         WHERE p.name = ?
+           AND LOWER(e.name_en) IN ('pull-up', 'neutral-grip pull-up')
+       )`,
+      [v2ProgramName],
+    );
+
+    const affectedSessions = await db.getAllAsync<{ id: string; ended_at: string | null }>(
+      `SELECT DISTINCT s.id, s.ended_at
+       FROM workout_sessions s
+       INNER JOIN workout_exercises we ON we.workout_session_id = s.id
+       INNER JOIN workout_sets ws ON ws.workout_exercise_id = we.id
+       INNER JOIN exercises e ON e.id = we.exercise_id
+       WHERE LOWER(e.name_en) IN ('pull-up', 'neutral-grip pull-up')
+         AND (ws.planned_weight >= 90 OR ws.actual_weight >= 90)
+         AND (
+           s.notes LIKE '[Config W19 Day %]%'
+           OR s.program_day_id IN (
+             SELECT pd.id
+             FROM program_days pd
+             INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+             INNER JOIN programs p ON p.id = pw.program_id
+             WHERE p.name = ?
+           )
+         )`,
+      [v2ProgramName],
+    );
+
+    for (const session of affectedSessions) {
+      await db.runAsync(
+        `UPDATE workout_sets
+         SET planned_weight = CASE
+               WHEN planned_weight >= 90 THEN ROUND((planned_weight - 90) * 4) / 4
+               ELSE planned_weight
+             END,
+             actual_weight = CASE
+               WHEN actual_weight >= 90 THEN ROUND((actual_weight - 90) * 4) / 4
+               ELSE actual_weight
+             END,
+             notes = CASE
+               WHEN notes = '系统 110kg（体重 90kg + 外挂 20kg）' THEN '外挂 +20kg'
+               WHEN notes = '体重 90kg + 外挂 17.5kg' THEN '外挂 +17.5kg'
+               WHEN notes = '体重 90kg + 外挂 20kg' THEN '外挂 +20kg'
+               ELSE notes
+             END
+         WHERE workout_exercise_id IN (
+           SELECT we.id
+           FROM workout_exercises we
+           INNER JOIN exercises e ON e.id = we.exercise_id
+           WHERE we.workout_session_id = ?
+             AND LOWER(e.name_en) IN ('pull-up', 'neutral-grip pull-up')
+         )`,
+        [session.id],
+      );
+
+      if (session.ended_at !== null) {
+        await db.runAsync(
+          `UPDATE workout_sessions
+           SET total_volume = COALESCE((
+             SELECT ROUND(SUM(COALESCE(ws.actual_weight, ws.planned_weight, 0) * COALESCE(ws.actual_reps, ws.planned_reps, 0)))
+             FROM workout_exercises we
+             INNER JOIN workout_sets ws ON ws.workout_exercise_id = we.id
+             WHERE we.workout_session_id = workout_sessions.id
+               AND ws.completed = 1
+               AND ws.is_warmup = 0
+           ), 0)
+           WHERE id = ?`,
+          [session.id],
+        );
+      }
     }
   }
 

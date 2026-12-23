@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 
 import { Button } from '@/src/components/ui/Button';
+import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
 import { WorkoutDetailScreen } from '@/src/features/workout/WorkoutDetailScreen';
 import { WorkoutRecordingScreen } from '@/src/features/workout/WorkoutRecordingScreen';
 import { useDatabase } from '@/src/hooks/useDatabase';

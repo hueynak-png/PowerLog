@@ -11,9 +11,9 @@ import {
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Button, Card, GeminiBackdrop, SectionHeader } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, SafeAreaView, ScreenTransition, SectionHeader } from '@/src/components/ui';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import {
   getBackupMeta,
@@ -225,7 +225,8 @@ export function BackupRecoveryScreen() {
 
   return (
     <GeminiBackdrop>
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+      <ScreenTransition variant="push">
+        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       {topNav}
       <ScrollView
         contentContainerStyle={styles.content}
@@ -312,7 +313,8 @@ export function BackupRecoveryScreen() {
           />
         </View>
       </ScrollView>
-    </SafeAreaView>
+        </SafeAreaView>
+      </ScreenTransition>
     </GeminiBackdrop>
   );
 }

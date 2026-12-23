@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, type Href } from 'expo-router';
 
-import { Button, Card, GeminiBackdrop, SectionHeader } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, SafeAreaView, ScreenTransition, SectionHeader } from '@/src/components/ui';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import {
@@ -273,7 +273,8 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
 
   return (
     <GeminiBackdrop>
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+      <ScreenTransition variant="push">
+        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <View style={[styles.navBar, { paddingTop: insets.top }]}>
         <Pressable
           style={styles.backButton}
@@ -475,7 +476,8 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
           )}
         </View>
       </ScrollView>
-    </SafeAreaView>
+        </SafeAreaView>
+      </ScreenTransition>
     </GeminiBackdrop>
   );
 }

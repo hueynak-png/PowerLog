@@ -1,29 +1,38 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type ViewStyle,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import type { Href } from 'expo-router';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
+import Svg, { Path } from 'react-native-svg';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import i18n from '@/src/i18n';
+import { LineChart } from '@/src/components/charts/LineChart';
 import {
+  AnimatedSheet,
   Button,
   Card,
   GeminiBackdrop,
   GeminiGlassCard,
-  GeminiSparkle,
+  ProgressRing,
+  SafeAreaView,
+  ScreenTransition,
+  ScrollCollapseHeader,
   SectionHeader,
+  SegmentedSlider,
+  SlideActionPill,
   TextField,
 } from '@/src/components/ui';
 import {
@@ -73,14 +82,17 @@ import {
 } from '@/src/stores/useActiveWorkoutStore';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { formatLocalDate } from '@/src/lib/date';
+import { triggerHapticSelection } from '@/src/lib/haptics';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 import { commonFoods } from '@/src/data/foodDatabase';
-import {
-  GeminiStrengthPanel,
-  type BigLiftKey,
-  type LiftTrendPoint,
-} from './components/GeminiStrengthPanel';
+
+type BigLiftKey = 'squat' | 'bench' | 'deadlift';
+
+interface LiftTrendPoint {
+  date: string;
+  e1rm: number;
+}
 
 interface TopPlannedLift {
   nameZh: string;
@@ -91,6 +103,29 @@ interface TopPlannedLift {
   targetRepRange: string | null;
   targetLoad: number | null;
   targetRpe: number | null;
+}
+
+const PREVIEW_DEFAULTS: Record<BigLiftKey, number> = {
+  squat: 100,
+  bench: 80,
+  deadlift: 140,
+};
+
+const LIFT_COLORS: Record<BigLiftKey, string> = {
+  squat: '#C82820',
+  bench: '#1A56B8',
+  deadlift: '#D49B1A',
+};
+
+const LIFT_NAMES: Record<BigLiftKey, { zh: string; en: string }> = {
+  squat: { zh: '深蹲', en: 'Squat' },
+  bench: { zh: '卧推', en: 'Bench' },
+  deadlift: { zh: '硬拉', en: 'Deadlift' },
+};
+
+function formatKg(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
 const resolveEquipmentMode = (
@@ -135,25 +170,27 @@ const formatVolume = (volume?: number) => {
   return `${Math.round(volume).toLocaleString()} kg`;
 };
 
-const WEB_PILL_GLASS: ViewStyle | undefined =
-  Platform.OS === 'web'
-    ? ({
-        backdropFilter: 'blur(14px)',
-        WebkitBackdropFilter: 'blur(14px)',
-      } as unknown as ViewStyle)
-    : undefined;
-
 export function HomeDashboard() {
   const { t } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
+  const isWeb = Platform.OS === 'web';
   const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const startWorkoutFromProgram = useActiveWorkoutStore((state) => state.startWorkoutFromProgram);
   const startWorkout = useActiveWorkoutStore((state) => state.startWorkout);
+
+  const [scrollY, setScrollY] = useState(0);
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const nextY = Math.max(0, event.nativeEvent.contentOffset.y);
+    setScrollY((prev) => {
+      const clampedNext = nextY > 80 ? 80 : Math.round(nextY);
+      return prev === clampedNext ? prev : clampedNext;
+    });
+  }, []);
 
   const [recentWorkouts, setRecentWorkouts] = useState<WorkoutSession[]>([]);
   const [latestBodyweight, setLatestBodyweight] = useState<BodyweightEntry | null>(null);
@@ -168,6 +205,7 @@ export function HomeDashboard() {
     deadlift: [],
   });
   const [selectedLift, setSelectedLift] = useState<BigLiftKey>('bench');
+  const [weightOffset, setWeightOffset] = useState(0);
   const [cycle, setCycle] = useState<CurrentCycle | null>(null);
   const [todayProgramDay, setTodayProgramDay] = useState<ProgramDay | null>(null);
   const [showTodayPreview, setShowTodayPreview] = useState(false);
@@ -193,6 +231,10 @@ export function HomeDashboard() {
   const [foodQuantities, setFoodQuantities] = useState<Record<string, number>>({});
   const [showFoodList, setShowFoodList] = useState(false);
   const [nutritionExpanded, setNutritionExpanded] = useState(false);
+
+  useEffect(() => {
+    setWeightOffset(0);
+  }, [selectedLift]);
 
   const todayLabel = useMemo(() => {
     const formatted = new Intl.DateTimeFormat(i18n.language, {
@@ -502,6 +544,14 @@ export function HomeDashboard() {
     [db, router, startWorkout],
   );
 
+  const handleStartTodayWorkout = useCallback(async () => {
+    if (todayProgramDay) {
+      await handleStartProgramWorkout();
+      return;
+    }
+    await handleStartFreeWorkout();
+  }, [todayProgramDay, handleStartProgramWorkout, handleStartFreeWorkout]);
+
   const handleAbandonSession = useCallback(() => {
     if (!db || !activeUnfinishedSession) return;
     const session = activeUnfinishedSession;
@@ -568,7 +618,11 @@ export function HomeDashboard() {
       todayTopLift.targetSets && (todayTopLift.targetReps || todayTopLift.targetRepRange)
         ? `${todayTopLift.targetSets}×${todayTopLift.targetReps ?? todayTopLift.targetRepRange}`
         : null;
-    const loadPart = todayTopLift.targetLoad ? `@ ${todayTopLift.targetLoad}kg` : null;
+    const loadPart = todayTopLift.targetLoad
+      ? todayTopLift.equipmentMode === 'bodyweight'
+        ? `@ +${todayTopLift.targetLoad}kg`
+        : `@ ${todayTopLift.targetLoad}kg`
+      : null;
     const rpePart = todayTopLift.targetRpe ? `RPE ${todayTopLift.targetRpe}` : null;
     return [name, setsReps, loadPart, rpePart].filter(Boolean).join(' ');
   }, [todayTopLift, isZh]);
@@ -581,21 +635,38 @@ export function HomeDashboard() {
   const hasAnyHeroMetric =
     sbdTotal != null || lastWorkout?.totalVolume != null || latestBodyweight != null;
 
-  const dailyInsight = useMemo(() => {
+  const isRestDayActive = Boolean(todayRestDay && !activeUnfinishedSession);
+
+  const heroTitle = useMemo(() => {
+    if (isRestDayActive) {
+      return isZh ? '主动恢复日' : 'Active Recovery Day';
+    }
+    if (todayProgramDay) {
+      return todayProgramDay.title;
+    }
+    return t('home.startTodaysWorkout');
+  }, [isRestDayActive, isZh, t, todayProgramDay]);
+
+  const heroFocusLine = useMemo(() => {
     if (activeUnfinishedSession) {
       return isZh
-        ? '进行中的训练已自动保存，点击下方即可无缝续练。'
-        : 'Your active workout is safely cached locally and ready to resume.';
+        ? `进行中的训练（${formatDate(activeUnfinishedSession.date)}）已本地缓存，向右滑动无缝续练。`
+        : `Active session (${formatDate(activeUnfinishedSession.date)}) cached locally — slide to resume.`;
     }
-    if (!activeUnfinishedSession && todayRestDay) {
-      return isZh
-        ? '今日已设为休息日，专注恢复与蛋白摄入。'
-        : 'Rest day active — prioritize recovery and protein.';
+    if (isRestDayActive) {
+      return (
+        todayRestDay?.reason ||
+        (isZh
+          ? '恢复同样重要，保持日常步数与蛋白摄入。'
+          : 'Recovery is part of progression. Hit your protein and step targets.')
+      );
     }
-    if (todayProgramDay && todayPrescriptionLine) {
-      return isZh
-        ? `第 ${cycle?.currentWeek ?? 1} 周主课焦点：${todayPrescriptionLine}`
-        : `Week ${cycle?.currentWeek ?? 1} focus: ${todayPrescriptionLine}`;
+    if (todayProgramDay) {
+      return (
+        todayPrescriptionLine ||
+        todayProgramDay.mainFocus ||
+        (isZh ? '点击下方课量卡查看今日完整课表' : 'Tap today volume to preview the full session')
+      );
     }
     if (lastWorkout) {
       const diffMs = Math.max(0, Date.now() - new Date(lastWorkout.date).getTime());
@@ -612,15 +683,94 @@ export function HomeDashboard() {
         ? `Logged ${volumeText} today — prioritize recovery and protein.`
         : `${daysAgo}d since your last session (${volumeText}) — primed to lift.`;
     }
-    if (sbdTotal != null) {
-      return isZh
-        ? `当前三大项基准总计 ${sbdTotal} kg，开练即可开始追踪 1RM 曲线。`
-        : `Big-3 baseline total ${sbdTotal} kg — log a session to track your 1RM curve.`;
+    return t('home.jumpIntoLogging');
+  }, [activeUnfinishedSession, isRestDayActive, isZh, lastWorkout, t, todayPrescriptionLine, todayProgramDay, todayRestDay]);
+
+  // Big-3 1RM island computations
+  const baseWeight = liftValues[selectedLift];
+  const effectiveBaseWeight = baseWeight ?? PREVIEW_DEFAULTS[selectedLift];
+  const previewWeight = Math.max(20, Math.round((effectiveBaseWeight + weightOffset) * 4) / 4);
+  const selectedTrend = liftTrends[selectedLift];
+  const selectedLiftColor = LIFT_COLORS[selectedLift];
+  const resetOffsetDisabled = weightOffset === 0;
+
+  const trendDelta = useMemo<number | null>(() => {
+    if (selectedTrend.length < 2) return null;
+    const firstValue = selectedTrend[0]?.e1rm;
+    const lastValue = selectedTrend[selectedTrend.length - 1]?.e1rm;
+    if (
+      firstValue == null ||
+      lastValue == null ||
+      !Number.isFinite(firstValue) ||
+      !Number.isFinite(lastValue)
+    ) {
+      return null;
     }
-    return isZh
-      ? '先录入三大项 1RM 或直接开练，系统将自动推算配片与训练强度。'
-      : 'Set your Big-3 1RMs or jump straight in for automatic plate & RPE tracking.';
-  }, [activeUnfinishedSession, todayRestDay, todayProgramDay, todayPrescriptionLine, cycle, lastWorkout, sbdTotal, isZh]);
+    return lastValue - firstValue;
+  }, [selectedTrend]);
+
+  const selectedTrendChartData = useMemo(
+    () =>
+      selectedTrend.map((point) => ({
+        label: point.date.length >= 10 ? point.date.slice(5) : point.date,
+        value: point.e1rm,
+      })),
+    [selectedTrend],
+  );
+
+  const handleSelectLift = useCallback((nextLift: BigLiftKey) => {
+    triggerHapticSelection();
+    setSelectedLift(nextLift);
+  }, []);
+
+  const handleAdjustWeightOffset = useCallback((delta: number) => {
+    triggerHapticSelection();
+    setWeightOffset((current) => current + delta);
+  }, []);
+
+  const handleResetWeightOffset = useCallback(() => {
+    triggerHapticSelection();
+    setWeightOffset(0);
+  }, []);
+
+  const handleOpenTodayPreview = useCallback(() => {
+    triggerHapticSelection();
+    setShowTodayPreview(true);
+  }, []);
+
+  const liftSegmentOptions = useMemo(
+    () => [
+      { value: 'squat' as BigLiftKey, label: isZh ? LIFT_NAMES.squat.zh : LIFT_NAMES.squat.en },
+      { value: 'bench' as BigLiftKey, label: isZh ? LIFT_NAMES.bench.zh : LIFT_NAMES.bench.en },
+      { value: 'deadlift' as BigLiftKey, label: isZh ? LIFT_NAMES.deadlift.zh : LIFT_NAMES.deadlift.en },
+    ],
+    [isZh],
+  );
+
+  const offsetSubtitle =
+    weightOffset !== 0
+      ? `${weightOffset > 0 ? '+' : ''}${formatKg(weightOffset)}kg`
+      : baseWeight == null
+        ? isZh
+          ? '试算示例'
+          : 'Preview'
+        : undefined;
+
+  const webCardShadow: ViewStyle | undefined = isWeb
+    ? ({
+        boxShadow: isDark
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 12px 32px rgba(0, 0, 0, 0.40)'
+          : '0 8px 24px rgba(15, 23, 42, 0.055), 0 2px 6px rgba(15, 23, 42, 0.03)',
+      } as unknown as ViewStyle)
+    : undefined;
+
+  const webSoftTileShadow: ViewStyle | undefined = isWeb
+    ? ({
+        boxShadow: isDark
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 8px 22px rgba(0, 0, 0, 0.34)'
+          : '0 6px 18px rgba(15, 23, 42, 0.045), 0 1px 4px rgba(15, 23, 42, 0.025)',
+      } as unknown as ViewStyle)
+    : undefined;
 
   if (!db || isLoading) {
     return (
@@ -637,584 +787,814 @@ export function HomeDashboard() {
 
   return (
     <GeminiBackdrop>
-      <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
-        <ScrollView
-          style={styles.scrollView}
-          contentContainerStyle={[styles.content, { paddingBottom: spacing.dockBottomInset + 28 + insets.bottom }]}
-          showsVerticalScrollIndicator={false}
-        >
-          {/* Airy Google/Gemini Daylight Header */}
-          <View style={[styles.hero, { paddingTop: insets.top + spacing.sm }]}>
-            <View style={styles.headerRow}>
-              <Text style={styles.eyebrow}>{todayLabel}</Text>
-              <View style={[styles.offlineBadge, WEB_PILL_GLASS]}>
-                <View style={styles.offlineDot} />
-                <Text style={styles.offlineText}>{t('common.offlineReady')}</Text>
-              </View>
-            </View>
-            <Text style={styles.title}>{t('home.trainingCommandCenter')}</Text>
-            <View style={styles.insightRow}>
-              <GeminiSparkle size={14} />
-              <Text style={styles.subtitle}>{dailyInsight}</Text>
-            </View>
-          </View>
-
-          {/* Active Unfinished Session Banner */}
-          {activeUnfinishedSession && (
-            <GeminiGlassCard iridescent padding={spacing.lg} style={styles.sectionBlock}>
-              <View style={styles.recoveryHeader}>
-                <View style={styles.recoveryTitleRow}>
-                  <View style={styles.liveDot} />
-                  <Text style={styles.recoveryTitle}>{isZh ? '进行中的训练' : 'Active Session'}</Text>
+      <ScreenTransition variant="tab">
+        <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
+          <ScrollView
+            style={styles.scrollView}
+            contentContainerStyle={[
+              styles.content,
+              { paddingBottom: spacing.dockBottomInset + 28 + insets.bottom },
+            ]}
+            onScroll={handleScroll}
+            scrollEventThrottle={16}
+            showsVerticalScrollIndicator={false}
+          >
+            {/* Cloud Sync Banner */}
+            {Platform.OS === 'web' &&
+              !syncBannerDismissed &&
+              (cloudSyncStatus.state === 'remote-update' ||
+                cloudSyncStatus.state === 'conflict' ||
+                cloudSyncStatus.state === 'needs-choice') && (
+                <View style={{ paddingTop: insets.top + spacing.xs }}>
+                  <GeminiGlassCard padding={spacing.md} style={styles.sectionBlock}>
+                    <View style={styles.syncBannerRow}>
+                      <View style={styles.syncBannerCopy}>
+                        <Text style={styles.syncBannerTitle}>
+                          {cloudSyncStatus.state === 'remote-update'
+                            ? isZh
+                              ? '云端有更新的训练记录'
+                              : 'Newer cloud backup available'
+                            : isZh
+                              ? '本机与云端数据存在差异'
+                              : 'Cloud sync conflict'}
+                        </Text>
+                        <Text style={styles.syncBannerSubtitle}>
+                          {cloudSyncStatus.state === 'remote-update'
+                            ? isZh
+                              ? '另一台设备已上传新快照，可一键同步到本机。'
+                              : 'Another device uploaded a newer snapshot. Sync it to this device in one tap.'
+                            : isZh
+                              ? '请前往设置页对比并选择保留版本。'
+                              : 'Go to Settings to compare and choose which version to keep.'}
+                        </Text>
+                      </View>
+                      <View style={styles.syncBannerActions}>
+                        {cloudSyncStatus.state === 'remote-update' ? (
+                          <Button
+                            title={isZh ? '一键拉取' : 'Pull now'}
+                            size="sm"
+                            onPress={handlePullCloudUpdate}
+                            loading={isPullingCloud}
+                            disabled={isPullingCloud}
+                          />
+                        ) : (
+                          <Button
+                            title={isZh ? '前往处理' : 'Resolve'}
+                            size="sm"
+                            onPress={() => router.push('/(tabs)/settings' as Href)}
+                          />
+                        )}
+                        <Button
+                          title={isZh ? '稍后' : 'Later'}
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => setSyncBannerDismissed(true)}
+                        />
+                      </View>
+                    </View>
+                  </GeminiGlassCard>
                 </View>
-                <Text style={styles.recoveryTime}>{formatDate(activeUnfinishedSession.date)}</Text>
-              </View>
-              <Text style={styles.recoveryCopy}>
-                {isZh ? '你有一场未完成的训练，继续还是放弃？' : 'You have an unfinished session. Resume or discard it?'}
-              </Text>
-              <View style={styles.recoveryActions}>
-                <Button
-                  title={isZh ? '继续训练' : 'Resume'}
-                  size="md"
-                  onPress={() => router.push(`/workout/${activeUnfinishedSession.id}` as Href)}
-                  style={styles.recoveryButton}
-                />
-                <Button
-                  title={isZh ? '放弃这次' : 'Discard'}
-                  size="md"
-                  variant="dangerSoft"
-                  onPress={handleAbandonSession}
-                  style={styles.recoveryButton}
-                />
-              </View>
-            </GeminiGlassCard>
-          )}
+              )}
 
-          {/* Cloud Sync Banner */}
-          {Platform.OS === 'web' &&
-            !syncBannerDismissed &&
-            (cloudSyncStatus.state === 'remote-update' ||
-              cloudSyncStatus.state === 'conflict' ||
-              cloudSyncStatus.state === 'needs-choice') && (
-              <GeminiGlassCard padding={spacing.md} style={styles.sectionBlock}>
-                <View style={styles.syncBannerRow}>
-                  <View style={styles.syncBannerCopy}>
-                    <Text style={styles.syncBannerTitle}>
-                      {cloudSyncStatus.state === 'remote-update'
-                        ? isZh
-                          ? '云端有更新的训练记录'
-                          : 'Newer cloud backup available'
-                        : isZh
-                          ? '本机与云端数据存在差异'
-                          : 'Cloud sync conflict'}
-                    </Text>
-                    <Text style={styles.syncBannerSubtitle}>
-                      {cloudSyncStatus.state === 'remote-update'
-                        ? isZh
-                          ? '另一台设备已上传新快照，可一键同步到本机。'
-                          : 'Another device uploaded a newer snapshot. Sync it to this device in one tap.'
-                        : isZh
-                          ? '请前往设置页对比并选择保留版本。'
-                          : 'Go to Settings to compare and choose which version to keep.'}
-                    </Text>
-                  </View>
-                  <View style={styles.syncBannerActions}>
-                    {cloudSyncStatus.state === 'remote-update' ? (
-                      <Button
-                        title={isZh ? '一键拉取' : 'Pull now'}
-                        size="sm"
-                        onPress={handlePullCloudUpdate}
-                        loading={isPullingCloud}
-                        disabled={isPullingCloud}
-                      />
-                    ) : (
-                      <Button
-                        title={isZh ? '前往处理' : 'Resolve'}
-                        size="sm"
-                        onPress={() => router.push('/(tabs)/settings' as Href)}
-                      />
-                    )}
-                    <Button
-                      title={isZh ? '稍后' : 'Later'}
-                      size="sm"
-                      variant="ghost"
-                      onPress={() => setSyncBannerDismissed(true)}
-                    />
-                  </View>
+            {/* Open Editorial Hero Header directly on GeminiBackdrop canvas */}
+            <View
+              style={[
+                styles.heroEditorial,
+                {
+                  paddingTop:
+                    Platform.OS === 'web' &&
+                    !syncBannerDismissed &&
+                    (cloudSyncStatus.state === 'remote-update' ||
+                      cloudSyncStatus.state === 'conflict' ||
+                      cloudSyncStatus.state === 'needs-choice')
+                      ? spacing.xs
+                      : insets.top + spacing.sm,
+                },
+              ]}
+            >
+              <View style={styles.headerRow}>
+                <Text style={styles.eyebrow}>{todayLabel}</Text>
+                <View style={[styles.offlinePill, webSoftTileShadow]}>
+                  <View style={styles.offlineDot} />
+                  <Text style={styles.offlineText}>{t('common.offlineReady')}</Text>
                 </View>
-              </GeminiGlassCard>
-            )}
-
-          {/* Hero Liquid Glass Workout Cockpit */}
-          <GeminiGlassCard iridescent padding={spacing.lg} style={styles.sectionBlock} contentStyle={styles.heroCardContent}>
-            <View style={styles.heroTopRow}>
-              <View style={[styles.geminiPill, WEB_PILL_GLASS]}>
-                <GeminiSparkle size={14} />
-                <Text style={styles.geminiPillText}>
-                  {todayRestDay && !activeUnfinishedSession
-                    ? isZh
-                      ? '今日休息日'
-                      : 'Rest Day'
-                    : todayProgramDay && cycle
-                      ? t('home.programDayTitle', { week: cycle.currentWeek, day: cycle.currentDay })
-                      : isZh
-                        ? '今日训练'
-                        : "Today's Session"}
-                </Text>
               </View>
-              <Pressable
-                onPress={() => router.push('/(tabs)/program' as Href)}
-                style={[styles.cycleChip, WEB_PILL_GLASS]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.cycleChipText}>
-                  {cycle
-                    ? `W${cycle.currentWeek}D${cycle.currentDay} · ${isZh ? '计划' : 'Plan'}`
-                    : isZh
-                      ? '选择计划'
-                      : 'Choose Plan'}
-                </Text>
-              </Pressable>
-            </View>
 
-            {todayRestDay && !activeUnfinishedSession ? (
-              <>
-                <View style={styles.heroCopyBlock}>
-                  <Text style={styles.cardTitle}>{isZh ? '主动恢复日' : 'Active Recovery Day'}</Text>
-                  <Text style={styles.cardText}>
-                    {todayRestDay.reason ||
-                      (isZh
-                        ? '恢复同样重要，保持日常步数与蛋白摄入。'
-                        : 'Recovery is part of progression. Hit your protein and step targets.')}
-                  </Text>
-                </View>
-
-                <View style={styles.heroMetricsStrip}>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '下一练' : 'Next Session'}</Text>
-                    <Text style={styles.heroMiniValue}>
-                      {todayProgramDay?.scheduledDate
-                        ? todayProgramDay.scheduledDate.slice(5)
-                        : cycle
-                          ? `W${cycle.currentWeek}D${cycle.currentDay}`
-                          : '—'}
-                    </Text>
-                  </View>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
-                    <Text style={[styles.heroMiniValue, { color: theme.primary }]}>
-                      {sbdTotal != null ? `${sbdTotal}kg` : '—'}
-                    </Text>
-                  </View>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
-                    <Text style={styles.heroMiniValue}>
-                      {latestBodyweight ? `${latestBodyweight.bodyweight}kg` : '—'}
-                    </Text>
-                  </View>
-                </View>
-
-                <Button
-                  title={isZh ? '取消休息日 · 仍要开练' : 'Cancel Rest Day'}
-                  onPress={() => void handleCancelRestDay()}
-                  variant="secondary"
-                  fullWidth
-                />
-              </>
-            ) : todayProgramDay ? (
-              <>
+              <View style={styles.phaseRow}>
                 <Pressable
-                  onPress={() => setShowTodayPreview(true)}
-                  style={styles.heroCopyBlock}
+                  onPress={() => router.push('/(tabs)/program' as Href)}
+                  style={({ pressed }) => [styles.weekDayPill, pressed && styles.pressed]}
                   accessibilityRole="button"
                 >
-                  <Text style={styles.cardTitle}>{todayProgramDay.title}</Text>
-                  <Text style={styles.cardText}>
-                    {todayPrescriptionLine ||
-                      [
-                        todayProgramDay.mainFocus,
-                        todayProgramDay.estimatedDuration
-                          ? `~${todayProgramDay.estimatedDuration} ${isZh ? '分钟' : 'min'}`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                  </Text>
-                  <Text style={styles.previewLink}>
-                    {isZh ? '查看今日完整课表 ›' : 'Preview full workout ›'}
+                  {activeUnfinishedSession ? <View style={styles.liveDot} /> : null}
+                  <Text style={styles.weekDayPillText}>
+                    {activeUnfinishedSession
+                      ? isZh
+                        ? '进行中的训练'
+                        : 'Active Session'
+                      : isRestDayActive
+                        ? isZh
+                          ? '今日休息日'
+                          : 'Rest Day'
+                        : cycle && todayProgramDay
+                          ? `W${cycle.currentWeek}D${cycle.currentDay}`
+                          : isZh
+                            ? '今日训练'
+                            : "Today's Session"}
                   </Text>
                 </Pressable>
 
-                {todayTopLift?.equipmentMode && todayTopLift.targetLoad && todayTopLift.targetLoad > 0 ? (
-                  <BarbellPlateVisualizer
-                    weightKg={todayTopLift.targetLoad}
-                    equipment={todayTopLift.equipmentMode}
-                    bodyweightKg={latestBodyweight?.bodyweight ?? 90}
-                    title={
-                      isZh
-                        ? `${todayTopLift.nameZh || todayTopLift.nameEn} · 顶组配重`
-                        : `${todayTopLift.nameEn || todayTopLift.nameZh} · Top Load`
-                    }
-                    subtitle={todayTopLift.targetRpe ? `RPE ${todayTopLift.targetRpe}` : undefined}
-                    accentColor={theme.primary}
-                    compact
-                    isZh={isZh}
-                  />
-                ) : null}
-
-                <View style={styles.heroMetricsStrip}>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '预计时长' : 'Duration'}</Text>
-                    <Text style={styles.heroMiniValue}>
-                      {todayProgramDay.estimatedDuration
-                        ? `${todayProgramDay.estimatedDuration}${isZh ? '分' : 'm'}`
-                        : '60分'}
-                    </Text>
-                  </View>
+                {cycle ? (
                   <Pressable
-                    onPress={() => setShowTodayPreview(true)}
-                    style={styles.heroMiniTile}
+                    onPress={() => router.push('/(tabs)/program' as Href)}
+                    style={({ pressed }) => [styles.phaseLink, pressed && styles.pressed]}
                     accessibilityRole="button"
                   >
-                    <Text style={styles.heroMiniLabel}>{isZh ? '今日课量' : 'Today Volume'}</Text>
-                    <Text style={[styles.heroMiniValue, { color: theme.primary }]}>
-                      {todayPlanStats
-                        ? isZh
-                          ? `${todayPlanStats.exerciseCount}项·${todayPlanStats.setCount}组`
-                          : `${todayPlanStats.exerciseCount}ex·${todayPlanStats.setCount}s`
-                        : '—'}
+                    <Text style={styles.phaseText} numberOfLines={1}>
+                      {formatPhaseLabel(cycle.currentPhase, isZh)}
+                      {isZh ? ' · 课表 ›' : ' · Plan ›'}
                     </Text>
                   </Pressable>
-                  <View style={styles.heroMiniTile}>
-                    <Text style={styles.heroMiniLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
-                    <Text style={styles.heroMiniValue}>
-                      {latestBodyweight ? `${latestBodyweight.bodyweight}kg` : '—'}
+                ) : (
+                  <Pressable
+                    onPress={() => router.push('/(tabs)/program' as Href)}
+                    style={({ pressed }) => [styles.phaseLink, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.phaseText}>
+                      {isZh ? '选择训练计划 ›' : 'Choose Plan ›'}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+
+              <Text style={styles.heroTitle}>{heroTitle}</Text>
+              <Text style={styles.heroSubtitle}>{heroFocusLine}</Text>
+            </View>
+
+            {/* Standalone 28px Sculpted Plate Island */}
+            {!isRestDayActive &&
+            todayTopLift?.equipmentMode &&
+            todayTopLift.targetLoad &&
+            todayTopLift.targetLoad > 0 ? (
+              <BarbellPlateVisualizer
+                variant="island"
+                weightKg={todayTopLift.targetLoad}
+                equipment={todayTopLift.equipmentMode}
+                title={
+                  isZh
+                    ? `${todayTopLift.nameZh || todayTopLift.nameEn} · 顶组配重`
+                    : `${todayTopLift.nameEn || todayTopLift.nameZh} · Top Load`
+                }
+                subtitle={todayTopLift.targetRpe ? `RPE ${todayTopLift.targetRpe}` : undefined}
+                accentColor={theme.primary}
+                compact
+                isZh={isZh}
+              />
+            ) : null}
+
+            {/* Asymmetric A3 Organic Bento Row */}
+            {isRestDayActive ? (
+              <View style={styles.bentoRow}>
+                <Pressable
+                  onPress={() => {
+                    if (todayProgramDay) {
+                      handleOpenTodayPreview();
+                    } else {
+                      triggerHapticSelection();
+                      router.push('/(tabs)/program' as Href);
+                    }
+                  }}
+                  style={({ pressed }) => [
+                    styles.bentoLeftIsland,
+                    webCardShadow,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <View style={styles.bentoRingRow}>
+                    <ProgressRing
+                      progress={1}
+                      size={50}
+                      strokeWidth={4.5}
+                      color={theme.success}
+                      trackColor={theme.surfaceMuted}
+                    />
+                    <View style={styles.bentoLeftText}>
+                      <Text style={styles.bentoLabel}>{isZh ? '下一训练日' : 'Next Session'}</Text>
+                      <Text style={styles.bentoBigValue} numberOfLines={1}>
+                        {todayProgramDay?.scheduledDate
+                          ? todayProgramDay.scheduledDate.slice(5)
+                          : cycle
+                            ? `W${cycle.currentWeek}D${cycle.currentDay}`
+                            : '—'}
+                      </Text>
+                      <Text style={styles.bentoActionLink} numberOfLines={1}>
+                        {isZh ? '查看顺延课表 ›' : 'Preview next ›'}
+                      </Text>
+                    </View>
+                  </View>
+                </Pressable>
+
+                <View style={styles.bentoRightStack}>
+                  <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
+                    <Text style={styles.bentoLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
+                    <Text style={[styles.bentoTileValue, { color: theme.primary }]} numberOfLines={1}>
+                      {sbdTotal != null ? `${sbdTotal} kg` : '—'}
+                    </Text>
+                  </View>
+                  <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
+                    <Text style={styles.bentoLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
+                    <Text style={styles.bentoTileValue} numberOfLines={1}>
+                      {latestBodyweight ? `${latestBodyweight.bodyweight} kg` : '—'}
                     </Text>
                   </View>
                 </View>
+              </View>
+            ) : todayProgramDay ? (
+              <View style={styles.bentoRow}>
+                <Pressable
+                  onPress={handleOpenTodayPreview}
+                  style={({ pressed }) => [
+                    styles.bentoLeftIsland,
+                    webCardShadow,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <View style={styles.bentoRingRow}>
+                    <ProgressRing
+                      progress={0.65}
+                      size={50}
+                      strokeWidth={4.5}
+                      color={theme.primary}
+                      trackColor={theme.surfaceMuted}
+                    >
+                      <Text style={styles.ringCenterText}>
+                        {todayPlanStats ? String(todayPlanStats.exerciseCount) : '—'}
+                      </Text>
+                    </ProgressRing>
+                    <View style={styles.bentoLeftText}>
+                      <Text style={styles.bentoLabel}>{isZh ? '今日课量' : 'Today Volume'}</Text>
+                      <Text style={styles.bentoBigValue} numberOfLines={1}>
+                        {todayPlanStats
+                          ? isZh
+                            ? `${todayPlanStats.exerciseCount}项 · ${todayPlanStats.setCount}组`
+                            : `${todayPlanStats.exerciseCount}ex · ${todayPlanStats.setCount}s`
+                          : '—'}
+                      </Text>
+                      <Text style={styles.bentoActionLink} numberOfLines={1}>
+                        {isZh ? '查看课表 ›' : 'Preview plan ›'}
+                      </Text>
+                    </View>
+                  </View>
+                </Pressable>
 
-                <View style={styles.programActions}>
-                  <Button
-                    title={t('home.startProgramDay')}
-                    onPress={() => void handleStartProgramWorkout()}
-                    loading={isStarting}
-                    disabled={isStarting}
-                    fullWidth
-                  />
-                  <View style={styles.secondaryActionRow}>
-                    <Button
-                      title={isZh ? '预览今日课表' : 'Preview Plan'}
-                      onPress={() => setShowTodayPreview(true)}
-                      variant="secondary"
-                      size="sm"
-                      style={styles.secondaryActionBtn}
-                    />
-                    <Button
-                      title={t('home.restDay')}
-                      onPress={handleRestDay}
-                      variant="ghost"
-                      size="sm"
-                      style={styles.secondaryActionBtn}
-                    />
+                <View style={styles.bentoRightStack}>
+                  <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
+                    <Text style={styles.bentoLabel}>{isZh ? '预计时长' : 'Duration'}</Text>
+                    <Text style={styles.bentoTileValue} numberOfLines={1}>
+                      {todayProgramDay.estimatedDuration
+                        ? isZh
+                          ? `${todayProgramDay.estimatedDuration} 分`
+                          : `${todayProgramDay.estimatedDuration} min`
+                        : isZh
+                          ? '55 分'
+                          : '55 min'}
+                    </Text>
+                  </View>
+                  <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
+                    <Text style={styles.bentoLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
+                    <Text style={styles.bentoTileValue} numberOfLines={1}>
+                      {latestBodyweight ? `${latestBodyweight.bodyweight} kg` : '—'}
+                    </Text>
                   </View>
                 </View>
-              </>
+              </View>
+            ) : hasAnyHeroMetric ? (
+              <View style={styles.bentoRow}>
+                <Pressable
+                  onPress={() => {
+                    triggerHapticSelection();
+                    router.push('/(tabs)/settings' as Href);
+                  }}
+                  style={({ pressed }) => [
+                    styles.bentoLeftIsland,
+                    webCardShadow,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <View style={styles.bentoRingRow}>
+                    <ProgressRing
+                      progress={sbdTotal != null ? 0.72 : 0.35}
+                      size={50}
+                      strokeWidth={4.5}
+                      color={theme.primary}
+                      trackColor={theme.surfaceMuted}
+                    />
+                    <View style={styles.bentoLeftText}>
+                      <Text style={styles.bentoLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
+                      <Text style={styles.bentoBigValue} numberOfLines={1}>
+                        {sbdTotal != null ? `${sbdTotal} kg` : '—'}
+                      </Text>
+                      <Text style={styles.bentoActionLink} numberOfLines={1}>
+                        {isZh ? '管理 1RM ›' : 'Manage 1RM ›'}
+                      </Text>
+                    </View>
+                  </View>
+                </Pressable>
+
+                <View style={styles.bentoRightStack}>
+                  <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
+                    <Text style={styles.bentoLabel}>{isZh ? '最近吨位' : 'Last Volume'}</Text>
+                    <Text style={styles.bentoTileValue} numberOfLines={1}>
+                      {lastWorkout?.totalVolume ? `${Math.round(lastWorkout.totalVolume)} kg` : '—'}
+                    </Text>
+                  </View>
+                  <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
+                    <Text style={styles.bentoLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
+                    <Text style={styles.bentoTileValue} numberOfLines={1}>
+                      {latestBodyweight ? `${latestBodyweight.bodyweight} kg` : '—'}
+                    </Text>
+                  </View>
+                </View>
+              </View>
             ) : (
-              <>
-                <View style={styles.heroCopyBlock}>
-                  <Text style={styles.cardTitle}>{t('home.startTodaysWorkout')}</Text>
-                  <Text style={styles.cardText}>{t('home.jumpIntoLogging')}</Text>
+              <Pressable
+                onPress={() => router.push('/(tabs)/settings' as Href)}
+                style={({ pressed }) => [styles.setupPromptBanner, webSoftTileShadow, pressed && styles.pressed]}
+                accessibilityRole="button"
+              >
+                <Text style={styles.setupPromptText} numberOfLines={1}>
+                  {isZh ? '录入三大项 1RM，解锁实时配片' : 'Set Big-3 1RMs for live plate math'}
+                </Text>
+                <Text style={styles.setupPromptAction}>{isZh ? '去设置 ›' : 'Setup ›'}</Text>
+              </Pressable>
+            )}
+
+            {/* Primary Slide-to-Start / Slide-to-Resume / Rest Day CTA Row */}
+            {isRestDayActive ? (
+              <Button
+                title={isZh ? '取消休息日 · 仍要开练' : 'Cancel Rest Day'}
+                onPress={() => void handleCancelRestDay()}
+                variant="secondary"
+                fullWidth
+              />
+            ) : activeUnfinishedSession ? (
+              <View style={styles.heroActionRow}>
+                <SlideActionPill
+                  label={isZh ? '向右滑动继续训练 ››' : 'Slide to resume ››'}
+                  confirmLabel={isZh ? '正在恢复训练…' : 'Resuming workout…'}
+                  onConfirm={() => router.push(`/workout/${activeUnfinishedSession.id}` as Href)}
+                  style={styles.slideActionFlex}
+                />
+                <Pressable
+                  onPress={handleAbandonSession}
+                  style={({ pressed }) => [
+                    styles.restPillButton,
+                    styles.discardPillButton,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={isZh ? '放弃这次训练' : 'Discard session'}
+                >
+                  <Text style={styles.discardPillText}>{isZh ? '放弃' : 'Discard'}</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View style={styles.heroActionRow}>
+                <SlideActionPill
+                  label={isZh ? '向右滑动开始训练 ››' : 'Slide to start workout ››'}
+                  confirmLabel={isZh ? '正在进入训练…' : 'Starting workout…'}
+                  onConfirm={handleStartTodayWorkout}
+                  loading={isStarting}
+                  disabled={isStarting}
+                  style={styles.slideActionFlex}
+                />
+                <Pressable
+                  onPress={handleRestDay}
+                  style={({ pressed }) => [
+                    styles.restPillButton,
+                    webSoftTileShadow,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('home.restDay')}
+                >
+                  <Text style={styles.restPillText}>{t('home.restDay')}</Text>
+                </Pressable>
+              </View>
+            )}
+
+            {/* Clean 28px Floating Island: Big-3 1RM + Smooth Sparkline + SegmentedSlider + Plate Well */}
+            <GeminiGlassCard padding={18} style={styles.sectionBlock} contentStyle={styles.strengthContent}>
+              <View style={styles.strengthHeaderRow}>
+                <View style={styles.strengthHeaderLeft}>
+                  <Text style={styles.strengthLabel} numberOfLines={1}>
+                    {isZh
+                      ? `${LIFT_NAMES[selectedLift].zh}预估 1RM`
+                      : `${LIFT_NAMES[selectedLift].en} Est. 1RM`}
+                  </Text>
+                  <View style={styles.strengthValueRow}>
+                    <Text
+                      style={[
+                        styles.strengthHeroValue,
+                        baseWeight == null && styles.strengthHeroValueEmpty,
+                        { color: baseWeight == null ? theme.textSecondary : theme.textPrimary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {baseWeight == null
+                        ? isZh
+                          ? '未设定 1RM'
+                          : '1RM Not Set'
+                        : `${formatKg(baseWeight)} kg`}
+                    </Text>
+
+                    {trendDelta != null ? (
+                      <View
+                        style={[
+                          styles.trendPill,
+                          trendDelta > 0
+                            ? { backgroundColor: theme.successSoft, borderColor: theme.successBorder }
+                            : { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.trendText,
+                            { color: trendDelta > 0 ? theme.success : theme.textSecondary },
+                          ]}
+                        >
+                          {`${trendDelta > 0 ? '+' : ''}${trendDelta.toFixed(1)} kg`}
+                        </Text>
+                      </View>
+                    ) : baseWeight != null ? (
+                      <View
+                        style={[
+                          styles.trendPill,
+                          { backgroundColor: theme.primarySoft, borderColor: theme.primaryBorder },
+                        ]}
+                      >
+                        <Text style={[styles.trendText, { color: theme.primary }]}>
+                          {isZh ? '当前基准' : 'Baseline'}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
                 </View>
 
-                {hasAnyHeroMetric ? (
-                  <View style={styles.heroMetricsStrip}>
-                    <View style={styles.heroMiniTile}>
-                      <Text style={styles.heroMiniLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
-                      <Text style={[styles.heroMiniValue, { color: theme.primary }]}>
-                        {sbdTotal != null ? `${sbdTotal}kg` : '—'}
-                      </Text>
-                    </View>
-                    <View style={styles.heroMiniTile}>
-                      <Text style={styles.heroMiniLabel}>{isZh ? '最近吨位' : 'Last Volume'}</Text>
-                      <Text style={styles.heroMiniValue}>
-                        {lastWorkout?.totalVolume ? `${Math.round(lastWorkout.totalVolume)}kg` : '—'}
-                      </Text>
-                    </View>
-                    <View style={styles.heroMiniTile}>
-                      <Text style={styles.heroMiniLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
-                      <Text style={styles.heroMiniValue}>
-                        {latestBodyweight ? `${latestBodyweight.bodyweight}kg` : '—'}
-                      </Text>
-                    </View>
+                {sbdTotal != null ? (
+                  <View style={styles.sbdTotalPill}>
+                    <Text style={styles.sbdTotalText} numberOfLines={1}>
+                      {isZh ? '总计 ' : 'Total '}
+                      <Text style={styles.sbdTotalValue}>{`${formatKg(sbdTotal)} kg`}</Text>
+                    </Text>
                   </View>
                 ) : (
                   <Pressable
                     onPress={() => router.push('/(tabs)/settings' as Href)}
-                    style={({ pressed }) => [styles.setupPromptBanner, pressed && styles.pressed]}
+                    style={({ pressed }) => [styles.configureMaxPill, pressed && styles.pressed]}
                     accessibilityRole="button"
                   >
-                    <View style={styles.setupPromptLeft}>
-                      <GeminiSparkle size={14} />
-                      <Text style={styles.setupPromptText} numberOfLines={1}>
-                        {isZh ? '录入三大项 1RM，解锁实时配片' : 'Set Big-3 1RMs for live plate math'}
-                      </Text>
-                    </View>
-                    <Text style={styles.setupPromptAction}>{isZh ? '去设置 ›' : 'Setup ›'}</Text>
+                    <Text style={styles.configureMaxText}>
+                      {isZh ? '录入 1RM ›' : 'Set 1RM ›'}
+                    </Text>
                   </Pressable>
                 )}
+              </View>
 
-                <Button
-                  title={t('home.startWorkout')}
-                  onPress={() => void handleStartFreeWorkout()}
-                  loading={isStarting}
-                  disabled={isStarting}
-                  fullWidth
+              {/* Interactive Bezier 1RM trend LineChart */}
+              <View style={styles.sparklineWrap}>
+                <LineChart
+                  title={
+                    isZh
+                      ? `${LIFT_NAMES[selectedLift].zh} 1RM 走势`
+                      : `${LIFT_NAMES[selectedLift].en} 1RM Trend`
+                  }
+                  data={selectedTrendChartData}
+                  color={selectedLiftColor}
+                  height={128}
+                  unit="kg"
+                  emptyMessage={
+                    isZh
+                      ? '完成含主项 RPE 的训练组后，自动绘制 1RM 走势曲线。'
+                      : 'Log main-lift sets with RPE to plot your 1RM trend.'
+                  }
                 />
-              </>
-            )}
-          </GeminiGlassCard>
+              </View>
 
-          {/* Interactive Gemini Strength Curve + Live IPF Barbell Plate Visualizer */}
-          <GeminiStrengthPanel
-            liftValues={liftValues}
-            liftTrends={liftTrends}
-            selectedLift={selectedLift}
-            onSelectLift={setSelectedLift}
-            onConfigureMaxes={() => router.push('/(tabs)/settings' as Href)}
-            isZh={isZh}
-          />
+              {/* Sliding full-pill SegmentedSlider for Squat / Bench / Deadlift */}
+              <SegmentedSlider
+                options={liftSegmentOptions}
+                value={selectedLift}
+                onChange={handleSelectLift}
+                testID="big3-lift-slider"
+              />
 
-          {/* Gemini Intelligence & Recovery Capsules */}
-          <View style={styles.quickGrid}>
-            <Pressable
-              onPress={() => router.push('/review')}
-              style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
-              accessibilityRole="button"
-            >
-              <GeminiGlassCard padding={spacing.md} contentStyle={styles.quickCardInner}>
-                <View style={styles.quickHeaderRow}>
-                  <View style={[styles.quickIconBadge, { backgroundColor: theme.primarySoft }]}>
-                    <GeminiSparkle size={16} />
-                  </View>
-                  <Text style={styles.quickArrow}>↗</Text>
-                </View>
-                <Text style={styles.quickLabel}>{t('home.weeklyReview')}</Text>
-                <Text style={styles.quickCopy} numberOfLines={2}>
-                  {t('home.aiTrainingRecap')}
-                </Text>
-              </GeminiGlassCard>
-            </Pressable>
+              {/* Recessed Plate Well + quick +/-2.5kg controls */}
+              <View style={styles.plateSection}>
+                <BarbellPlateVisualizer
+                  variant="well"
+                  weightKg={previewWeight}
+                  title={isZh ? '实时 IPF 杠铃配片' : 'Live IPF Plate Load'}
+                  subtitle={offsetSubtitle}
+                  accentColor={selectedLiftColor}
+                  compact
+                  isZh={isZh}
+                />
 
-            <Pressable
-              onPress={() => router.push('/recovery?from=home' as Href)}
-              style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
-              accessibilityRole="button"
-            >
-              <GeminiGlassCard padding={spacing.md} contentStyle={styles.quickCardInner}>
-                <View style={styles.quickHeaderRow}>
-                  <View style={[styles.quickIconBadge, { backgroundColor: theme.successSoft }]}>
-                    <View style={[styles.recoveryPulseDot, { backgroundColor: theme.success }]} />
-                  </View>
-                  <Text style={styles.quickArrow}>↗</Text>
-                </View>
-                <Text style={styles.quickLabel}>{isZh ? '恢复与备份' : 'Recovery & Backup'}</Text>
-                <Text style={styles.quickCopy} numberOfLines={2}>
-                  {cycle
-                    ? isZh
-                      ? `第 ${cycle.currentWeek} 周 · 第 ${cycle.currentDay} 天 · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
-                      : `Week ${cycle.currentWeek} · Day ${cycle.currentDay} · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
-                    : isZh
-                      ? '云端快照与状态保护'
-                      : 'Cloud snapshots & data safety'}
-                </Text>
-              </GeminiGlassCard>
-            </Pressable>
-          </View>
+                <View style={styles.offsetRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={isZh ? '减少 2.5 公斤' : 'Decrease by 2.5 kg'}
+                    onPress={() => handleAdjustWeightOffset(-2.5)}
+                    style={({ pressed }) => [styles.offsetButton, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.offsetText}>-2.5 kg</Text>
+                  </Pressable>
 
-          {/* Recent Workout */}
-          <SectionHeader title={t('home.recentWorkout')} subtitle={t('home.latestCompletedSession')} />
-          <Card style={styles.card} variant="glass">
-            {lastWorkout ? (
-              <View style={styles.summaryGrid}>
-                <View style={styles.summaryItem}>
-                  <Text style={styles.summaryLabel}>{t('common.date')}</Text>
-                  <Text style={styles.summaryValue}>{formatDate(lastWorkout.date)}</Text>
-                </View>
-                <View style={styles.summaryItem}>
-                  <Text style={styles.summaryLabel}>{t('common.duration')}</Text>
-                  <Text style={styles.summaryValue}>{formatDuration(lastWorkout.durationSeconds)}</Text>
-                </View>
-                <View style={styles.summaryItem}>
-                  <Text style={styles.summaryLabel}>{t('common.volume')}</Text>
-                  <Text style={styles.summaryValue}>{formatVolume(lastWorkout.totalVolume)}</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: resetOffsetDisabled }}
+                    accessibilityLabel={isZh ? '重置重量偏移' : 'Reset weight offset'}
+                    disabled={resetOffsetDisabled}
+                    onPress={handleResetWeightOffset}
+                    style={({ pressed }) => [
+                      styles.offsetButton,
+                      resetOffsetDisabled ? styles.offsetButtonDisabled : styles.offsetButtonPrimary,
+                      pressed && !resetOffsetDisabled && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.offsetText,
+                        { color: resetOffsetDisabled ? theme.disabledText : theme.primary },
+                      ]}
+                    >
+                      {isZh ? '重置' : 'Reset'}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={isZh ? '增加 2.5 公斤' : 'Increase by 2.5 kg'}
+                    onPress={() => handleAdjustWeightOffset(2.5)}
+                    style={({ pressed }) => [styles.offsetButton, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.offsetText}>+2.5 kg</Text>
+                  </Pressable>
                 </View>
               </View>
-            ) : (
-              <Text style={styles.emptyText}>{t('common.noWorkouts')}</Text>
-            )}
-          </Card>
+            </GeminiGlassCard>
 
-          {/* Collapsible Today's Nutrition Capsule */}
-          <Card style={styles.card} variant="glass" padding={spacing.md}>
-            <Pressable
-              onPress={() => setNutritionExpanded((prev) => !prev)}
-              style={styles.nutritionCapsuleHeader}
-              accessibilityRole="button"
-            >
-              <View style={styles.nutritionCapsuleLeft}>
-                <Text style={styles.nutritionCapsuleTitle}>{t('home.todaysNutrition')}</Text>
-                <Text style={styles.nutritionCapsuleSummary} numberOfLines={1}>
-                  {foodTotals.calories > 0 || selectedTags.length > 0
-                    ? `${foodTotals.calories} kcal · ${t('home.protein')} ${foodTotals.protein}g${
-                        selectedTags.length > 0 ? ` · ${selectedTags.slice(0, 2).join(' / ')}` : ''
-                      }`
-                    : isZh
-                      ? '点击记录今日饮食与身体状态标签'
-                      : 'Tap to log meals, protein & status tags'}
-                </Text>
-              </View>
-              <View style={styles.nutritionTogglePill}>
-                <Text style={styles.nutritionToggleText}>
-                  {nutritionExpanded ? (isZh ? '收起 ▴' : 'Hide ▴') : isZh ? '记录 ▾' : 'Log ▾'}
-                </Text>
-              </View>
-            </Pressable>
+            {/* Quick Links: AI Weekly Review & Recovery/Backup */}
+            <View style={styles.quickGrid}>
+              <Pressable
+                onPress={() => router.push('/review')}
+                style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
+                accessibilityRole="button"
+              >
+                <GeminiGlassCard padding={spacing.md} contentStyle={styles.quickCardInner}>
+                  <View style={styles.quickHeaderRow}>
+                    <View style={[styles.quickIconBadge, { backgroundColor: theme.primarySoft }]}>
+                      <Svg width={16} height={16} viewBox="0 0 16 16" fill="none">
+                        <Path
+                          d="M2.5 11.5L6 8L8.8 10.4L13.5 4.8"
+                          stroke={theme.primary}
+                          strokeWidth={1.8}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <Path
+                          d="M10.8 4.8H13.5V7.5"
+                          stroke={theme.primary}
+                          strokeWidth={1.8}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </Svg>
+                    </View>
+                    <Text style={styles.quickArrow}>↗</Text>
+                  </View>
+                  <Text style={styles.quickLabel}>{t('home.weeklyReview')}</Text>
+                  <Text style={styles.quickCopy} numberOfLines={2}>
+                    {t('home.aiTrainingRecap')}
+                  </Text>
+                </GeminiGlassCard>
+              </Pressable>
 
-            {nutritionExpanded ? (
-              <View style={styles.nutritionExpandedBody}>
-                <View style={styles.macroRow}>
-                  <View style={styles.macroItem}>
-                    <Text style={styles.macroValue}>{foodTotals.calories}</Text>
-                    <Text style={styles.macroLabel}>{t('settingsExtras.kcal')}</Text>
+              <Pressable
+                onPress={() => router.push('/recovery?from=home' as Href)}
+                style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
+                accessibilityRole="button"
+              >
+                <GeminiGlassCard padding={spacing.md} contentStyle={styles.quickCardInner}>
+                  <View style={styles.quickHeaderRow}>
+                    <View style={[styles.quickIconBadge, { backgroundColor: theme.successSoft }]}>
+                      <View style={[styles.recoveryPulseDot, { backgroundColor: theme.success }]} />
+                    </View>
+                    <Text style={styles.quickArrow}>↗</Text>
                   </View>
-                  <View style={styles.macroItem}>
-                    <Text style={[styles.macroValue, { color: theme.primary }]}>{`${foodTotals.protein}g`}</Text>
-                    <Text style={styles.macroLabel}>{t('home.protein')}</Text>
+                  <Text style={styles.quickLabel}>{isZh ? '恢复与备份' : 'Recovery & Backup'}</Text>
+                  <Text style={styles.quickCopy} numberOfLines={2}>
+                    {cycle
+                      ? isZh
+                        ? `第 ${cycle.currentWeek} 周 · 第 ${cycle.currentDay} 天 · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
+                        : `Week ${cycle.currentWeek} · Day ${cycle.currentDay} · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
+                      : isZh
+                        ? '云端快照与状态保护'
+                        : 'Cloud snapshots & data safety'}
+                  </Text>
+                </GeminiGlassCard>
+              </Pressable>
+            </View>
+
+            {/* Recent Workout */}
+            <SectionHeader title={t('home.recentWorkout')} subtitle={t('home.latestCompletedSession')} />
+            <Card style={styles.card} variant="glass">
+              {lastWorkout ? (
+                <View style={styles.summaryGrid}>
+                  <View style={styles.summaryItem}>
+                    <Text style={styles.summaryLabel}>{t('common.date')}</Text>
+                    <Text style={styles.summaryValue}>{formatDate(lastWorkout.date)}</Text>
                   </View>
-                  <View style={styles.macroItem}>
-                    <Text style={[styles.macroValue, { color: theme.warning }]}>{`${foodTotals.carbs}g`}</Text>
-                    <Text style={styles.macroLabel}>{t('home.carbs')}</Text>
+                  <View style={styles.summaryItem}>
+                    <Text style={styles.summaryLabel}>{t('common.duration')}</Text>
+                    <Text style={styles.summaryValue}>{formatDuration(lastWorkout.durationSeconds)}</Text>
                   </View>
-                  <View style={styles.macroItem}>
-                    <Text style={[styles.macroValue, { color: theme.danger }]}>{`${foodTotals.fat}g`}</Text>
-                    <Text style={styles.macroLabel}>{t('home.fat')}</Text>
+                  <View style={styles.summaryItem}>
+                    <Text style={styles.summaryLabel}>{t('common.volume')}</Text>
+                    <Text style={styles.summaryValue}>{formatVolume(lastWorkout.totalVolume)}</Text>
                   </View>
                 </View>
+              ) : (
+                <Text style={styles.emptyText}>{t('common.noWorkouts')}</Text>
+              )}
+            </Card>
 
-                {selectedFoods.length > 0 && (
-                  <View style={styles.foodList}>
-                    {selectedFoods.map((id) => {
-                      const food = commonFoods.find((f) => f.id === id);
-                      if (!food) return null;
-                      const qty = foodQuantities[id] ?? 1;
-                      return (
-                        <View key={id} style={styles.foodRow}>
-                          <Text style={styles.foodName}>
-                            {food.nameZh} {food.serving}
-                          </Text>
-                          <View style={styles.foodQtyRow}>
-                            <Pressable onPress={() => setFoodQty(id, qty - 0.5)} style={styles.qtyBtn}>
-                              <Text style={styles.qtyBtnText}>−</Text>
-                            </Pressable>
-                            <Text style={styles.qtyValue}>{qty}</Text>
-                            <Pressable onPress={() => setFoodQty(id, qty + 0.5)} style={styles.qtyBtn}>
-                              <Text style={styles.qtyBtnText}>+</Text>
+            {/* Collapsible Today's Nutrition Capsule */}
+            <Card style={styles.card} variant="glass" padding={spacing.md}>
+              <Pressable
+                onPress={() => setNutritionExpanded((prev) => !prev)}
+                style={styles.nutritionCapsuleHeader}
+                accessibilityRole="button"
+              >
+                <View style={styles.nutritionCapsuleLeft}>
+                  <Text style={styles.nutritionCapsuleTitle}>{t('home.todaysNutrition')}</Text>
+                  <Text style={styles.nutritionCapsuleSummary} numberOfLines={1}>
+                    {foodTotals.calories > 0 || selectedTags.length > 0
+                      ? `${foodTotals.calories} kcal · ${t('home.protein')} ${foodTotals.protein}g${
+                          selectedTags.length > 0 ? ` · ${selectedTags.slice(0, 2).join(' / ')}` : ''
+                        }`
+                      : isZh
+                        ? '点击记录今日饮食与身体状态标签'
+                        : 'Tap to log meals, protein & status tags'}
+                  </Text>
+                </View>
+                <View style={styles.nutritionTogglePill}>
+                  <Text style={styles.nutritionToggleText}>
+                    {nutritionExpanded ? (isZh ? '收起 ▴' : 'Hide ▴') : isZh ? '记录 ▾' : 'Log ▾'}
+                  </Text>
+                </View>
+              </Pressable>
+
+              {nutritionExpanded ? (
+                <View style={styles.nutritionExpandedBody}>
+                  <View style={styles.macroRow}>
+                    <View style={styles.macroItem}>
+                      <Text style={styles.macroValue}>{foodTotals.calories}</Text>
+                      <Text style={styles.macroLabel}>{t('settingsExtras.kcal')}</Text>
+                    </View>
+                    <View style={styles.macroItem}>
+                      <Text style={[styles.macroValue, { color: theme.primary }]}>{`${foodTotals.protein}g`}</Text>
+                      <Text style={styles.macroLabel}>{t('home.protein')}</Text>
+                    </View>
+                    <View style={styles.macroItem}>
+                      <Text style={[styles.macroValue, { color: theme.warning }]}>{`${foodTotals.carbs}g`}</Text>
+                      <Text style={styles.macroLabel}>{t('home.carbs')}</Text>
+                    </View>
+                    <View style={styles.macroItem}>
+                      <Text style={[styles.macroValue, { color: theme.danger }]}>{`${foodTotals.fat}g`}</Text>
+                      <Text style={styles.macroLabel}>{t('home.fat')}</Text>
+                    </View>
+                  </View>
+
+                  {selectedFoods.length > 0 && (
+                    <View style={styles.foodList}>
+                      {selectedFoods.map((id) => {
+                        const food = commonFoods.find((f) => f.id === id);
+                        if (!food) return null;
+                        const qty = foodQuantities[id] ?? 1;
+                        return (
+                          <View key={id} style={styles.foodRow}>
+                            <Text style={styles.foodName}>
+                              {food.nameZh} {food.serving}
+                            </Text>
+                            <View style={styles.foodQtyRow}>
+                              <Pressable onPress={() => setFoodQty(id, qty - 0.5)} style={styles.qtyBtn}>
+                                <Text style={styles.qtyBtnText}>−</Text>
+                              </Pressable>
+                              <Text style={styles.qtyValue}>{qty}</Text>
+                              <Pressable onPress={() => setFoodQty(id, qty + 0.5)} style={styles.qtyBtn}>
+                                <Text style={styles.qtyBtnText}>+</Text>
+                              </Pressable>
+                            </View>
+                            <Text style={styles.foodKcal}>{Math.round(food.calories * qty)}kcal</Text>
+                            <Pressable onPress={() => removeFood(id)} style={styles.foodRemove}>
+                              <Text style={styles.foodRemoveText}>×</Text>
                             </Pressable>
                           </View>
-                          <Text style={styles.foodKcal}>{Math.round(food.calories * qty)}kcal</Text>
-                          <Pressable onPress={() => removeFood(id)} style={styles.foodRemove}>
-                            <Text style={styles.foodRemoveText}>×</Text>
-                          </Pressable>
-                        </View>
-                      );
-                    })}
-                  </View>
-                )}
+                        );
+                      })}
+                    </View>
+                  )}
 
-                <Pressable onPress={() => setShowFoodList(!showFoodList)} style={styles.addFoodBtn}>
-                  <Text style={styles.addFoodText}>{t('home.addFood')}</Text>
-                </Pressable>
+                  <Pressable onPress={() => setShowFoodList(!showFoodList)} style={styles.addFoodBtn}>
+                    <Text style={styles.addFoodText}>{t('home.addFood')}</Text>
+                  </Pressable>
 
-                <Text style={styles.cardText}>{t('home.statusTags')}</Text>
-                <View style={styles.tagsRow}>
-                  {NUTRITION_STATUS_OPTIONS.map((tag) => (
-                    <Pressable
-                      key={tag}
-                      onPress={() => toggleTag(tag)}
-                      style={[styles.tag, selectedTags.includes(tag) && styles.tagSelected]}
-                    >
-                      <Text style={[styles.tagText, selectedTags.includes(tag) && styles.tagTextSelected]}>{tag}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <TextField
-                  label={t('common.notes')}
-                  value={nutritionNotes}
-                  onChangeText={setNutritionNotes}
-                  placeholder={t('home.notesPlaceholder')}
-                  multiline
-                />
-                {aiTags.length > 0 && (
-                  <View style={styles.aiTagsRow}>
-                    <GeminiSparkle size={12} />
-                    <Text style={styles.aiTagsLabel}>{t('home.aiTags')}</Text>
-                    {aiTags.map((tag) => (
-                      <Text key={tag} style={styles.aiTag}>
-                        {tag}
-                      </Text>
+                  <Text style={styles.cardText}>{t('home.statusTags')}</Text>
+                  <View style={styles.tagsRow}>
+                    {NUTRITION_STATUS_OPTIONS.map((tag) => (
+                      <Pressable
+                        key={tag}
+                        onPress={() => toggleTag(tag)}
+                        style={[styles.tag, selectedTags.includes(tag) && styles.tagSelected]}
+                      >
+                        <Text style={[styles.tagText, selectedTags.includes(tag) && styles.tagTextSelected]}>{tag}</Text>
+                      </Pressable>
                     ))}
                   </View>
-                )}
-                <Button title={t('home.saveNutrition')} onPress={handleSaveNutrition} loading={isSavingNutrition} size="md" />
-              </View>
-            ) : null}
-
-            <Modal
-              visible={showFoodList}
-              animationType="slide"
-              presentationStyle="pageSheet"
-              onRequestClose={() => setShowFoodList(false)}
-            >
-              <SafeAreaView style={styles.modalContainer} edges={['top', 'bottom']}>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>{isZh ? '添加食物' : 'Add Food'}</Text>
-                  <Pressable onPress={() => setShowFoodList(false)} style={styles.modalDoneButton}>
-                    <Text style={styles.modalDoneText}>{isZh ? '完成' : 'Done'}</Text>
-                  </Pressable>
-                </View>
-                <View style={styles.modalSearchWrap}>
                   <TextField
-                    label={t('home.searchFoods')}
-                    value={foodSearch}
-                    onChangeText={setFoodSearch}
-                    placeholder={t('home.foodSearchPlaceholder')}
+                    label={t('common.notes')}
+                    value={nutritionNotes}
+                    onChangeText={setNutritionNotes}
+                    placeholder={t('home.notesPlaceholder')}
+                    multiline
                   />
+                  {aiTags.length > 0 && (
+                    <View style={styles.aiTagsRow}>
+                      <Text style={styles.aiTagsLabel}>{t('home.aiTags')}</Text>
+                      {aiTags.map((tag) => (
+                        <Text key={tag} style={styles.aiTag}>
+                          {tag}
+                        </Text>
+                      ))}
+                    </View>
+                  )}
+                  <Button title={t('home.saveNutrition')} onPress={handleSaveNutrition} loading={isSavingNutrition} size="md" />
                 </View>
-                <ScrollView
-                  style={styles.modalList}
-                  contentContainerStyle={styles.modalListContent}
-                  keyboardShouldPersistTaps="handled"
-                  showsVerticalScrollIndicator={false}
-                >
-                  {filteredFoods.map((food) => (
-                    <Pressable key={food.id} onPress={() => addFood(food.id)} style={styles.foodPickerItem}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.foodPickerName}>
-                          {food.nameZh} · {food.nameEn}
-                        </Text>
-                        <Text style={styles.foodPickerMeta}>
-                          {food.serving} · {food.calories}kcal · P{food.protein} C{food.carbs} F{food.fat}
-                        </Text>
-                      </View>
-                      <Text style={styles.foodPickerAdd}>+</Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-              </SafeAreaView>
-            </Modal>
-          </Card>
+              ) : null}
+            </Card>
+          </ScrollView>
+          <ScrollCollapseHeader title={isZh ? '训练指挥中心' : 'Command Center'} scrollY={scrollY} />
+        </SafeAreaView>
+      </ScreenTransition>
+
+      <AnimatedSheet
+        visible={showFoodList}
+        onClose={() => setShowFoodList(false)}
+        maxHeight="86%"
+        contentStyle={styles.sheetContainer}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>{isZh ? '添加食物' : 'Add Food'}</Text>
+          <Pressable onPress={() => setShowFoodList(false)} style={styles.sheetDoneButton}>
+            <Text style={styles.sheetDoneText}>{isZh ? '完成' : 'Done'}</Text>
+          </Pressable>
+        </View>
+        <View style={styles.sheetSearchWrap}>
+          <TextField
+            label={t('home.searchFoods')}
+            value={foodSearch}
+            onChangeText={setFoodSearch}
+            placeholder={t('home.foodSearchPlaceholder')}
+          />
+        </View>
+        <ScrollView
+          style={styles.sheetList}
+          contentContainerStyle={[styles.sheetListContent, { paddingBottom: Math.max(insets.bottom, 20) + 12 }]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {filteredFoods.map((food) => (
+            <Pressable key={food.id} onPress={() => addFood(food.id)} style={styles.foodPickerItem}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.foodPickerName}>
+                  {food.nameZh} · {food.nameEn}
+                </Text>
+                <Text style={styles.foodPickerMeta}>
+                  {food.serving} · {food.calories}kcal · P{food.protein} C{food.carbs} F{food.fat}
+                </Text>
+              </View>
+              <Text style={styles.foodPickerAdd}>+</Text>
+            </Pressable>
+          ))}
         </ScrollView>
-      </SafeAreaView>
+      </AnimatedSheet>
+
       <ProgramDayPreviewModal
         visible={showTodayPreview}
         db={db}
@@ -1255,31 +1635,37 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       ...typography.subhead,
       color: theme.textSecondary,
     },
-    hero: {
-      paddingBottom: spacing.xs,
+    heroEditorial: {
+      gap: 6,
+      paddingBottom: 2,
     },
     headerRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: spacing.sm,
-      marginBottom: spacing.xs,
+      marginBottom: 4,
     },
     eyebrow: {
       ...typography.footnote,
       fontWeight: '600',
       color: theme.textSecondary,
     },
-    offlineBadge: {
+    offlinePill: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
-      backgroundColor: theme.glassSurface,
+      backgroundColor: theme.surface,
       borderWidth: 1,
-      borderColor: theme.glassBorder,
+      borderColor: theme.borderLight,
       borderRadius: radius.full,
-      paddingHorizontal: spacing.md,
+      paddingHorizontal: spacing.sm + 4,
       paddingVertical: 5,
+      shadowColor: theme.shadow,
+      shadowOffset: { width: 0, height: 2 },
+      shadowOpacity: 1,
+      shadowRadius: 8,
+      elevation: 1,
     },
     offlineDot: {
       width: 7,
@@ -1292,22 +1678,180 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       color: theme.textPrimary,
       fontWeight: '700',
     },
-    title: {
-      ...typography.largeTitle,
-      color: theme.textPrimary,
-      letterSpacing: -0.6,
-    },
-    insightRow: {
+    phaseRow: {
       flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 6,
-      marginTop: 6,
+      alignItems: 'center',
+      gap: 8,
+      marginTop: 2,
     },
-    subtitle: {
+    weekDayPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 11,
+      paddingVertical: 4,
+      borderRadius: radius.full,
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primaryBorder,
+    },
+    liveDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+      backgroundColor: theme.accent,
+    },
+    weekDayPillText: {
+      ...typography.caption,
+      color: theme.primary,
+      fontWeight: '800',
+      letterSpacing: 0.2,
+    },
+    phaseLink: {
+      paddingVertical: 4,
+      paddingHorizontal: 2,
+    },
+    phaseText: {
       ...typography.footnote,
       color: theme.textSecondary,
+      fontWeight: '600',
+    },
+    heroTitle: {
+      fontSize: 23,
+      lineHeight: 30,
+      fontWeight: '800',
+      letterSpacing: -0.4,
+      color: theme.textPrimary,
+      marginTop: 2,
+    },
+    heroSubtitle: {
+      ...typography.subhead,
+      color: theme.textSecondary,
+      lineHeight: 20,
+    },
+    bentoRow: {
+      flexDirection: 'row',
+      gap: 10,
+      alignItems: 'stretch',
+    },
+    bentoLeftIsland: {
+      flex: 1.28,
+      borderRadius: radius.bento,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 14,
+      justifyContent: 'center',
+      shadowColor: theme.shadow,
+      shadowOffset: { width: 0, height: 8 },
+      shadowOpacity: 1,
+      shadowRadius: 20,
+      elevation: 2,
+    },
+    bentoRingRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+    },
+    ringCenterText: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: theme.primary,
+      fontVariant: ['tabular-nums'],
+    },
+    bentoLeftText: {
       flex: 1,
-      lineHeight: 19,
+      minWidth: 0,
+      gap: 3,
+      justifyContent: 'center',
+    },
+    bentoLabel: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '600',
+    },
+    bentoBigValue: {
+      fontSize: 17,
+      lineHeight: 22,
+      fontWeight: '800',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    bentoActionLink: {
+      ...typography.footnote,
+      color: theme.primary,
+      fontWeight: '700',
+      marginTop: 2,
+    },
+    bentoRightStack: {
+      flex: 1,
+      gap: 8,
+      justifyContent: 'space-between',
+    },
+    bentoSmallTile: {
+      flex: 1,
+      borderRadius: radius.well,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      justifyContent: 'center',
+      gap: 2,
+      shadowColor: theme.shadow,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 1,
+      shadowRadius: 12,
+      elevation: 1,
+    },
+    bentoTileValue: {
+      fontSize: 16,
+      lineHeight: 21,
+      fontWeight: '800',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    heroActionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    slideActionFlex: {
+      flex: 1,
+    },
+    restPillButton: {
+      height: 54,
+      minHeight: 54,
+      paddingVertical: 0,
+      paddingHorizontal: 18,
+      borderRadius: radius.full,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+      shadowColor: theme.shadow,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 1,
+      shadowRadius: 12,
+      elevation: 1,
+    },
+    restPillText: {
+      ...typography.subhead,
+      fontSize: 14,
+      color: theme.textSecondary,
+      fontWeight: '700',
+    },
+    discardPillButton: {
+      backgroundColor: theme.dangerSoft,
+      borderColor: theme.dangerBorder,
+    },
+    discardPillText: {
+      ...typography.subhead,
+      fontSize: 14,
+      color: theme.danger,
+      fontWeight: '700',
     },
     sectionBlock: {
       marginBottom: 2,
@@ -1333,147 +1877,138 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       gap: spacing.sm,
       justifyContent: 'flex-end',
     },
-    recoveryHeader: {
+    strengthContent: {
+      gap: spacing.sm + 2,
+    },
+    strengthHeaderRow: {
       flexDirection: 'row',
-      alignItems: 'center',
+      alignItems: 'flex-start',
       justifyContent: 'space-between',
       gap: spacing.sm,
-      marginBottom: spacing.xs,
     },
-    recoveryTitleRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs,
-    },
-    liveDot: {
-      width: 8,
-      height: 8,
-      borderRadius: 4,
-      backgroundColor: theme.accent,
-    },
-    recoveryTitle: {
-      ...typography.headline,
-      color: theme.textPrimary,
-    },
-    recoveryTime: {
-      ...typography.footnote,
-      color: theme.textSecondary,
-    },
-    recoveryCopy: {
-      ...typography.body,
-      color: theme.textSecondary,
-      marginBottom: spacing.sm,
-    },
-    recoveryActions: {
-      flexDirection: 'row',
-      gap: spacing.sm,
-    },
-    recoveryButton: {
+    strengthHeaderLeft: {
       flex: 1,
+      minWidth: 0,
     },
-    heroCardContent: {
-      gap: spacing.md,
+    strengthLabel: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '700',
+      letterSpacing: 0.2,
     },
-    heroTopRow: {
+    strengthValueRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
+      flexWrap: 'wrap',
+      gap: 8,
+      marginTop: 2,
     },
-    geminiPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: spacing.sm + 2,
+    strengthHeroValue: {
+      fontSize: 30,
+      lineHeight: 36,
+      fontWeight: '800',
+      letterSpacing: -0.8,
+      fontVariant: ['tabular-nums'],
+    },
+    strengthHeroValueEmpty: {
+      fontSize: 18,
+      lineHeight: 24,
+      fontWeight: '700',
+      letterSpacing: -0.2,
+    },
+    trendPill: {
+      borderRadius: radius.full,
+      borderWidth: 1,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+    },
+    trendText: {
+      fontSize: 12,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+    },
+    sbdTotalPill: {
+      alignSelf: 'flex-start',
+      borderRadius: radius.full,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      paddingHorizontal: 10,
       paddingVertical: 5,
+    },
+    sbdTotalText: {
+      fontSize: 12,
+      color: theme.textSecondary,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
+    },
+    sbdTotalValue: {
+      color: theme.textPrimary,
+      fontWeight: '800',
+    },
+    configureMaxPill: {
+      alignSelf: 'flex-start',
       borderRadius: radius.full,
       backgroundColor: theme.primarySoft,
       borderWidth: 1,
       borderColor: theme.primaryBorder,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
     },
-    geminiPillText: {
-      ...typography.caption,
+    configureMaxText: {
+      fontSize: 12,
       color: theme.primary,
       fontWeight: '700',
     },
-    cycleChip: {
-      paddingHorizontal: spacing.sm + 2,
-      paddingVertical: 5,
+    sparklineWrap: {
+      marginBottom: -spacing.xs,
+    },
+    plateSection: {
+      gap: spacing.xs + 2,
+    },
+    offsetRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs + 2,
+    },
+    offsetButton: {
+      flex: 1,
+      minHeight: 36,
       borderRadius: radius.full,
-      backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.68)',
       borderWidth: 1,
       borderColor: theme.borderLight,
-      minHeight: 30,
-      justifyContent: 'center',
-    },
-    cycleChipText: {
-      ...typography.caption,
-      color: theme.textSecondary,
-      fontWeight: '600',
-    },
-    heroCopyBlock: {
-      gap: 4,
-    },
-    cardTitle: {
-      ...typography.title2,
-      color: theme.textPrimary,
-      letterSpacing: -0.35,
-    },
-    cardText: {
-      ...typography.callout,
-      color: theme.textSecondary,
-      lineHeight: 20,
-    },
-    previewLink: {
-      ...typography.footnote,
-      color: theme.primary,
-      fontWeight: '600',
-      marginTop: 2,
-    },
-    heroMetricsStrip: {
-      flexDirection: 'row',
-      gap: spacing.sm,
-    },
-    heroMiniTile: {
-      flex: 1,
-      borderRadius: radius.lg,
-      paddingVertical: spacing.sm + 2,
-      paddingHorizontal: spacing.sm,
+      backgroundColor: theme.surfaceMuted,
       alignItems: 'center',
-      backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.64)',
-      borderWidth: 1,
-      borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.88)',
+      justifyContent: 'center',
+      paddingHorizontal: 8,
     },
-    heroMiniLabel: {
-      ...typography.caption,
-      color: theme.textSecondary,
+    offsetButtonPrimary: {
+      backgroundColor: theme.primarySoft,
+      borderColor: theme.primaryBorder,
     },
-    heroMiniValue: {
-      ...typography.callout,
-      color: theme.textPrimary,
+    offsetButtonDisabled: {
+      backgroundColor: theme.disabledBg,
+      borderColor: theme.disabledBorder,
+      opacity: 0.78,
+    },
+    offsetText: {
+      fontSize: 12,
       fontWeight: '700',
+      color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
-      marginTop: 2,
     },
     setupPromptBanner: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: spacing.sm,
-      minHeight: 44,
-      borderRadius: radius.lg,
+      minHeight: 48,
+      borderRadius: radius.well,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
-      backgroundColor: isDark ? 'rgba(138,180,248,0.10)' : 'rgba(255,255,255,0.72)',
+      paddingVertical: spacing.sm + 2,
+      backgroundColor: theme.surface,
       borderWidth: 1,
       borderColor: theme.primaryBorder,
-    },
-    setupPromptLeft: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      flex: 1,
-      minWidth: 0,
     },
     setupPromptText: {
       ...typography.footnote,
@@ -1485,6 +2020,11 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       ...typography.footnote,
       color: theme.primary,
       fontWeight: '700',
+    },
+    cardText: {
+      ...typography.callout,
+      color: theme.textSecondary,
+      lineHeight: 20,
     },
     nutritionCapsuleHeader: {
       flexDirection: 'row',
@@ -1527,20 +2067,6 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       paddingTop: spacing.md,
       borderTopWidth: 1,
       borderTopColor: theme.divider,
-    },
-    programActions: {
-      gap: spacing.xs,
-    },
-    secondaryActionRow: {
-      flexDirection: 'row',
-      gap: spacing.sm,
-      justifyContent: 'center',
-    },
-    secondaryActionBtn: {
-      flex: 1,
-    },
-    restDayButton: {
-      alignSelf: 'center',
     },
     quickGrid: {
       flexDirection: 'row',
@@ -1773,58 +2299,59 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       color: theme.primary,
       fontWeight: '600',
     },
-    modalContainer: {
-      flex: 1,
-      backgroundColor: theme.background,
+    sheetContainer: {
+      backgroundColor: theme.surface,
     },
-    modalHeader: {
+    sheetHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.md,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      paddingTop: spacing.xs,
+      paddingBottom: spacing.md,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.divider,
     },
-    modalTitle: {
+    sheetTitle: {
       ...typography.title3,
       color: theme.textPrimary,
+      fontWeight: '700',
     },
-    modalDoneButton: {
-      width: 44,
-      height: 44,
+    sheetDoneButton: {
+      minHeight: 36,
+      paddingHorizontal: 14,
       alignItems: 'center',
       justifyContent: 'center',
       borderRadius: radius.full,
-      backgroundColor: theme.surfaceMuted,
+      backgroundColor: isDark ? theme.surfaceMuted : theme.primarySoft,
     },
-    modalDoneText: {
-      ...typography.subhead,
+    sheetDoneText: {
+      ...typography.footnote,
       color: theme.primary,
-      fontWeight: '600',
+      fontWeight: '700',
     },
-    modalSearchWrap: {
+    sheetSearchWrap: {
       paddingHorizontal: spacing.lg,
       paddingTop: spacing.md,
     },
-    modalList: {
-      flex: 1,
+    sheetList: {
+      maxHeight: 420,
     },
-    modalListContent: {
+    sheetListContent: {
       paddingHorizontal: spacing.lg,
-      paddingBottom: spacing.dockBottomInset + 24,
     },
     foodPickerItem: {
       flexDirection: 'row',
       alignItems: 'center',
-      paddingVertical: spacing.sm,
-      paddingHorizontal: spacing.sm,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
+      paddingVertical: spacing.sm + 2,
+      paddingHorizontal: spacing.xs,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.divider,
     },
     foodPickerName: {
       ...typography.subhead,
       color: theme.textPrimary,
+      fontWeight: '600',
     },
     foodPickerMeta: {
       ...typography.footnote,

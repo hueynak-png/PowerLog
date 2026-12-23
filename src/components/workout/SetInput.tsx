@@ -1,12 +1,22 @@
-import React, { useEffect, useState, useRef, useMemo } from 'react';
-import { View, Text, TextInput, Pressable, StyleSheet } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Animated,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type ViewStyle,
+} from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { useColorScheme } from '@/components/useColorScheme';
 import { useThemeColors } from '@/src/theme/colors';
+import { MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
 import { spacing } from '@/src/theme/spacing';
 import { radius } from '@/src/theme/radius';
-import { CompletionBadge } from './CompletionBadge';
 
-interface SetInputProps {
+export interface SetInputProps {
   setNumber: number;
   setLabel?: string;
   plannedWeight?: number;
@@ -22,22 +32,76 @@ interface SetInputProps {
   isWarmup?: boolean;
   onUpdate: (field: string, value: number | null | boolean) => void;
   rpeRequired?: boolean;
+  isSpotlight?: boolean;
+  onFocusSet?: () => void;
+  onFocusRpe?: () => void;
+  spotlightFooter?: React.ReactNode;
 }
 
 export function SetInput({
-  setNumber, setLabel, plannedWeight, plannedReps, plannedRepRange, plannedRpe, plannedPercent, plannedNotes,
-  actualWeight, actualReps, actualRpe, completed, isWarmup,
-  onUpdate, rpeRequired,
+  setNumber,
+  setLabel,
+  plannedWeight,
+  plannedReps,
+  plannedRepRange,
+  plannedRpe,
+  plannedPercent,
+  plannedNotes,
+  actualWeight,
+  actualReps,
+  actualRpe,
+  completed,
+  isWarmup,
+  onUpdate,
+  rpeRequired,
+  isSpotlight = false,
+  onFocusSet,
+  onFocusRpe,
+  spotlightFooter,
 }: SetInputProps) {
   const { t } = useTranslation();
   const theme = useThemeColors();
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const isDark = useColorScheme() === 'dark';
+  const reducedMotion = useReducedMotion();
+  const isWeb = Platform.OS === 'web';
+  const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
+
   const [weightText, setWeightText] = useState(actualWeight != null ? String(actualWeight) : '');
   const [repsText, setRepsText] = useState(actualReps != null ? String(actualReps) : '');
   const [rpeText, setRpeText] = useState(actualRpe != null ? String(actualRpe) : '');
+  const [checkPopping, setCheckPopping] = useState(false);
+
   const weightRef = useRef<TextInput>(null);
   const repsRef = useRef<TextInput>(null);
   const rpeRef = useRef<TextInput>(null);
+  const prevCompletedRef = useRef(completed);
+  const checkScale = useRef(new Animated.Value(1)).current;
+
+  // Trigger crisp spring pop on completion toggle
+  useEffect(() => {
+    if (prevCompletedRef.current === completed) return;
+    prevCompletedRef.current = completed;
+    if (reducedMotion) return;
+
+    if (isWeb) {
+      if (completed) {
+        setCheckPopping(true);
+        const timer = setTimeout(() => setCheckPopping(false), 210);
+        return () => clearTimeout(timer);
+      }
+      return;
+    }
+
+    if (completed) {
+      checkScale.setValue(0.76);
+      Animated.spring(checkScale, {
+        toValue: 1,
+        useNativeDriver: true,
+        bounciness: 12,
+        speed: 18,
+      }).start();
+    }
+  }, [checkScale, completed, isWeb, reducedMotion]);
 
   // Sync from props only when the parsed value actually differs, so intermediate
   // input like "7." is never stripped while typing.
@@ -163,7 +227,7 @@ export function SetInput({
     commitRpe();
   };
 
-  // Build compact planned summary: e.g. "顶组 · 3 次 · 105kg · RPE 5.5 · film"
+  // Build compact planned summary: e.g. "3 次 · 105kg · RPE 5.5 · film"
   const isZh = t('common.reps') === '次';
   const repUnit = isZh ? '次' : 'reps';
   const plannedParts: string[] = [];
@@ -190,37 +254,91 @@ export function SetInput({
         'warm-up': '热身',
       }[rawLabelText.trim().toLowerCase()] ?? rawLabelText)
     : rawLabelText;
-  const filmBadge = plannedNotes && plannedNotes.toLowerCase().includes('film');
-  const rpeMissing = rpeRequired && actualRpe == null;
+  const filmBadge = Boolean(plannedNotes && plannedNotes.toLowerCase().includes('film'));
+  const rpeMissing = Boolean(rpeRequired && actualRpe == null);
 
-  return (
-    <View style={[styles.container, completed && styles.containerCompleted, isWarmup && styles.containerWarmup]}>
-      {(plannedSummary || filmBadge) ? (
+  const webContainerStyle: ViewStyle | undefined = isWeb
+    ? ({
+        transition: reducedMotion
+          ? 'none'
+          : `background-color 200ms ${MOTION_EASE.smooth}, border-color 200ms ${MOTION_EASE.smooth}, box-shadow 220ms ${MOTION_EASE.smooth}, opacity 200ms ease`,
+        ...(isSpotlight
+          ? {
+              boxShadow: isDark
+                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 14px 36px rgba(0, 0, 0, 0.44)'
+                : '0 10px 30px rgba(15, 23, 42, 0.075), 0 2px 6px rgba(15, 23, 42, 0.035)',
+            }
+          : { boxShadow: 'none' }),
+      } as unknown as ViewStyle)
+    : undefined;
+
+  const webCheckCircleStyle: ViewStyle | undefined = isWeb
+    ? ({
+        transition: reducedMotion
+          ? 'none'
+          : `transform 220ms ${MOTION_EASE.spring}, background-color 180ms ease, border-color 180ms ease`,
+        transform: checkPopping ? 'scale(1.14)' : 'scale(1)',
+      } as unknown as ViewStyle)
+    : undefined;
+
+  const webFooterStyle: ViewStyle | undefined = isWeb
+    ? ({
+        animation: reducedMotion ? 'none' : `ironbaseTabEnter 200ms ${MOTION_EASE.smooth} both`,
+      } as unknown as ViewStyle)
+    : undefined;
+
+  const rowContent = (
+    <>
+      {(plannedSummary || filmBadge || isSpotlight) ? (
         <View style={styles.hintRow}>
+          {isSpotlight ? <View style={styles.spotlightDot} /> : null}
           {plannedSummary ? (
-            <Text style={styles.plannedSummary} numberOfLines={1}>{plannedSummary}</Text>
+            <Text style={[styles.plannedSummary, isSpotlight && styles.plannedSummaryActive]} numberOfLines={1}>
+              {plannedSummary}
+            </Text>
+          ) : isSpotlight ? (
+            <Text style={[styles.plannedSummary, styles.plannedSummaryActive]} numberOfLines={1}>
+              {isZh ? `当前第 ${setNumber} 组` : `Active Set ${setNumber}`}
+            </Text>
           ) : null}
           {filmBadge ? (
-            <Text style={styles.filmBadge} numberOfLines={1}>film</Text>
+            <Text style={styles.filmBadge} numberOfLines={1}>
+              film
+            </Text>
           ) : null}
         </View>
       ) : null}
 
       <View style={styles.inputRow}>
-        <View style={styles.setLabelCol}>
+        <Pressable
+          onPress={onFocusSet}
+          disabled={!onFocusSet}
+          style={styles.setLabelCol}
+          accessibilityRole={onFocusSet ? 'button' : undefined}
+        >
           <Text
-            style={[styles.setLabel, completed && styles.setLabelCompleted]}
+            style={[
+              styles.setLabel,
+              isSpotlight && styles.setLabelSpotlight,
+              completed && styles.setLabelCompleted,
+            ]}
             numberOfLines={1}
           >
             {labelText}
           </Text>
-        </View>
+        </Pressable>
 
         <TextInput
           ref={weightRef}
-          style={[styles.input, styles.weightInput, completed && styles.completedInput]}
+          style={[
+            styles.input,
+            styles.weightInput,
+            isSpotlight && styles.spotlightInput,
+            completed && styles.completedInput,
+          ]}
           value={weightText}
           onChangeText={handleWeightText}
+          onFocus={onFocusSet}
           onBlur={commitWeight}
           keyboardType="decimal-pad"
           inputMode="decimal"
@@ -235,9 +353,15 @@ export function SetInput({
 
         <TextInput
           ref={repsRef}
-          style={[styles.input, styles.repsInput, completed && styles.completedInput]}
+          style={[
+            styles.input,
+            styles.repsInput,
+            isSpotlight && styles.spotlightInput,
+            completed && styles.completedInput,
+          ]}
           value={repsText}
           onChangeText={handleRepsText}
+          onFocus={onFocusSet}
           onBlur={commitReps}
           keyboardType="number-pad"
           placeholder={t('setInput.reps')}
@@ -251,9 +375,19 @@ export function SetInput({
 
         <TextInput
           ref={rpeRef}
-          style={[styles.input, styles.rpeInput, completed && styles.completedInput, rpeMissing && styles.rpeRequiredInput]}
+          style={[
+            styles.input,
+            styles.rpeInput,
+            isSpotlight && styles.spotlightInput,
+            completed && styles.completedInput,
+            rpeMissing && styles.rpeRequiredInput,
+          ]}
           value={rpeText}
           onChangeText={handleRpeText}
+          onFocus={() => {
+            onFocusSet?.();
+            onFocusRpe?.();
+          }}
           onBlur={commitRpe}
           keyboardType="decimal-pad"
           inputMode="decimal"
@@ -264,67 +398,158 @@ export function SetInput({
 
         <Pressable
           style={styles.completeButton}
-          onPress={() => { flushPendingInputs(); onUpdate('completed', !completed); }}
+          onPress={() => {
+            flushPendingInputs();
+            onUpdate('completed', !completed);
+          }}
           accessibilityRole="checkbox"
           accessibilityState={{ checked: completed }}
-          accessibilityLabel={completed ? t('setInput.setUncomplete', { setNumber }) : t('setInput.setComplete', { setNumber })}
+          accessibilityLabel={
+            completed
+              ? t('setInput.setUncomplete', { setNumber })
+              : t('setInput.setComplete', { setNumber })
+          }
         >
-          <CompletionBadge completed={completed} size="md" />
+          {isWeb ? (
+            <View
+              style={[
+                styles.checkCircle,
+                {
+                  borderColor: completed ? theme.success : isSpotlight ? theme.primaryBorder : theme.borderStrong,
+                  backgroundColor: completed ? theme.success : 'transparent',
+                },
+                webCheckCircleStyle,
+              ]}
+            >
+              {completed ? <Text style={styles.checkGlyph}>✓</Text> : null}
+            </View>
+          ) : (
+            <Animated.View
+              style={[
+                styles.checkCircle,
+                {
+                  borderColor: completed ? theme.success : isSpotlight ? theme.primaryBorder : theme.borderStrong,
+                  backgroundColor: completed ? theme.success : 'transparent',
+                  transform: [{ scale: checkScale }],
+                },
+              ]}
+            >
+              {completed ? <Text style={styles.checkGlyph}>✓</Text> : null}
+            </Animated.View>
+          )}
         </Pressable>
       </View>
+
+      {isSpotlight && spotlightFooter ? (
+        <View style={[styles.spotlightFooterWrap, webFooterStyle]}>{spotlightFooter}</View>
+      ) : null}
+    </>
+  );
+
+  if (!isSpotlight && onFocusSet) {
+    return (
+      <Pressable
+        onPress={onFocusSet}
+        style={[
+          styles.calmRow,
+          completed && styles.calmRowCompleted,
+          isWarmup && styles.rowWarmup,
+          webContainerStyle,
+        ]}
+      >
+        {rowContent}
+      </Pressable>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        isSpotlight ? styles.spotlightIsland : styles.calmRow,
+        !isSpotlight && completed && styles.calmRowCompleted,
+        isWarmup && !isSpotlight && styles.rowWarmup,
+        webContainerStyle,
+      ]}
+    >
+      {rowContent}
     </View>
   );
 }
 
-function createStyles(theme: ReturnType<typeof useThemeColors>) {
+function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean) {
   return StyleSheet.create({
-    container: {
+    spotlightIsland: {
       width: '100%',
       alignSelf: 'stretch',
-      borderRadius: radius.md,
+      borderRadius: radius.bento,
       borderWidth: 1,
       borderColor: theme.borderLight,
       backgroundColor: theme.surface,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.sm,
-      marginBottom: spacing.sm,
+      paddingHorizontal: spacing.md - 2,
+      paddingVertical: spacing.md - 2,
+      marginVertical: 4,
+      shadowColor: theme.shadowMedium,
+      shadowOffset: { width: 0, height: 10 },
+      shadowOpacity: 1,
+      shadowRadius: 24,
+      elevation: 3,
     },
-    containerCompleted: {
-      backgroundColor: theme.successSoft,
-      borderColor: theme.successBorder,
+    calmRow: {
+      width: '100%',
+      alignSelf: 'stretch',
+      borderRadius: radius.lg,
+      backgroundColor: 'transparent',
+      paddingHorizontal: spacing.xs + 2,
+      paddingVertical: spacing.xs + 2,
+      marginVertical: 2,
     },
-    containerWarmup: {
-      opacity: 0.78,
+    calmRowCompleted: {
+      opacity: 0.58,
+    },
+    rowWarmup: {
+      opacity: 0.74,
     },
     hintRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      marginBottom: 6,
+      marginBottom: 8,
       gap: 6,
+      paddingHorizontal: 2,
+    },
+    spotlightDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: theme.primary,
     },
     plannedSummary: {
       flexShrink: 1,
       minWidth: 0,
       fontSize: 12,
-      color: theme.textSecondary,
+      fontWeight: '600',
+      color: theme.textTertiary,
       fontVariant: ['tabular-nums'],
+    },
+    plannedSummaryActive: {
+      color: theme.textSecondary,
     },
     filmBadge: {
       flexShrink: 0,
       fontSize: 11,
-      fontWeight: '600',
+      fontWeight: '700',
       color: theme.warning,
       backgroundColor: theme.warningSoft,
       borderWidth: 1,
       borderColor: theme.warningBorder,
-      borderRadius: 4,
-      paddingHorizontal: 5,
+      borderRadius: radius.full,
+      paddingHorizontal: 7,
       paddingVertical: 1,
+      overflow: 'hidden',
     },
     inputRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 8,
+      gap: 7,
     },
     setLabelCol: {
       minWidth: 28,
@@ -336,6 +561,9 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
       fontSize: 13,
       fontWeight: '800',
       fontVariant: ['tabular-nums'],
+      color: theme.textSecondary,
+    },
+    setLabelSpotlight: {
       color: theme.primary,
     },
     setLabelCompleted: {
@@ -343,8 +571,8 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
     },
     input: {
       minWidth: 0,
-      minHeight: 44,
-      fontSize: 16,
+      minHeight: 40,
+      fontSize: 15,
       fontWeight: '700',
       fontVariant: ['tabular-nums'],
       textAlign: 'center',
@@ -353,23 +581,28 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.borderLight,
-      borderRadius: radius.md,
+      borderRadius: radius.full,
       paddingVertical: 0,
+    },
+    spotlightInput: {
+      minHeight: 42,
+      fontSize: 16,
+      borderColor: isDark ? theme.border : theme.borderLight,
     },
     weightInput: {
       flex: 1.35,
-      paddingHorizontal: 6,
+      paddingHorizontal: 8,
     },
     repsInput: {
       flex: 1,
-      paddingHorizontal: 4,
+      paddingHorizontal: 6,
     },
     rpeInput: {
       flex: 0.95,
-      paddingHorizontal: 4,
+      paddingHorizontal: 6,
     },
     completedInput: {
-      backgroundColor: theme.surface,
+      backgroundColor: theme.surfaceMuted,
       borderColor: theme.successBorder,
     },
     rpeRequiredInput: {
@@ -382,6 +615,26 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
+    },
+    checkCircle: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      borderWidth: 2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    checkGlyph: {
+      color: '#FFFFFF',
+      fontSize: 17,
+      fontWeight: '800',
+      lineHeight: 19,
+    },
+    spotlightFooterWrap: {
+      marginTop: spacing.sm + 2,
+      paddingTop: spacing.sm,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
     },
   });
 }

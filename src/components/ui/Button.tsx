@@ -30,14 +30,17 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
   const isDisabled = disabled || loading;
   const showDisabledStyle = isDisabled && !loading;
 
+  const primaryBg = isDark ? '#F8FAFC' : '#0F172A';
+  const primaryTextColor = isDark ? '#080A0F' : '#FFFFFF';
+
   const variantStyles: Record<ButtonVariant, ViewStyle> = {
     primary: {
-      backgroundColor: theme.primary,
+      backgroundColor: primaryBg,
       borderRadius: radius.full,
       borderWidth: 0,
     },
     secondary: {
-      backgroundColor: isWeb ? theme.glassSurface : theme.surface,
+      backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.border,
       borderRadius: radius.full,
@@ -64,45 +67,40 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
     },
   };
 
+  const webMotionStyle: ViewStyle | undefined = isWeb
+    ? ({
+        transition:
+          'transform 120ms cubic-bezier(0.24, 1.12, 0.44, 1), opacity 120ms ease, background-color 200ms ease',
+        cursor: isDisabled ? 'not-allowed' : 'pointer',
+      } as unknown as ViewStyle)
+    : undefined;
+
   const primaryWebStyle: ViewStyle | undefined =
     variant === 'primary' && isWeb && !showDisabledStyle
       ? ({
-          backgroundImage: isDark
-            ? 'linear-gradient(135deg, #93C5FD 0%, #C4B5FD 50%, #F0ABFC 100%)'
-            : 'linear-gradient(135deg, #1967D2 0%, #4F6AF5 50%, #8B5CF6 100%)',
-          backgroundSize: '200% 200%',
-          animation: 'geminiPrismShift 9s ease-in-out infinite',
           boxShadow: isDark
-            ? '0 8px 22px rgba(138, 180, 248, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.48)'
-            : '0 8px 22px rgba(25, 103, 210, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.30)',
-        } as unknown as ViewStyle)
-      : undefined;
-
-  const secondaryWebStyle: ViewStyle | undefined =
-    variant === 'secondary' && isWeb && !showDisabledStyle
-      ? ({
-          backdropFilter: 'blur(14px)',
-          WebkitBackdropFilter: 'blur(14px)',
+            ? '0 6px 18px rgba(0, 0, 0, 0.36)'
+            : '0 6px 18px rgba(15, 23, 42, 0.16)',
         } as unknown as ViewStyle)
       : undefined;
 
   const textVariantStyles: Record<ButtonVariant, TextStyle> = {
-    primary: { color: theme.primaryText },
+    primary: { color: primaryTextColor },
     secondary: { color: theme.textPrimary },
     ghost: { color: theme.textPrimary },
-    accent: { color: isDark ? '#080B14' : '#FFFFFF' },
+    accent: { color: isDark ? '#080A0F' : '#FFFFFF' },
     danger: { color: '#FFFFFF' },
     dangerSoft: { color: theme.danger },
   };
 
   const indicatorColor =
     variant === 'primary'
-      ? theme.primaryText
+      ? primaryTextColor
       : variant === 'danger'
         ? '#FFFFFF'
         : variant === 'accent'
           ? isDark
-            ? '#080B14'
+            ? '#080A0F'
             : '#FFFFFF'
           : variant === 'dangerSoft'
             ? theme.danger
@@ -130,10 +128,10 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
         { minHeight: heights[size] },
         size === 'sm' && { paddingHorizontal: spacing.md },
         variantStyles[variant],
+        webMotionStyle,
         primaryWebStyle,
-        secondaryWebStyle,
         fullWidth && styles.fullWidth,
-        pressed && styles.pressed,
+        pressed && !isDisabled && styles.pressed,
         disabledStyle,
         style,
       ]}
@@ -158,7 +156,7 @@ const styles = StyleSheet.create({
   },
   fullWidth: { width: '100%' },
   text: { ...typography.headline, textAlign: 'center' },
-  pressed: { opacity: 0.82, transform: [{ scale: 0.99 }] },
+  pressed: { opacity: 0.86, transform: [{ scale: 0.968 }] },
 });
 
 const textSizeStyles: Record<ButtonSize, TextStyle> = {

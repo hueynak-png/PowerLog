@@ -80,10 +80,22 @@ function RootLayoutNav() {
             headerShadowVisible: false,
           }}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          <Stack.Screen name="workout/[sessionId]" options={{ headerShown: false }} />
-          <Stack.Screen name="workout/[sessionId]/summary" options={{ headerShown: false }} />
-          <Stack.Screen name="review" options={{ headerShown: false }} />
-          <Stack.Screen name="recovery" options={{ headerShown: false }} />
+          <Stack.Screen
+            name="workout/[sessionId]"
+            options={{ headerShown: false, animation: 'slide_from_bottom' }}
+          />
+          <Stack.Screen
+            name="workout/[sessionId]/summary"
+            options={{ headerShown: false, animation: 'fade' }}
+          />
+          <Stack.Screen
+            name="review"
+            options={{ headerShown: false, animation: 'slide_from_right' }}
+          />
+          <Stack.Screen
+            name="recovery"
+            options={{ headerShown: false, animation: 'slide_from_right' }}
+          />
         </Stack>
       </View>
     </>

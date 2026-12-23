@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,7 +8,7 @@ import {
   View,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@/src/components/ui';
+import { AnimatedSheet, Button } from '@/src/components/ui';
 import type { PowerLogDatabase } from '@/src/db/types';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
@@ -119,31 +118,9 @@ const sLg = sp.lg ?? 16;
 const rLg = rad.lg ?? 16;
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.48)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: sMd,
-  },
-  backdropPress: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-  },
-  sheet: {
-    width: '100%',
-    maxWidth: 460,
-    maxHeight: '86%',
-    borderRadius: 24,
-    overflow: 'hidden',
-    borderWidth: 1,
-  },
   header: {
     paddingHorizontal: sLg,
-    paddingTop: sLg,
+    paddingTop: sMd,
     paddingBottom: sMd,
   },
   headerRow: {
@@ -684,256 +661,237 @@ export function ProgramDayPreviewModal(props: ProgramDayPreviewModalProps) {
 
   return (
     <>
-      <Modal visible={visible} animationType="fade" transparent onRequestClose={handleClose}>
-        <View style={styles.backdrop}>
-          <Pressable
-            onPress={handleClose}
-            style={styles.backdropPress}
-            accessibilityRole="button"
-            accessibilityLabel={closeLabel}
-          />
-
-          <View
-            style={[
-              styles.sheet,
-              {
-                backgroundColor: cSurface,
-                borderColor: cBorderLight,
-              },
-            ]}
-          >
-            <View style={styles.header}>
-              <View style={styles.headerRow}>
-                <View style={styles.pillRow}>
-                  {weekDayLabel ? (
-                    <View
-                      style={[
-                        styles.pill,
-                        {
-                          backgroundColor: cSurfaceMuted,
-                          borderColor: cBorderLight,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.pillText, { color: cTextSecondary }]}>
-                        {weekDayLabel}
-                      </Text>
-                    </View>
-                  ) : null}
-
-                  {dateStr ? (
-                    <View
-                      style={[
-                        styles.pill,
-                        {
-                          backgroundColor: cSurfaceMuted,
-                          borderColor: cBorderLight,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.pillText, { color: cTextSecondary }]}>
-                        {dateStr}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                <Pressable
-                  onPress={handleClose}
-                  hitSlop={6}
-                  accessibilityRole="button"
-                  accessibilityLabel={closeLabel}
-                  style={styles.closeButton}
-                >
-                  <Text style={[styles.closeText, { color: cTextSecondary }]}>
-                    {closeLabel}
-                  </Text>
-                </Pressable>
-              </View>
-
-              {program ? (
-                <Text
-                  numberOfLines={1}
-                  style={[styles.programText, { color: cTextSecondary }]}
-                >
-                  {program}
-                </Text>
-              ) : null}
-
-              <Text style={[titleStyle, { color: cTextPrimary }]}>{displayTitle}</Text>
-
-              {focus ? (
-                <Text style={[styles.focusText, { color: cTextSecondary }]}>
-                  {focus}
-                </Text>
-              ) : null}
-
-              {!loading ? (
-                <Text style={[styles.statsText, { color: cTextSecondary }]}>
-                  {statsText}
-                </Text>
-              ) : null}
-            </View>
-
-            <ScrollView
-              style={styles.scroll}
-              nestedScrollEnabled
-              contentContainerStyle={styles.scrollContent}
-              showsVerticalScrollIndicator={false}
-            >
-              {loading ? (
-                <View style={styles.loadingBox}>
-                  <ActivityIndicator color={cTextSecondary} />
-                </View>
-              ) : items.length === 0 ? (
-                <View style={styles.emptyBox}>
-                  <Text style={[styles.emptyText, { color: cTextSecondary }]}>
-                    {isZh ? '该训练日暂无动作安排' : 'No exercises planned for this day'}
-                  </Text>
-                </View>
-              ) : (
-                items.map(({ exercise, summary }, index) => {
-                  const primaryName = isZh
-                    ? exercise.nameZh || exercise.nameEn || '—'
-                    : exercise.nameEn || exercise.nameZh || '—';
-                  const secondaryCandidate = isZh ? exercise.nameEn : exercise.nameZh;
-                  const secondaryName =
-                    secondaryCandidate && secondaryCandidate !== primaryName
-                      ? secondaryCandidate
-                      : null;
-                  const badge = roleBadge(exercise.role, isZh);
-                  const note = cleanNotes(exercise.notes);
-
-                  return (
-                    <View
-                      key={exercise.id}
-                      style={[
-                        styles.card,
-                        {
-                          backgroundColor: cSurface,
-                          borderColor: cBorderLight,
-                        },
-                      ]}
-                    >
-                      <ExerciseMediaThumb
-                        nameEn={exercise.nameEn}
-                        liftFamily={exercise.liftFamily}
-                        size={46}
-                        showPlayBadge
-                        onPress={() => setDemoExercise(exercise)}
-                      />
-
-                      <View style={styles.cardBody}>
-                        <View style={styles.nameRow}>
-                          <Text style={[styles.indexText, { color: cTextSecondary }]}>
-                            {index + 1}
-                          </Text>
-                          <Text
-                            numberOfLines={1}
-                            style={[styles.nameText, { color: cTextPrimary }]}
-                          >
-                            {primaryName}
-                          </Text>
-                          {badge ? (
-                            <View
-                              style={[
-                                styles.roleBadge,
-                                {
-                                  backgroundColor: cSurfaceMuted,
-                                  borderColor: cBorderLight,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={[styles.roleBadgeText, { color: cTextSecondary }]}
-                              >
-                                {badge}
-                              </Text>
-                            </View>
-                          ) : null}
-                        </View>
-
-                        {secondaryName ? (
-                          <Text
-                            numberOfLines={1}
-                            style={[styles.secondaryName, { color: cTextSecondary }]}
-                          >
-                            {secondaryName}
-                          </Text>
-                        ) : null}
-
-                        <View style={styles.linesWrap}>
-                          {summary.lines.map((line, lineIndex) => (
-                            <View
-                              key={`${exercise.id}-line-${lineIndex}`}
-                              style={[
-                                styles.lineWrap,
-                                { backgroundColor: cSurfaceMuted },
-                              ]}
-                            >
-                              <Text
-                                style={[styles.lineText, { color: cTextPrimary }]}
-                              >
-                                {line}
-                              </Text>
-                            </View>
-                          ))}
-                        </View>
-
-                        {note ? (
-                          <Text
-                            numberOfLines={3}
-                            style={[styles.noteText, { color: cTextSecondary }]}
-                          >
-                            {note}
-                          </Text>
-                        ) : null}
-                      </View>
-                    </View>
-                  );
-                })
-              )}
-            </ScrollView>
-
-            <View style={[styles.footer, { borderTopColor: cBorderLight }]}>
-              {onReschedule ? (
+      <AnimatedSheet visible={visible} onClose={handleClose}>
+        <View style={styles.header}>
+          <View style={styles.headerRow}>
+            <View style={styles.pillRow}>
+              {weekDayLabel ? (
                 <View
-                  style={[styles.footerItem, hasStart ? styles.footerGap : undefined]}
+                  style={[
+                    styles.pill,
+                    {
+                      backgroundColor: cSurfaceMuted,
+                      borderColor: cBorderLight,
+                    },
+                  ]}
                 >
-                  <Button
-                    title={rescheduleLabel}
-                    variant="secondary"
-                    fullWidth
-                    onPress={onReschedule}
-                  />
+                  <Text style={[styles.pillText, { color: cTextSecondary }]}>
+                    {weekDayLabel}
+                  </Text>
                 </View>
               ) : null}
 
-              {hasStart ? (
-                <View style={styles.footerItem}>
-                  <Button
-                    title={startLabel}
-                    variant="primary"
-                    fullWidth
-                    onPress={handleStart}
-                  />
-                </View>
-              ) : null}
-
-              {!onReschedule && !hasStart ? (
-                <View style={styles.footerItem}>
-                  <Button
-                    title={closeLabel}
-                    variant="secondary"
-                    fullWidth
-                    onPress={handleClose}
-                  />
+              {dateStr ? (
+                <View
+                  style={[
+                    styles.pill,
+                    {
+                      backgroundColor: cSurfaceMuted,
+                      borderColor: cBorderLight,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.pillText, { color: cTextSecondary }]}>
+                    {dateStr}
+                  </Text>
                 </View>
               ) : null}
             </View>
+
+            <Pressable
+              onPress={handleClose}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={closeLabel}
+              style={styles.closeButton}
+            >
+              <Text style={[styles.closeText, { color: cTextSecondary }]}>
+                {closeLabel}
+              </Text>
+            </Pressable>
           </View>
+
+          {program ? (
+            <Text
+              numberOfLines={1}
+              style={[styles.programText, { color: cTextSecondary }]}
+            >
+              {program}
+            </Text>
+          ) : null}
+
+          <Text style={[titleStyle, { color: cTextPrimary }]}>{displayTitle}</Text>
+
+          {focus ? (
+            <Text style={[styles.focusText, { color: cTextSecondary }]}>
+              {focus}
+            </Text>
+          ) : null}
+
+          {!loading ? (
+            <Text style={[styles.statsText, { color: cTextSecondary }]}>
+              {statsText}
+            </Text>
+          ) : null}
         </View>
-      </Modal>
+
+        <ScrollView
+          style={styles.scroll}
+          nestedScrollEnabled
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+        >
+          {loading ? (
+            <View style={styles.loadingBox}>
+              <ActivityIndicator color={cTextSecondary} />
+            </View>
+          ) : items.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Text style={[styles.emptyText, { color: cTextSecondary }]}>
+                {isZh ? '该训练日暂无动作安排' : 'No exercises planned for this day'}
+              </Text>
+            </View>
+          ) : (
+            items.map(({ exercise, summary }, index) => {
+              const primaryName = isZh
+                ? exercise.nameZh || exercise.nameEn || '—'
+                : exercise.nameEn || exercise.nameZh || '—';
+              const secondaryCandidate = isZh ? exercise.nameEn : exercise.nameZh;
+              const secondaryName =
+                secondaryCandidate && secondaryCandidate !== primaryName
+                  ? secondaryCandidate
+                  : null;
+              const badge = roleBadge(exercise.role, isZh);
+              const note = cleanNotes(exercise.notes);
+
+              return (
+                <View
+                  key={exercise.id}
+                  style={[
+                    styles.card,
+                    {
+                      backgroundColor: cSurface,
+                      borderColor: cBorderLight,
+                    },
+                  ]}
+                >
+                  <ExerciseMediaThumb
+                    nameEn={exercise.nameEn}
+                    liftFamily={exercise.liftFamily}
+                    size={46}
+                    showPlayBadge
+                    onPress={() => setDemoExercise(exercise)}
+                  />
+
+                  <View style={styles.cardBody}>
+                    <View style={styles.nameRow}>
+                      <Text style={[styles.indexText, { color: cTextSecondary }]}>
+                        {index + 1}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.nameText, { color: cTextPrimary }]}
+                      >
+                        {primaryName}
+                      </Text>
+                      {badge ? (
+                        <View
+                          style={[
+                            styles.roleBadge,
+                            {
+                              backgroundColor: cSurfaceMuted,
+                              borderColor: cBorderLight,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[styles.roleBadgeText, { color: cTextSecondary }]}
+                          >
+                            {badge}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+
+                    {secondaryName ? (
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.secondaryName, { color: cTextSecondary }]}
+                      >
+                        {secondaryName}
+                      </Text>
+                    ) : null}
+
+                    <View style={styles.linesWrap}>
+                      {summary.lines.map((line, lineIndex) => (
+                        <View
+                          key={`${exercise.id}-line-${lineIndex}`}
+                          style={[
+                            styles.lineWrap,
+                            { backgroundColor: cSurfaceMuted },
+                          ]}
+                        >
+                          <Text
+                            style={[styles.lineText, { color: cTextPrimary }]}
+                          >
+                            {line}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+
+                    {note ? (
+                      <Text
+                        numberOfLines={3}
+                        style={[styles.noteText, { color: cTextSecondary }]}
+                      >
+                        {note}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+              );
+            })
+          )}
+        </ScrollView>
+
+        <View style={[styles.footer, { borderTopColor: cBorderLight }]}>
+          {onReschedule ? (
+            <View
+              style={[styles.footerItem, hasStart ? styles.footerGap : undefined]}
+            >
+              <Button
+                title={rescheduleLabel}
+                variant="secondary"
+                fullWidth
+                onPress={onReschedule}
+              />
+            </View>
+          ) : null}
+
+          {hasStart ? (
+            <View style={styles.footerItem}>
+              <Button
+                title={startLabel}
+                variant="primary"
+                fullWidth
+                onPress={handleStart}
+              />
+            </View>
+          ) : null}
+
+          {!onReschedule && !hasStart ? (
+            <View style={styles.footerItem}>
+              <Button
+                title={closeLabel}
+                variant="secondary"
+                fullWidth
+                onPress={handleClose}
+              />
+            </View>
+          ) : null}
+        </View>
+      </AnimatedSheet>
 
       <ExerciseDemoModal
         visible={!!demoExercise}

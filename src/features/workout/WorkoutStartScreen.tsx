@@ -3,10 +3,12 @@ import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
+import { ScreenTransition } from '@/src/components/ui/MotionPrimitives';
+import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import type { WorkoutSession } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
@@ -138,7 +140,8 @@ export function WorkoutStartScreen() {
   const lastWorkout = recentWorkouts[0];
 
   return (
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={[styles.safeArea, { backgroundColor: theme.background }]}>
+    <ScreenTransition variant="push">
+      <SafeAreaView edges={['left', 'right', 'bottom']} style={[styles.safeArea, { backgroundColor: theme.background }]}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={[styles.hero, { paddingTop: insets.top }]}>
           <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>{t('workout.trainingDeck')}</Text>
@@ -247,7 +250,8 @@ export function WorkoutStartScreen() {
           </View>
         )}
       </ScrollView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </ScreenTransition>
   );
 }
 

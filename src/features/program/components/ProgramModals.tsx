@@ -1,6 +1,5 @@
 import { createElement, useMemo } from 'react';
 import {
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -9,9 +8,8 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Button, Card, NumberField, SectionHeader, TextField } from '@/src/components/ui';
+import { AnimatedSheet, Button, Card, NumberField, SafeAreaView, SectionHeader, TextField } from '@/src/components/ui';
 import type { Program, ProgramDay } from '@/src/domain/types';
 import type { PlanGenerationResponse } from '@/src/services/aiService';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
@@ -118,8 +116,8 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
   const { t } = props;
 
   return (
-    <Modal visible={props.visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={props.onClose}>
-      <SafeAreaView style={styles.safeArea}>
+    <AnimatedSheet visible={props.visible} onClose={props.onClose}>
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
         <ModalHeaderBar
           kicker={t('program.aiProgramGenerator')}
           title={t('programOpts.configureCycle')}
@@ -127,7 +125,7 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
           onClose={props.onClose}
           styles={styles}
         />
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Card variant="outlined" style={styles.card}>
             <SelectChips label={t('program.goal')} value={props.goalType} options={goalTypeOptions} onChange={props.setGoalType} t={t} />
             <SelectChips label={t('program.experience')} value={props.experienceLevel} options={experienceOptions} onChange={props.setExperienceLevel} t={t} />
@@ -166,7 +164,7 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
           />
         </View>
       </SafeAreaView>
-    </Modal>
+    </AnimatedSheet>
   );
 }
 
@@ -195,8 +193,8 @@ export function DayPickerModal({
   const styles = useMemo(() => createStyles(theme), [theme]);
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <SafeAreaView style={styles.safeArea}>
+    <AnimatedSheet visible={visible} onClose={onClose}>
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
         <ModalHeaderBar
           kicker={t('program.setActive')}
           title={t('programOpts.pickStartingDay')}
@@ -204,7 +202,7 @@ export function DayPickerModal({
           onClose={onClose}
           styles={styles}
         />
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Text style={styles.hintText}>{t('programOpts.pickDayHint', { name: pickingDayProgram?.name ?? '' })}</Text>
           <SectionHeader title="选择每周训练日" subtitle="按你的计划安排训练日期" />
           <View style={styles.weekdayRow}>
@@ -245,7 +243,7 @@ export function DayPickerModal({
           )}
         </ScrollView>
       </SafeAreaView>
-    </Modal>
+    </AnimatedSheet>
   );
 }
 
@@ -280,8 +278,8 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
   const tmPct = props.trainingMaxPercent ?? 90;
 
   return (
-    <Modal visible={props.visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={props.onClose}>
-      <SafeAreaView style={styles.safeArea}>
+    <AnimatedSheet visible={props.visible} onClose={props.onClose}>
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
         <ModalHeaderBar
           kicker="生成并激活"
           title={props.instantiatingProgram?.name ?? '训练周期'}
@@ -289,7 +287,7 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
           onClose={props.onClose}
           styles={styles}
         />
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Card variant="outlined" style={styles.card}>
             {Platform.OS === 'web' ? (
               <View style={styles.dateFieldWrap}>
@@ -393,7 +391,7 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
           />
         </View>
       </SafeAreaView>
-    </Modal>
+    </AnimatedSheet>
   );
 }
 
@@ -416,8 +414,8 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
   const { t } = props;
 
   return (
-    <Modal visible={props.visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={props.onClose}>
-      <SafeAreaView style={styles.safeArea}>
+    <AnimatedSheet visible={props.visible} onClose={props.onClose}>
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
         <ModalHeaderBar
           kicker={t('program.importExternalPlan')}
           title={t('program.importPlanTitle')}
@@ -425,7 +423,7 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
           onClose={props.onClose}
           styles={styles}
         />
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Text style={styles.hintText}>{t('program.importPlanDescription')}</Text>
           <TextField
             label={t('program.pastePlanText')}
@@ -457,13 +455,14 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
           ) : null}
         </ScrollView>
       </SafeAreaView>
-    </Modal>
+    </AnimatedSheet>
   );
 }
 
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
-    safeArea: { flex: 1, backgroundColor: theme.background },
+    safeArea: { flexShrink: 1, backgroundColor: 'transparent' },
+    scroll: { flexShrink: 1 },
     headerBar: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -472,7 +471,7 @@ const createStyles = (theme: ColorPalette) =>
       paddingVertical: spacing.sm,
       borderBottomWidth: 1,
       borderBottomColor: theme.divider,
-      backgroundColor: theme.background,
+      backgroundColor: 'transparent',
       minHeight: 56,
     },
     headerCopy: { flex: 1, paddingRight: spacing.sm },

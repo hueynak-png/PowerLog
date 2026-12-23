@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ActivityIndicator,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,8 +9,9 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { AnimatedSheet } from '@/src/components/ui/MotionPrimitives';
+import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
 import { ExerciseMediaThumb } from '@/src/components/workout/ExerciseMediaPreview';
 import type { Exercise } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
@@ -198,13 +198,8 @@ export function ExercisePickerModal({
   };
 
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      onRequestClose={handleClose}
-    >
-      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+    <AnimatedSheet visible={visible} onClose={handleClose}>
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
         <View style={styles.header}>
           <Text style={styles.title} numberOfLines={1}>
             {t('workout.addExercise')}
@@ -316,19 +311,19 @@ export function ExercisePickerModal({
           </ScrollView>
         )}
       </SafeAreaView>
-    </Modal>
+    </AnimatedSheet>
   );
 }
 
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
     safeArea: {
-      backgroundColor: theme.background,
-      flex: 1,
+      backgroundColor: 'transparent',
+      flexShrink: 1,
     },
     header: {
       alignItems: 'center',
-      backgroundColor: theme.surface,
+      backgroundColor: 'transparent',
       borderBottomColor: theme.border,
       borderBottomWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
@@ -359,7 +354,7 @@ const createStyles = (theme: ColorPalette) =>
       fontWeight: '600',
     },
     searchWrap: {
-      backgroundColor: theme.surface,
+      backgroundColor: 'transparent',
       borderBottomColor: theme.borderLight,
       borderBottomWidth: StyleSheet.hairlineWidth,
       paddingHorizontal: spacing.lg,
@@ -378,11 +373,13 @@ const createStyles = (theme: ColorPalette) =>
     },
     loading: {
       alignItems: 'center',
-      flex: 1,
       justifyContent: 'center',
+      minHeight: 240,
+      paddingVertical: spacing.xxl,
     },
     list: {
-      flex: 1,
+      flexShrink: 1,
+      minHeight: 240,
     },
     listContent: {
       padding: spacing.lg,

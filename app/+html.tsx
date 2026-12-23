@@ -19,8 +19,8 @@ export default function Root({ children }: { children: ReactNode }) {
 
         {/* PWA manifest */}
         <link rel="manifest" href="/manifest.json" />
-        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F3F6FC" />
-        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080B14" />
+        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F5F6FA" />
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080A0F" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="IronBase" />
@@ -43,7 +43,7 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background-color: #F3F6FC;
+  background-color: #F5F6FA;
   color-scheme: light dark;
   -webkit-font-smoothing: antialiased;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -72,29 +72,69 @@ html.powerlog-standalone #root {
 @media (prefers-color-scheme: dark) {
   html:not(.powerlog-light),
   html:not(.powerlog-light) body {
-    background-color: #080B14;
+    background-color: #080A0F;
   }
 }
 html.powerlog-dark,
 html.powerlog-dark body {
-  background-color: #080B14;
+  background-color: #080A0F;
 }
-@keyframes geminiAuraDrift {
-  0%, 100% {
-    opacity: 0.9;
+@keyframes ironbaseTabEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes ironbasePushEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes ironbaseModalEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes ironbaseCelebrateEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes ironbasePlateSlide {
+  from {
+    opacity: 0;
+    transform: translate3d(22px, 0, 0) scale(0.94);
+  }
+  to {
+    opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
   }
-  50% {
-    opacity: 1;
-    transform: translate3d(0, -6px, 0) scale(1.03);
-  }
 }
-@keyframes geminiPrismShift {
-  0%, 100% {
-    background-position: 0% 50%;
+@keyframes ironbaseShimmer {
+  0% {
+    background-position: 140% 0;
   }
-  50% {
-    background-position: 100% 50%;
+  100% {
+    background-position: -60% 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

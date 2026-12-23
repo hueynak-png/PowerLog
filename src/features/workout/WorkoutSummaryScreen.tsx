@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { GeminiBackdrop } from '@/src/components/ui';
+import { GeminiBackdrop, SafeAreaView, ScreenTransition } from '@/src/components/ui';
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
 import { MetricCard } from '@/src/components/ui/MetricCard';
@@ -157,7 +157,8 @@ export function WorkoutSummaryScreen() {
 
   return (
     <GeminiBackdrop>
-      <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+      <ScreenTransition variant="celebrate">
+        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
         <ScrollView contentContainerStyle={styles.content}>
           <View style={[styles.hero, { paddingTop: insets.top }]}>
             <Text style={styles.eyebrow}>{t('workout.sessionComplete')}</Text>
@@ -343,7 +344,8 @@ export function WorkoutSummaryScreen() {
             </View>
           </View>
         </ScrollView>
-      </SafeAreaView>
+        </SafeAreaView>
+      </ScreenTransition>
     </GeminiBackdrop>
   );
 }

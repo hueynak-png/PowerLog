@@ -1,15 +1,37 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ViewStyle,
+} from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Circle, Path } from 'react-native-svg';
 
-import { Button, GeminiBackdrop, NumberField } from '@/src/components/ui';
+import { useColorScheme } from '@/components/useColorScheme';
+import {
+  Button,
+  GeminiBackdrop,
+  NumberField,
+  SafeAreaView,
+  ScreenTransition,
+  ScrollCollapseHeader,
+} from '@/src/components/ui';
 import type { BodyweightEntry, LiftType } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { addBodyweightEntry, getBodyweightByDate, getLatestBodyweight, updateBodyweightEntry } from '@/src/repositories';
 import { showAlert } from '@/src/lib/alert';
 import { formatLocalDate } from '@/src/lib/date';
+import { triggerHapticSelection } from '@/src/lib/haptics';
 import { useSettingsStore } from '@/src/stores/useSettingsStore';
+import { useThemeStore } from '@/src/stores/useThemeStore';
 import { radius, spacing, typography, useThemeColors } from '@/src/theme';
 import { AboutAndVersionSection, AppearanceSection } from './components/AppearanceAndAboutSection';
 import AthleteCoachSSOTSection from './components/AthleteCoachSSOTSection';
@@ -21,7 +43,21 @@ export function SettingsScreen() {
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const theme = useThemeColors();
+  const isDark = useColorScheme() === 'dark';
+  const isWeb = Platform.OS === 'web';
   const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const themeMode = useThemeStore((state) => state.mode);
+  const setThemeMode = useThemeStore((state) => state.setMode);
+
+  const [scrollY, setScrollY] = useState(0);
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const nextY = Math.max(0, event.nativeEvent.contentOffset.y);
+    setScrollY((prev) => {
+      const clampedNext = nextY > 80 ? 80 : Math.round(nextY);
+      return prev === clampedNext ? prev : clampedNext;
+    });
+  }, []);
 
   const profile = useSettingsStore((state) => state.profile);
   const maxes = useSettingsStore((state) => state.maxes);
@@ -73,6 +109,7 @@ export function SettingsScreen() {
 
   const handleSaveBodyweight = async () => {
     if (!db || bodyweightValue === null) return;
+    triggerHapticSelection();
 
     setIsSavingBodyweight(true);
     try {
@@ -95,6 +132,7 @@ export function SettingsScreen() {
 
   const handleSave = async () => {
     if (!db) return;
+    triggerHapticSelection();
 
     setIsSaving(true);
     setSaveError(null);
@@ -134,25 +172,113 @@ export function SettingsScreen() {
 
   const isZh = i18n.language?.startsWith('zh');
   const durationUnit = isZh ? '分钟' : 'min';
+  const nextThemeMode = themeMode === 'system' ? 'light' : themeMode === 'light' ? 'dark' : 'system';
+  const themeModeLabel = isZh
+    ? { system: '自动', light: '浅色', dark: '深色' }[themeMode]
+    : { system: 'Auto', light: 'Light', dark: 'Dark' }[themeMode];
+
+  const webPillShadow: ViewStyle | undefined = isWeb
+    ? ({
+        boxShadow: isDark
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 6px 16px rgba(0, 0, 0, 0.32)'
+          : '0 4px 12px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.025)',
+      } as unknown as ViewStyle)
+    : undefined;
 
   return (
     <GeminiBackdrop>
-    <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: spacing.dockBottomInset + 24 + insets.bottom }]} showsVerticalScrollIndicator={false}>
-        <View style={[styles.hero, { paddingTop: insets.top }]}>
-          <Text style={styles.eyebrow}>{t('settings.controlRoom')}</Text>
-          <View style={styles.titleRow}>
-            <Text style={styles.title}>{t('nav.settings')}</Text>
-            <Pressable
-              style={styles.langToggle}
-              onPress={() => i18n.changeLanguage(i18n.language === 'zh-CN' ? 'en' : 'zh-CN')}
-              accessibilityLabel={t('settingsExtras.switchLanguage')}
-            >
-              <Text style={styles.langToggleText}>{i18n.language === 'zh-CN' ? 'EN' : '中'}</Text>
-            </Pressable>
-          </View>
-          <Text style={styles.subtitle}>{t('settingsExtras.heroSubtitle')}</Text>
-        </View>
+      <ScreenTransition variant="tab">
+        <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
+          <ScrollView
+            contentContainerStyle={[
+              styles.content,
+              { paddingBottom: spacing.dockBottomInset + 24 + insets.bottom },
+            ]}
+            onScroll={handleScroll}
+            scrollEventThrottle={16}
+            showsVerticalScrollIndicator={false}
+          >
+            {/* Open A2 Frameless Large Title Header */}
+            <View style={[styles.hero, { paddingTop: insets.top + spacing.sm }]}>
+              <View style={styles.titleRow}>
+                <Text style={styles.title}>{t('nav.settings')}</Text>
+                <View style={styles.headerPills}>
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.headerPill,
+                      webPillShadow,
+                      pressed && styles.pillPressed,
+                    ]}
+                    onPress={() => {
+                      triggerHapticSelection();
+                      setThemeMode(nextThemeMode);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      isZh
+                        ? `切换外观主题（当前：${themeModeLabel}）`
+                        : `Switch theme (${themeModeLabel})`
+                    }
+                  >
+                    <Svg width={14} height={14} viewBox="0 0 24 24">
+                      {themeMode === 'dark' ? (
+                        <Path
+                          d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
+                          stroke={theme.textPrimary}
+                          strokeWidth={2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          fill="none"
+                        />
+                      ) : themeMode === 'light' ? (
+                        <>
+                          <Circle
+                            cx={12}
+                            cy={12}
+                            r={4.2}
+                            stroke={theme.textPrimary}
+                            strokeWidth={2}
+                            fill="none"
+                          />
+                          <Path
+                            d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
+                            stroke={theme.textPrimary}
+                            strokeWidth={2}
+                            strokeLinecap="round"
+                            fill="none"
+                          />
+                        </>
+                      ) : (
+                        <Path
+                          d="M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9zm0 16V5a7 7 0 0 1 0 14z"
+                          fill={theme.textPrimary}
+                        />
+                      )}
+                    </Svg>
+                    <Text style={styles.headerPillText}>{themeModeLabel}</Text>
+                  </Pressable>
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.headerPill,
+                      styles.langPill,
+                      webPillShadow,
+                      pressed && styles.pillPressed,
+                    ]}
+                    onPress={() => {
+                      triggerHapticSelection();
+                      void i18n.changeLanguage(isZh ? 'en' : 'zh-CN');
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('settingsExtras.switchLanguage')}
+                  >
+                    <Text style={[styles.headerPillText, styles.langPillText]}>
+                      {isZh ? 'EN' : '中文'}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+              <Text style={styles.subtitle}>{t('settingsExtras.heroSubtitle')}</Text>
+            </View>
 
         <AppearanceSection />
 
@@ -219,7 +345,9 @@ export function SettingsScreen() {
         <CloudAndSyncSection db={db} />
         <AboutAndVersionSection />
       </ScrollView>
-    </SafeAreaView>
+          <ScrollCollapseHeader title={t('nav.settings')} scrollY={scrollY} />
+        </SafeAreaView>
+      </ScreenTransition>
     </GeminiBackdrop>
   );
 }
@@ -231,9 +359,9 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
       backgroundColor: 'transparent',
     },
     content: {
-      padding: spacing.lg,
+      paddingHorizontal: spacing.lg,
       paddingBottom: spacing.dockBottomInset + 24,
-      gap: spacing.sm,
+      gap: spacing.md,
     },
     loadingContainer: {
       flex: 1,
@@ -246,43 +374,63 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
       color: theme.textSecondary,
     },
     hero: {
-      paddingBottom: spacing.sm,
-    },
-    eyebrow: {
-      ...typography.overline,
-      color: theme.textSecondary,
-      marginBottom: spacing.xs,
+      paddingBottom: 2,
     },
     title: {
       ...typography.largeTitle,
       color: theme.textPrimary,
+      flexShrink: 1,
     },
     titleRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: spacing.sm,
     },
-    langToggle: {
-      width: 44,
-      height: 44,
+    headerPills: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      flexShrink: 0,
+    },
+    headerPill: {
+      minHeight: 36,
+      paddingHorizontal: 12,
+      flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: radius.md,
-      backgroundColor: theme.primarySoft,
-      borderWidth: 1,
-      borderColor: theme.primaryBorder,
+      gap: 6,
+      borderRadius: radius.full,
+      backgroundColor: theme.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.borderLight,
+      shadowColor: theme.shadow,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 1,
+      shadowRadius: 10,
+      elevation: 1,
     },
-    langToggleText: {
-      ...typography.caption,
+    headerPillText: {
+      ...typography.footnote,
+      color: theme.textPrimary,
+      fontWeight: '700',
+    },
+    langPill: {
+      backgroundColor: theme.primarySoft,
+      borderColor: theme.primaryBorder,
+      paddingHorizontal: 13,
+    },
+    langPillText: {
       color: theme.primary,
-      fontWeight: '800',
-      fontSize: 12,
+    },
+    pillPressed: {
+      opacity: 0.72,
     },
     subtitle: {
-      ...typography.body,
+      ...typography.subhead,
       color: theme.textSecondary,
-      marginTop: spacing.xs,
-      lineHeight: 22,
+      marginTop: 2,
+      lineHeight: 20,
     },
     cardText: {
       ...typography.body,

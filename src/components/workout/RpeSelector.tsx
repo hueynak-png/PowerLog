@@ -1,75 +1,141 @@
 import React from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
+import { useThemeColors } from '@/src/theme/colors';
+import { MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
+import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
-import { radius } from '@/src/theme/radius';
 
 const RPE_VALUES = [5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10] as const;
 
-interface RpeSelectorProps {
+export interface RpeSelectorProps {
   value: number | null;
   onChange: (rpe: number) => void;
   required?: boolean;
 }
 
-function getRpeColor(rpe: number, theme: ColorPalette): string {
-  if (rpe <= 7) return theme.rpeLow;
-  if (rpe <= 8.5) return theme.rpeMedium;
-  return theme.rpeHigh;
-}
-
 export function RpeSelector({ value, onChange, required }: RpeSelectorProps) {
   const { t } = useTranslation();
   const theme = useThemeColors();
+  const reducedMotion = useReducedMotion();
+  const isWeb = Platform.OS === 'web';
+
+  const webChipStyle: ViewStyle | undefined = isWeb
+    ? ({
+        transition: reducedMotion
+          ? 'none'
+          : `background-color 160ms ${MOTION_EASE.smooth}, border-color 160ms ${MOTION_EASE.smooth}, transform 160ms ${MOTION_EASE.spring}`,
+        cursor: 'pointer',
+        userSelect: 'none',
+        outlineStyle: 'none',
+      } as unknown as ViewStyle)
+    : undefined;
+
   return (
     <View style={styles.container}>
-      <Text style={[styles.label, { color: required ? theme.warning : theme.textSecondary }]}>
-        {required ? t('rpeSelector.rpeRequired') : t('common.rpe')}
-      </Text>
-      <View style={styles.grid}>
+      <View style={styles.headerRow}>
+        <Text style={[styles.label, { color: required && value == null ? theme.warning : theme.textTertiary }]}>
+          {required ? t('rpeSelector.rpeRequired') : t('common.rpe')}
+        </Text>
+        {value != null ? (
+          <Text style={[styles.selectedReadout, { color: theme.primary }]}>
+            {`RPE ${Number.isInteger(value) ? value : value.toFixed(1)}`}
+          </Text>
+        ) : null}
+      </View>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.rulerContent}
+        keyboardShouldPersistTaps="handled"
+      >
         {RPE_VALUES.map((rpe) => {
           const isSelected = value === rpe;
-          const rpeColor = getRpeColor(rpe, theme);
           return (
             <Pressable
               key={rpe}
               onPress={() => onChange(rpe)}
-              hitSlop={4}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isSelected }}
               accessibilityLabel={t('rpeSelector.rpeValue', { rpe })}
-              style={[
-                styles.chip,
+              style={({ pressed }) => [
+                styles.pill,
                 {
-                  backgroundColor: isSelected ? rpeColor : theme.surfaceMuted,
-                  borderColor: isSelected ? rpeColor : theme.borderLight,
+                  backgroundColor: isSelected ? theme.primary : theme.surfaceMuted,
+                  borderColor: isSelected ? theme.primary : theme.borderLight,
                 },
+                webChipStyle,
+                pressed && styles.pillPressed,
               ]}
             >
-              <Text style={[styles.chipText, { color: isSelected ? '#FFFFFF' : theme.textPrimary }, isSelected && styles.chipTextSelected]}>
+              <Text
+                style={[
+                  styles.pillText,
+                  { color: isSelected ? theme.primaryText : theme.textSecondary },
+                  isSelected && styles.pillTextSelected,
+                ]}
+              >
                 {Number.isInteger(rpe) ? rpe : rpe.toFixed(1)}
               </Text>
             </Pressable>
           );
         })}
-      </View>
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { marginVertical: spacing.sm },
-  label: { ...typography.footnote, marginBottom: spacing.xs, fontWeight: '700' },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
-  chip: {
-    minWidth: 44,
-    height: 40,
+  container: {
+    marginTop: spacing.xs,
+    marginBottom: 2,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+    paddingHorizontal: 2,
+  },
+  label: {
+    ...typography.caption,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  selectedReadout: {
+    ...typography.caption,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  rulerContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 2,
+    paddingRight: spacing.xs,
+  },
+  pill: {
+    minWidth: 40,
+    height: 34,
     borderRadius: radius.full,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: spacing.sm,
+    paddingHorizontal: 10,
     borderWidth: 1,
   },
-  chipText: { ...typography.subhead, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  chipTextSelected: { fontWeight: '700' },
+  pillPressed: {
+    opacity: 0.82,
+    transform: [{ scale: 0.96 }],
+  },
+  pillText: {
+    ...typography.footnote,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  pillTextSelected: {
+    fontWeight: '800',
+  },
 });

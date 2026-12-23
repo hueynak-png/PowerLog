@@ -18,16 +18,33 @@ type ThemeColors = ReturnType<typeof useThemeColors>;
 
 function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: boolean): ViewStyle {
   const isWeb = Platform.OS === 'web';
+  const defaultWebShadow: ViewStyle = isWeb
+    ? ({
+        boxShadow: isDark
+          ? 'inset 0 1px 0 rgba(255,255,255,0.06), 0 8px 24px rgba(0,0,0,0.34)'
+          : '0 6px 20px rgba(15,23,42,0.055), 0 1px 3px rgba(15,23,42,0.03)',
+      } as unknown as ViewStyle)
+    : {};
+
+  const elevatedWebShadow: ViewStyle = isWeb
+    ? ({
+        boxShadow: isDark
+          ? 'inset 0 1px 0 rgba(255,255,255,0.075), 0 14px 36px rgba(0,0,0,0.44)'
+          : '0 10px 28px rgba(15,23,42,0.075), 0 2px 6px rgba(15,23,42,0.035)',
+      } as unknown as ViewStyle)
+    : {};
+
   const base: ViewStyle = {
     backgroundColor: theme.surface,
-    borderRadius: radius.xl,
+    borderRadius: radius.bento,
     borderWidth: 1,
     borderColor: theme.borderLight,
     shadowColor: theme.shadow,
-    shadowOffset: { width: 0, height: 4 },
+    shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 1,
-    shadowRadius: 12,
+    shadowRadius: 18,
     elevation: 1,
+    ...defaultWebShadow,
   };
 
   switch (variant) {
@@ -38,34 +55,21 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: b
         elevation: 0,
         borderWidth: 1,
         borderColor: theme.border,
-        backgroundColor: isWeb ? theme.glassSurface : theme.surface,
-        ...(isWeb
-          ? ({
-              backdropFilter: 'blur(16px)',
-              WebkitBackdropFilter: 'blur(16px)',
-            } as unknown as ViewStyle)
-          : {}),
+        backgroundColor: theme.surface,
+        ...(isWeb ? ({ boxShadow: 'none' } as unknown as ViewStyle) : {}),
       };
     case 'elevated':
     case 'glass':
       return {
         ...base,
-        backgroundColor: isWeb ? theme.glassSurface : theme.surfaceRaised,
-        borderColor: isWeb ? theme.glassBorder : theme.borderLight,
+        backgroundColor: theme.surface,
+        borderColor: theme.borderLight,
         shadowColor: theme.shadowMedium,
         shadowOffset: { width: 0, height: 10 },
         shadowOpacity: 1,
         shadowRadius: 24,
         elevation: 2,
-        ...(isWeb
-          ? ({
-              backdropFilter: 'blur(22px)',
-              WebkitBackdropFilter: 'blur(22px)',
-              boxShadow: isDark
-                ? 'inset 0 1px 0 rgba(255,255,255,0.14), 0 14px 36px rgba(0,0,0,0.34)'
-                : 'inset 0 1px 0 rgba(255,255,255,0.92), 0 12px 32px rgba(25,103,210,0.08)',
-            } as unknown as ViewStyle)
-          : {}),
+        ...elevatedWebShadow,
       };
     case 'coach':
       return {
@@ -74,14 +78,17 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: b
         borderColor: theme.coachBorder,
         shadowOpacity: 0,
         elevation: 0,
+        ...(isWeb ? ({ boxShadow: 'none' } as unknown as ViewStyle) : {}),
       };
     case 'tonal':
       return {
         ...base,
+        borderRadius: radius.well,
         backgroundColor: theme.surfaceMuted,
         borderColor: theme.borderLight,
         shadowOpacity: 0,
         elevation: 0,
+        ...(isWeb ? ({ boxShadow: 'none' } as unknown as ViewStyle) : {}),
       };
     case 'default':
     default:

@@ -1,8 +1,9 @@
 import React, { useId, useMemo } from 'react';
 import { Platform, StyleSheet, Text, View, type ViewStyle } from 'react-native';
-import Svg, { Defs, Ellipse, LinearGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
+import Svg, { Defs, Ellipse, G, LinearGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useThemeColors } from '@/src/theme/colors';
+import { useReducedMotion } from '@/src/theme/motion';
 import { radius, spacing, typography } from '@/src/theme';
 
 export type IpfPlate = {
@@ -78,6 +79,7 @@ export type BarbellPlateVisualizerProps = {
   accentColor?: string;
   compact?: boolean;
   isZh?: boolean;
+  variant?: 'island' | 'well';
 };
 
 function getDumbbellTierColor(weightKg: number): string {
@@ -103,9 +105,6 @@ function calculateSingleStackPlates(loadKg: number): IpfPlate[] {
 type LaidOutPlate = IpfPlate & { x: number; y: number };
 type TypeToken = { fontSize?: number; fontWeight?: '400' | '500' | '600' | '700' };
 
-const WEB_BLUR: ViewStyle | undefined =
-  Platform.OS === 'web' ? ({ backdropFilter: 'blur(12px)' } as unknown as ViewStyle) : undefined;
-
 const typeTokens = typography as unknown as Record<string, TypeToken | undefined>;
 const footnoteType: TypeToken =
   typeTokens.caption ?? typeTokens.footnote ?? typeTokens.small ?? { fontSize: 10, fontWeight: '500' };
@@ -118,15 +117,17 @@ export function BarbellPlateVisualizer({
   weightKg,
   barKg = 20,
   equipment = 'barbell',
-  bodyweightKg,
   title,
   subtitle,
   accentColor,
   compact = false,
   isZh = false,
+  variant = 'well',
 }: BarbellPlateVisualizerProps) {
   const scheme = useColorScheme() ?? 'light';
   const isDark = scheme === 'dark';
+  const isWeb = Platform.OS === 'web';
+  const reducedMotion = useReducedMotion();
   const theme = useThemeColors();
   const textColor = theme.textPrimary;
   const mutedColor = theme.textSecondary;
@@ -136,16 +137,26 @@ export function BarbellPlateVisualizer({
   const dbHeadGradId = `db-head-${uid}`;
   const accent = accentColor ?? '#C82820';
 
+  const plateKeyPrefix = `${equipment}-${weightKg ?? 'none'}`;
+  const getPlateAnimProps = (idx: number): Record<string, unknown> =>
+    isWeb && !reducedMotion
+      ? {
+          style: {
+            animation: 'ironbasePlateSlide 260ms cubic-bezier(0.22, 1, 0.36, 1) both',
+            animationDelay: `${idx * 34}ms`,
+          },
+        }
+      : {};
+
   const result = useMemo(
     () => (equipment === 'barbell' && weightKg != null ? calculateIpfPlates(weightKg, barKg) : null),
     [equipment, weightKg, barKg],
   );
 
   const dipAddedKg = useMemo(() => {
-    if (equipment !== 'bodyweight' || weightKg == null) return 0;
-    const bw = bodyweightKg != null && bodyweightKg > 0 ? bodyweightKg : 0;
-    return bw > 0 && weightKg > bw ? Math.round((weightKg - bw) * 4) / 4 : 0;
-  }, [equipment, weightKg, bodyweightKg]);
+    if (equipment !== 'bodyweight' || weightKg == null || weightKg <= 0) return 0;
+    return Math.round(weightKg * 4) / 4;
+  }, [equipment, weightKg]);
 
   const dipPlates = useMemo(
     () => (equipment === 'bodyweight' ? calculateSingleStackPlates(dipAddedKg) : []),
@@ -176,12 +187,14 @@ export function BarbellPlateVisualizer({
       if (weightKg == null) {
         return isZh ? '自重 / 负重引体' : 'Bodyweight / Weighted';
       }
-      if (dipAddedKg > 0 && bodyweightKg != null) {
-        return isZh
-          ? `体重 ${formatKg(bodyweightKg)} + 外挂 ${formatKg(dipAddedKg)} kg`
-          : `BW ${formatKg(bodyweightKg)} + ${formatKg(dipAddedKg)} kg`;
+      if (dipAddedKg > 0) {
+        const dipChain = dipPlates.map((plate) => formatKg(plate.kg)).join(' + ');
+        if (dipChain) {
+          return isZh ? `外挂配片: ${dipChain} kg` : `Added plates: ${dipChain} kg`;
+        }
+        return isZh ? `外挂 +${formatKg(dipAddedKg)} kg` : `Added +${formatKg(dipAddedKg)} kg`;
       }
-      return isZh ? `系统负重 ${formatKg(weightKg)} kg` : `System load ${formatKg(weightKg)} kg`;
+      return isZh ? '纯自重（无外挂）' : 'Bodyweight only';
     }
     if (weightKg == null) {
       return isZh ? '输入重量以预览配片' : 'Enter a weight to preview plates';
@@ -220,17 +233,39 @@ export function BarbellPlateVisualizer({
   const rightCapX = rightHeadX + dbHeadW;
   const dbKnurlX = [132, 138, 144, 150, 156, 162, 168, 174, 180, 186];
 
+  const containerStyle: ViewStyle =
+    variant === 'island'
+      ? {
+          backgroundColor: theme.surface,
+          borderRadius: radius.island,
+          borderWidth: 1,
+          borderColor: theme.borderLight,
+          paddingHorizontal: spacing.md + 2,
+          paddingVertical: spacing.md - 2,
+          shadowColor: theme.shadow,
+          shadowOffset: { width: 0, height: 8 },
+          shadowOpacity: 1,
+          shadowRadius: 24,
+          elevation: 2,
+          ...(isWeb
+            ? ({
+                boxShadow: isDark
+                  ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 14px 36px rgba(0, 0, 0, 0.42)'
+                  : '0 10px 30px rgba(15, 23, 42, 0.055), 0 2px 6px rgba(15, 23, 42, 0.03)',
+              } as unknown as ViewStyle)
+            : {}),
+        }
+      : {
+          backgroundColor: theme.surfaceMuted,
+          borderRadius: radius.well,
+          borderWidth: 1,
+          borderColor: theme.borderLight,
+          paddingHorizontal: spacing.md,
+          paddingVertical: spacing.sm,
+        };
+
   return (
-    <View
-      style={[
-        styles.well,
-        {
-          backgroundColor: isDark ? 'rgba(17,20,27,0.55)' : 'rgba(255,255,255,0.68)',
-          borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
-        },
-        WEB_BLUR,
-      ]}
-    >
+    <View style={[styles.container, containerStyle]}>
       {(title || weightKg != null) && (
         <View style={styles.header}>
           {title ? (
@@ -243,8 +278,21 @@ export function BarbellPlateVisualizer({
           <View style={styles.headerRight}>
             {weightKg != null && (
               <Text style={[styles.weight, { color: textColor }]}>
-                {formatKg(weightKg)}
-                <Text style={styles.unit}> kg</Text>
+                {equipment === 'bodyweight' ? (
+                  dipAddedKg > 0 ? (
+                    <>
+                      +{formatKg(dipAddedKg)}
+                      <Text style={styles.unit}> kg</Text>
+                    </>
+                  ) : (
+                    isZh ? '自重' : 'BW'
+                  )
+                ) : (
+                  <>
+                    {formatKg(weightKg)}
+                    <Text style={styles.unit}> kg</Text>
+                  </>
+                )}
               </Text>
             )}
             {subtitle ? (
@@ -432,7 +480,7 @@ export function BarbellPlateVisualizer({
                   const ph = Math.min(54, Math.round(p.height * 0.56));
                   const py = 43;
                   return (
-                    <React.Fragment key={`dip-${p.kg}-${idx}`}>
+                    <G key={`${plateKeyPrefix}-dip-${p.kg}-${idx}`} {...getPlateAnimProps(idx)}>
                       <Rect x={px} y={py} width={p.width} height={ph} rx={2} fill={p.color} stroke={p.stroke} strokeWidth={0.9} />
                       <Rect x={px + 1} y={py + 3} width={1.4} height={ph - 6} rx={0.7} fill="rgba(255,255,255,0.24)" />
                       {p.label ? (
@@ -447,7 +495,7 @@ export function BarbellPlateVisualizer({
                           {p.label}
                         </SvgText>
                       ) : null}
-                    </React.Fragment>
+                    </G>
                   );
                 });
               })()
@@ -541,7 +589,7 @@ export function BarbellPlateVisualizer({
         <Rect x={123.9} y={45} width={0.9} height={14} rx={0.45} fill="rgba(0,0,0,0.22)" />
 
         {laidOut.map((plate, index) => (
-          <React.Fragment key={`${plate.kg}-${index}`}>
+          <G key={`${plateKeyPrefix}-plate-${plate.kg}-${index}`} {...getPlateAnimProps(index)}>
             <Rect
               x={plate.x + plate.width}
               y={plate.y + 2}
@@ -587,39 +635,41 @@ export function BarbellPlateVisualizer({
                 {plate.label}
               </SvgText>
             ) : null}
-          </React.Fragment>
+          </G>
         ))}
 
         {/* Compact competition lock collar (true proportional scale) */}
-        <Rect
-          x={collarX}
-          y={43.5}
-          width={8.5}
-          height={17}
-          rx={2.2}
-          fill={isDark ? '#2A3142' : '#3B4459'}
-          stroke={isDark ? '#56627A' : '#4A556B'}
-          strokeWidth={0.7}
-        />
-        <Rect
-          x={collarX + 0.9}
-          y={44.4}
-          width={1.1}
-          height={15.2}
-          rx={0.55}
-          fill="rgba(255,255,255,0.20)"
-        />
-        <Rect
-          x={collarX + 2.7}
-          y={48.8}
-          width={3.1}
-          height={6.4}
-          rx={1.5}
-          fill={isDark ? '#D7DFEA' : '#EEF2F7'}
-          stroke="#8B96A8"
-          strokeWidth={0.45}
-        />
-        <Rect x={collarX + 5.1} y={45} width={3.1} height={3.1} rx={1} fill={accent} />
+        <G key={`${plateKeyPrefix}-collar`} {...getPlateAnimProps(laidOut.length)}>
+          <Rect
+            x={collarX}
+            y={43.5}
+            width={8.5}
+            height={17}
+            rx={2.2}
+            fill={isDark ? '#2A3142' : '#3B4459'}
+            stroke={isDark ? '#56627A' : '#4A556B'}
+            strokeWidth={0.7}
+          />
+          <Rect
+            x={collarX + 0.9}
+            y={44.4}
+            width={1.1}
+            height={15.2}
+            rx={0.55}
+            fill="rgba(255,255,255,0.20)"
+          />
+          <Rect
+            x={collarX + 2.7}
+            y={48.8}
+            width={3.1}
+            height={6.4}
+            rx={1.5}
+            fill={isDark ? '#D7DFEA' : '#EEF2F7'}
+            stroke="#8B96A8"
+            strokeWidth={0.45}
+          />
+          <Rect x={collarX + 5.1} y={45} width={3.1} height={3.1} rx={1} fill={accent} />
+        </G>
           </React.Fragment>
         )}
       </Svg>
@@ -640,11 +690,7 @@ export function BarbellPlateVisualizer({
 }
 
 const styles = StyleSheet.create({
-  well: {
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+  container: {
     overflow: 'hidden',
   },
   header: {

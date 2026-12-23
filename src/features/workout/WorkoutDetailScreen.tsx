@@ -3,9 +3,9 @@ import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { GeminiBackdrop } from '@/src/components/ui';
+import { GeminiBackdrop, SafeAreaView, ScreenTransition } from '@/src/components/ui';
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
 import { MetricCard } from '@/src/components/ui/MetricCard';
@@ -188,13 +188,14 @@ export function WorkoutDetailScreen() {
 
   return (
     <GeminiBackdrop>
-      <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScreenTransition variant="push">
+        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+        <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + spacing.sm }]} keyboardShouldPersistTaps="handled">
           <Pressable onPress={() => router.back()} style={styles.backBtn}>
             <Text style={styles.backBtnText}>{`‹ ${t('common.back')}`}</Text>
           </Pressable>
 
-          <View style={[styles.hero, { paddingTop: insets.top }]}>
+          <View style={styles.hero}>
             <Text style={styles.eyebrow}>{t('workout.workoutDetails')}</Text>
             <Text style={styles.title}>{session ? formatDateTimeLocale(session.startedAt, i18n.language) : t('workoutDetail.completedSession')}</Text>
             <Text style={styles.subtitle}>{t('workoutDetail.readonlyHint')}</Text>
@@ -344,7 +345,6 @@ export function WorkoutDetailScreen() {
               <Text style={styles.empty}>{t('workoutDetail.noExerciseData')}</Text>
             </Card>
           )}
-          {isEditing && showPicker && <ExercisePickerModal onSelect={() => setShowPicker(false)} />}
 
           {session?.notes ? (
             <>
@@ -358,7 +358,15 @@ export function WorkoutDetailScreen() {
           <Button title={t('workout.viewSummary')} variant="secondary" onPress={() => session && router.push(`/workout/${session.id}/summary` as Href)} />
           <Button title={t('common.done')} onPress={() => router.replace('/(tabs)/calendar')} />
         </ScrollView>
-      </SafeAreaView>
+        {isEditing ? (
+          <ExercisePickerModal
+            visible={showPicker}
+            onSelect={() => setShowPicker(false)}
+            onClose={() => setShowPicker(false)}
+          />
+        ) : null}
+        </SafeAreaView>
+      </ScreenTransition>
     </GeminiBackdrop>
   );
 }
@@ -369,7 +377,7 @@ function createStyles(theme: ColorPalette) {
     content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset, gap: spacing.md },
     backBtn: { alignSelf: 'flex-start', paddingVertical: spacing.sm },
     backBtnText: { ...typography.callout, color: theme.primary, fontWeight: '600' },
-    hero: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
+    hero: { paddingTop: spacing.xs, paddingBottom: spacing.sm },
     eyebrow: { ...typography.footnote, color: theme.success, fontWeight: '700', textTransform: 'uppercase' },
     title: { ...typography.title2, color: theme.textPrimary, marginTop: spacing.sm },
     subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.sm, lineHeight: 22 },
