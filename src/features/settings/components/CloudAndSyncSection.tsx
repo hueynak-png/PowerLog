@@ -485,7 +485,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     sheetsConfigured == null ? '检查中…' : sheetsConfigured ? '已连接' : '未配置';
 
   const sheetsTileTimeLabel = sheetsPrefs.lastSyncedAt
-    ? `上次 ${formatShortTime(sheetsPrefs.lastSyncedAt)}`
+    ? formatShortTime(sheetsPrefs.lastSyncedAt)
     : sheetsPrefs.autoSyncOnWorkoutComplete
       ? '练完自动推送'
       : '手动同步';
@@ -586,20 +586,42 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
       >
         <View style={styles.statusTilesRow}>
           <View style={styles.statusTile}>
-            <Text style={styles.tileLabel}>Cloudflare 云快照</Text>
+            <Text style={styles.tileLabel} numberOfLines={1}>
+              Cloudflare 云快照
+            </Text>
             <View style={styles.tileValueRow}>
               <View style={[styles.tileDot, { backgroundColor: cloudStateTone }]} />
-              <Text style={styles.tileValue}>{cloudStatusLabel}</Text>
+              <Text style={styles.tileValue} numberOfLines={1}>
+                {cloudStatusLabel}
+              </Text>
             </View>
-            <Text style={styles.tileMeta}>{cloudTileMeta}</Text>
+            <Text
+              style={styles.tileMeta}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.82}
+            >
+              {cloudTileMeta}
+            </Text>
           </View>
           <View style={styles.statusTile}>
-            <Text style={styles.tileLabel}>Google 表格镜像</Text>
+            <Text style={styles.tileLabel} numberOfLines={1}>
+              Google 表格镜像
+            </Text>
             <View style={styles.tileValueRow}>
               <View style={[styles.tileDot, { backgroundColor: sheetsTone }]} />
-              <Text style={styles.tileValue}>{sheetsStatusLabel}</Text>
+              <Text style={styles.tileValue} numberOfLines={1}>
+                {sheetsStatusLabel}
+              </Text>
             </View>
-            <Text style={styles.tileMeta}>{sheetsTileMeta}</Text>
+            <Text
+              style={styles.tileMeta}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.82}
+            >
+              {sheetsTileMeta}
+            </Text>
           </View>
         </View>
 
@@ -648,16 +670,46 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
             <Text style={styles.conflictTitle}>需要选择保留版本</Text>
             <View style={styles.compareRow}>
               <View style={styles.compareCol}>
-                <Text style={styles.compareLabel}>本机数据</Text>
-                <Text style={styles.compareValue}>{localDbSummary}</Text>
-                <Text style={styles.compareMeta}>
-                  上次同步：{syncStatusMeta.lastSyncedAt ? formatTime(syncStatusMeta.lastSyncedAt) : '无'}
+                <Text style={styles.compareLabel} numberOfLines={1}>
+                  本机数据
+                </Text>
+                <Text
+                  style={styles.compareValue}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                >
+                  {localDbSummary}
+                </Text>
+                <Text
+                  style={styles.compareMeta}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                >
+                  上次 {syncStatusMeta.lastSyncedAt ? formatTime(syncStatusMeta.lastSyncedAt) : '无'}
                 </Text>
               </View>
               <View style={styles.compareCol}>
-                <Text style={styles.compareLabel}>云端最新</Text>
-                <Text style={styles.compareValue}>{cloudLatestSummary}</Text>
-                <Text style={styles.compareMeta}>SHA: {cloudLatestSha}</Text>
+                <Text style={styles.compareLabel} numberOfLines={1}>
+                  云端最新
+                </Text>
+                <Text
+                  style={styles.compareValue}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                >
+                  {cloudLatestSummary}
+                </Text>
+                <Text
+                  style={styles.compareMeta}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                >
+                  SHA: {cloudLatestSha}
+                </Text>
               </View>
             </View>
             <View style={styles.buttonRow}>
@@ -848,6 +900,7 @@ const createStyles = (theme: ColorPalette) =>
     statusTilesRow: { flexDirection: 'row', gap: spacing.sm },
     statusTile: {
       flex: 1,
+      minWidth: 0,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.textSecondary,
       borderRadius: 12,
@@ -870,6 +923,7 @@ const createStyles = (theme: ColorPalette) =>
       ...typography.subhead,
       color: theme.textPrimary,
       fontWeight: '700',
+      flexShrink: 1,
     },
     tileMeta: {
       ...typography.footnote,
@@ -905,7 +959,7 @@ const createStyles = (theme: ColorPalette) =>
       fontWeight: '700',
     },
     compareRow: { flexDirection: 'row', gap: spacing.sm },
-    compareCol: { flex: 1, gap: 2 },
+    compareCol: { flex: 1, minWidth: 0, gap: 2 },
     compareLabel: {
       ...typography.footnote,
       color: theme.textSecondary,

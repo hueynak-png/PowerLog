@@ -59,6 +59,29 @@ function formatSuggestionType(type: string, isZh: boolean): string {
   return SUGGESTION_TYPE_LABELS_EN[key] ?? type.replace(/_/g, ' ');
 }
 
+function formatPeriodRange(start: string, end: string): string {
+  const parseDate = (value: string) => {
+    const parts = value.split('-');
+    if (parts.length !== 3) return null;
+    const [y, m, d] = parts;
+    if (!y || !m || !d) return null;
+    return { y, m, d };
+  };
+  const s = parseDate(start);
+  const e = parseDate(end);
+  if (!s || !e) return `${start} → ${end}`;
+
+  const currentYear = String(new Date().getFullYear());
+
+  if (s.y === e.y && s.y === currentYear) {
+    return `${s.m}-${s.d} → ${e.m}-${e.d}`;
+  }
+  if (s.y !== e.y) {
+    return `${s.y.slice(-2)}/${s.m}/${s.d} → ${e.y.slice(-2)}/${e.m}/${e.d}`;
+  }
+  return `${s.y.slice(-2)}/${s.m}/${s.d} → ${e.m}/${e.d}`;
+}
+
 export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const { t, i18n } = useTranslation();
   const isZh = i18n.language?.startsWith('zh') ?? true;
@@ -449,10 +472,15 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                   <Card key={item.id} variant="outlined" style={styles.historyCard}>
                     <View style={styles.historyRow}>
                       <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={styles.historyPeriod}>
-                          {item.periodStart} → {item.periodEnd}
+                        <Text
+                          style={styles.historyPeriod}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.82}
+                        >
+                          {formatPeriodRange(item.periodStart, item.periodEnd)}
                         </Text>
-                        <Text style={styles.historyDate}>{formatDate(item.generatedAt)}</Text>
+                        <Text style={styles.historyDate} numberOfLines={1}>{formatDate(item.generatedAt)}</Text>
                       </View>
                       <View style={styles.historyActions}>
                         <Button

@@ -180,6 +180,8 @@ export function CalendarScreen() {
   const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
   const startWorkout = useActiveWorkoutStore((state) => state.startWorkout);
   const startWorkoutFromProgram = useActiveWorkoutStore((state) => state.startWorkoutFromProgram);
+  const activeStoreSessionId = useActiveWorkoutStore((state) => state.session?.id ?? null);
+  const activeStoreIsActive = useActiveWorkoutStore((state) => state.isActive);
   const { t } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? '').toLowerCase().startsWith('zh');
   const insets = useSafeAreaInsets();
@@ -232,7 +234,7 @@ export function CalendarScreen() {
       setMonthWorkouts(workouts);
       setMonthRestDays(restDays);
     });
-  }, [db, year, month, refreshKey]);
+  }, [db, year, month, refreshKey, activeStoreSessionId, activeStoreIsActive]);
 
   // Refresh month workouts when tab regains focus (after completing a workout or setting a Rest Day on Home)
   useFocusEffect(
@@ -276,7 +278,7 @@ export function CalendarScreen() {
       setSelectedRestDay(restDay ?? null);
       console.log(`[Calendar] ${selectedDate}: ${workouts.length} completed, ${scheduled.length} scheduled`);
     });
-  }, [db, selectedDate, monthWorkouts, refreshKey]);
+  }, [db, selectedDate, monthWorkouts, refreshKey, activeStoreSessionId, activeStoreIsActive]);
 
   // Collect dates with uncompleted scheduled days for calendar dots (from the current active program)
   const [scheduledMonthDates, setScheduledMonthDates] = useState<Set<string>>(new Set());
@@ -380,6 +382,12 @@ export function CalendarScreen() {
 
   const handleStartWorkout = useCallback(async (date: string) => {
     if (!db) return;
+    // If there's already an in-progress workout, resume it instead of creating a duplicate.
+    const existingActive = dayWorkouts.find((w) => !w.endedAt && !w.durationSeconds);
+    if (existingActive) {
+      router.push(`/workout/${existingActive.id}` as Href);
+      return;
+    }
     // Single scheduled day → auto-start
     if (scheduledDays.length === 1) {
       await startWorkoutFromProgram(db, scheduledDays[0].id);
@@ -411,14 +419,20 @@ export function CalendarScreen() {
     await startWorkout(db, date);
     const sessionId = useActiveWorkoutStore.getState().session?.id;
     if (sessionId) router.push(`/workout/${sessionId}` as Href);
-  }, [db, router, startWorkout, startWorkoutFromProgram, scheduledDays, t]);
+  }, [db, router, startWorkout, startWorkoutFromProgram, scheduledDays, dayWorkouts, t]);
 
   const handleStartScheduledWorkout = useCallback(async (programDayId: string) => {
     if (!db) return;
+    // Resume an already in-progress session for this program day instead of duplicating.
+    const existingActive = dayWorkouts.find((w) => !w.endedAt && !w.durationSeconds && w.programDayId === programDayId);
+    if (existingActive) {
+      router.push(`/workout/${existingActive.id}` as Href);
+      return;
+    }
     await startWorkoutFromProgram(db, programDayId);
     const sessionId = useActiveWorkoutStore.getState().session?.id;
     if (sessionId) router.push(`/workout/${sessionId}` as Href);
-  }, [db, router, startWorkoutFromProgram]);
+  }, [db, router, startWorkoutFromProgram, dayWorkouts]);
 
   const closeRescheduleModal = useCallback(() => {
     setShowReschedulePicker(false);
@@ -529,14 +543,18 @@ export function CalendarScreen() {
       t('common.deleteWorkoutConfirm', { date: session.date }),
       async () => {
         await deleteWorkoutSession(db, session.id);
+        useActiveWorkoutStore.getState().clearActiveSessionIfMatches(session.id);
         setDayWorkouts((prev) => prev.filter((w) => w.id !== session.id));
         setMonthWorkouts((prev) => prev.filter((w) => w.id !== session.id));
+        setRefreshKey((k) => k + 1);
       },
     );
   }, [db]);
 
-  const completedCount = dayWorkouts.filter((w) => Boolean(w.endedAt || w.durationSeconds)).length;
-  const inProgressCount = dayWorkouts.length - completedCount;
+  const completedWorkouts = dayWorkouts.filter((w) => Boolean(w.endedAt || w.durationSeconds));
+  const inProgressWorkouts = dayWorkouts.filter((w) => !w.endedAt && !w.durationSeconds);
+  const completedCount = completedWorkouts.length;
+  const inProgressCount = inProgressWorkouts.length;
 
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
 
@@ -828,91 +846,149 @@ export function CalendarScreen() {
                 </View>
 
                 {/* Scheduled program days — sculpted 24px islands */}
-                {scheduledDays.map((sd) => (
-                  <View
-                    key={sd.id}
-                    testID="scheduled-card"
-                    style={[styles.sculptedIsland, webCardShadow]}
-                  >
-                    <Pressable
-                      onPress={() => {
-                        triggerHapticSelection();
-                        setPreviewDay(sd);
-                      }}
-                      testID={`scheduled-card-preview-area-${sd.id}`}
-                      style={({ pressed }) => [styles.scheduledCopyWrap, pressed && styles.pressed]}
+                {scheduledDays.map((sd) => {
+                  const activeMatch = inProgressWorkouts.find((w) => w.programDayId === sd.id);
+                  const completedMatch = completedWorkouts.find((w) => w.programDayId === sd.id);
+
+                  return (
+                    <View
+                      key={sd.id}
+                      testID="scheduled-card"
+                      style={[styles.sculptedIsland, webCardShadow]}
                     >
-                      <View style={styles.islandTagRow}>
-                        <View style={styles.scheduledBadge}>
-                          <View style={[styles.badgeDot, { backgroundColor: theme.accent }]} />
-                          <Text style={styles.scheduledBadgeText}>
-                            {isZh ? `第 ${sd.weekNumber} 周 · 第 ${sd.dayNumber} 天` : `W${sd.weekNumber}D${sd.dayNumber}`}
-                          </Text>
-                        </View>
-                        {sd.estimatedDuration ? (
-                          <Text style={styles.islandDurationText}>
-                            {isZh ? `约 ${sd.estimatedDuration} 分` : `~${sd.estimatedDuration} min`}
-                          </Text>
-                        ) : null}
-                      </View>
-
-                      <Text style={styles.workoutTime}>{sd.title || sd.programName}</Text>
-                      <Text style={styles.workoutMeta}>
-                        {sd.programName}
-                        {sd.exerciseCount > 0
-                          ? isZh
-                            ? ` · ${sd.exerciseCount} 个动作`
-                            : ` · ${sd.exerciseCount} exercises`
-                          : ''}
-                      </Text>
-                      {sd.mainFocus ? <Text style={styles.workoutFocus}>{sd.mainFocus}</Text> : null}
-                    </Pressable>
-
-                    <View style={styles.pillActionRow}>
                       <Pressable
-                        testID="scheduled-card-preview-btn"
                         onPress={() => {
                           triggerHapticSelection();
                           setPreviewDay(sd);
                         }}
-                        accessibilityRole="button"
-                        style={({ pressed }) => [styles.actionPillSecondary, pressed && styles.pressed]}
+                        testID={`scheduled-card-preview-area-${sd.id}`}
+                        style={({ pressed }) => [styles.scheduledCopyWrap, pressed && styles.pressed]}
                       >
-                        <Text style={styles.actionPillSecondaryText}>
-                          {isZh ? '预览课表' : 'Preview'}
+                        <View style={styles.islandTagRow}>
+                          <View style={styles.scheduledBadge}>
+                            <View
+                              style={[
+                                styles.badgeDot,
+                                {
+                                  backgroundColor: activeMatch
+                                    ? theme.primary
+                                    : completedMatch
+                                      ? theme.success
+                                      : theme.accent,
+                                },
+                              ]}
+                            />
+                            <Text style={styles.scheduledBadgeText}>
+                              {isZh ? `第 ${sd.weekNumber} 周 · 第 ${sd.dayNumber} 天` : `W${sd.weekNumber}D${sd.dayNumber}`}
+                              {activeMatch
+                                ? isZh
+                                  ? ' · 进行中'
+                                  : ' · Active'
+                                : completedMatch
+                                  ? isZh
+                                    ? ' · 已完成'
+                                    : ' · Done'
+                                  : ''}
+                            </Text>
+                          </View>
+                          {sd.estimatedDuration ? (
+                            <Text style={styles.islandDurationText}>
+                              {isZh ? `约 ${sd.estimatedDuration} 分` : `~${sd.estimatedDuration} min`}
+                            </Text>
+                          ) : null}
+                        </View>
+
+                        <Text style={styles.workoutTime}>{sd.title || sd.programName}</Text>
+                        <Text style={styles.workoutMeta}>
+                          {sd.programName}
+                          {sd.exerciseCount > 0
+                            ? isZh
+                              ? ` · ${sd.exerciseCount} 个动作`
+                              : ` · ${sd.exerciseCount} exercises`
+                            : ''}
                         </Text>
+                        {sd.mainFocus ? <Text style={styles.workoutFocus}>{sd.mainFocus}</Text> : null}
                       </Pressable>
 
-                      <Pressable
-                        testID="scheduled-card-reschedule-btn"
-                        onPress={() => {
-                          triggerHapticSelection();
-                          handleReschedule(sd);
-                        }}
-                        accessibilityRole="button"
-                        style={({ pressed }) => [styles.actionPillSecondary, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.actionPillSecondaryText}>
-                          {isZh ? '改期' : 'Reschedule'}
-                        </Text>
-                      </Pressable>
+                      <View style={styles.pillActionRow}>
+                        <Pressable
+                          testID="scheduled-card-preview-btn"
+                          onPress={() => {
+                            triggerHapticSelection();
+                            setPreviewDay(sd);
+                          }}
+                          accessibilityRole="button"
+                          style={({ pressed }) => [styles.actionPillSecondary, pressed && styles.pressed]}
+                        >
+                          <Text
+                            style={styles.actionPillSecondaryText}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.82}
+                          >
+                            {isZh ? '预览课表' : 'Preview'}
+                          </Text>
+                        </Pressable>
 
-                      <Pressable
-                        testID="scheduled-card-start-btn"
-                        onPress={() => {
-                          triggerHapticSelection();
-                          void handleStartScheduledWorkout(sd.id);
-                        }}
-                        accessibilityRole="button"
-                        style={({ pressed }) => [styles.actionPillPrimary, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.actionPillPrimaryText}>
-                          {isZh ? '开始训练' : 'Start'}
-                        </Text>
-                      </Pressable>
+                        {!(activeMatch || completedMatch) && (
+                          <Pressable
+                            testID="scheduled-card-reschedule-btn"
+                            onPress={() => {
+                              triggerHapticSelection();
+                              handleReschedule(sd);
+                            }}
+                            accessibilityRole="button"
+                            style={({ pressed }) => [styles.actionPillSecondary, pressed && styles.pressed]}
+                          >
+                            <Text
+                              style={styles.actionPillSecondaryText}
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              minimumFontScale={0.82}
+                            >
+                              {isZh ? '改期' : 'Reschedule'}
+                            </Text>
+                          </Pressable>
+                        )}
+
+                        <Pressable
+                          testID="scheduled-card-start-btn"
+                          onPress={() => {
+                            triggerHapticSelection();
+                            if (activeMatch) {
+                              router.push(`/workout/${activeMatch.id}` as Href);
+                            } else if (completedMatch) {
+                              router.push(`/workout/${completedMatch.id}` as Href);
+                            } else {
+                              void handleStartScheduledWorkout(sd.id);
+                            }
+                          }}
+                          accessibilityRole="button"
+                          style={({ pressed }) => [styles.actionPillPrimary, pressed && styles.pressed]}
+                        >
+                          <Text
+                            style={styles.actionPillPrimaryText}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.82}
+                          >
+                            {activeMatch
+                              ? isZh
+                                ? '继续训练'
+                                : 'Resume'
+                              : completedMatch
+                                ? isZh
+                                  ? '查看记录'
+                                  : 'View Log'
+                                : isZh
+                                  ? '开始训练'
+                                  : 'Start'}
+                          </Text>
+                        </Pressable>
+                      </View>
                     </View>
-                  </View>
-                ))}
+                  );
+                })}
 
                 {/* Rest Day Island */}
                 {selectedRestDay && (
@@ -947,62 +1023,80 @@ export function CalendarScreen() {
 
                 {/* Completed / In-progress Workouts — sculpted 24px islands */}
                 {dayWorkouts.length > 0 ? (
-                  dayWorkouts.map((workout) => (
-                    <View key={workout.id} style={[styles.sculptedIsland, webCardShadow]}>
-                      <View style={styles.workoutRow}>
-                        <View style={styles.workoutRowCopy}>
-                          <View style={styles.completedHeaderInline}>
-                            <View
-                              style={[
-                                styles.badgeDot,
-                                {
-                                  backgroundColor:
-                                    workout.endedAt || workout.durationSeconds
-                                      ? theme.success
-                                      : theme.primary,
-                                },
-                              ]}
-                            />
-                            <Text style={styles.workoutTime}>
-                              {new Date(workout.startedAt).toLocaleTimeString(i18n.language, {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
+                  dayWorkouts.map((workout) => {
+                    const isInProgress = !workout.endedAt && !workout.durationSeconds;
+                    return (
+                      <View key={workout.id} style={[styles.sculptedIsland, webCardShadow]}>
+                        <View style={styles.workoutRow}>
+                          <View style={styles.workoutRowCopy}>
+                            <View style={styles.completedHeaderInline}>
+                              <View
+                                style={[
+                                  styles.badgeDot,
+                                  {
+                                    backgroundColor:
+                                      workout.endedAt || workout.durationSeconds
+                                        ? theme.success
+                                        : theme.primary,
+                                  },
+                                ]}
+                              />
+                              <Text style={styles.workoutTime}>
+                                {new Date(workout.startedAt).toLocaleTimeString(i18n.language, {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </Text>
+                            </View>
+                            <Text style={styles.workoutMeta}>
+                              {workout.durationSeconds ? formatDuration(workout.durationSeconds) : t('common.inProgress')}
+                              {workout.totalVolume ? ` · ${Math.round(workout.totalVolume).toLocaleString()} kg` : ''}
+                              {workout.completionRate != null ? ` · ${Math.round(workout.completionRate * 100)}%` : ''}
                             </Text>
                           </View>
-                          <Text style={styles.workoutMeta}>
-                            {workout.durationSeconds ? formatDuration(workout.durationSeconds) : t('common.inProgress')}
-                            {workout.totalVolume ? ` · ${Math.round(workout.totalVolume).toLocaleString()} kg` : ''}
-                            {workout.completionRate != null ? ` · ${Math.round(workout.completionRate * 100)}%` : ''}
-                          </Text>
-                        </View>
-                        <View style={styles.workoutActions}>
-                          <Pressable
-                            onPress={() => {
-                              triggerHapticSelection();
-                              router.push(`/workout/${workout.id}` as Href);
-                            }}
-                            accessibilityRole="button"
-                            style={({ pressed }) => [styles.compactPillPrimary, pressed && styles.pressed]}
-                          >
-                            <Text style={styles.compactPillPrimaryText}>
-                              {isZh ? '查看详情' : t('common.view')}
-                            </Text>
-                          </Pressable>
-                          <Pressable
-                            onPress={() => {
-                              triggerHapticSelection();
-                              void handleDeleteWorkout(workout);
-                            }}
-                            accessibilityRole="button"
-                            style={({ pressed }) => [styles.compactPillDanger, pressed && styles.pressed]}
-                          >
-                            <Text style={styles.compactPillDangerText}>{t('common.delete')}</Text>
-                          </Pressable>
+                          <View style={styles.workoutActions}>
+                            <Pressable
+                              onPress={() => {
+                                triggerHapticSelection();
+                                router.push(`/workout/${workout.id}` as Href);
+                              }}
+                              accessibilityRole="button"
+                              style={({ pressed }) => [
+                                isInProgress ? styles.compactPillResume : styles.compactPillPrimary,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text
+                                style={
+                                  isInProgress
+                                    ? styles.compactPillResumeText
+                                    : styles.compactPillPrimaryText
+                                }
+                              >
+                                {isInProgress
+                                  ? isZh
+                                    ? '继续训练'
+                                    : 'Resume'
+                                  : isZh
+                                    ? '查看详情'
+                                    : t('common.view')}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={() => {
+                                triggerHapticSelection();
+                                void handleDeleteWorkout(workout);
+                              }}
+                              accessibilityRole="button"
+                              style={({ pressed }) => [styles.compactPillDanger, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.compactPillDangerText}>{t('common.delete')}</Text>
+                            </Pressable>
+                          </View>
                         </View>
                       </View>
-                    </View>
-                  ))
+                    );
+                  })
                 ) : scheduledDays.length === 0 && !selectedRestDay ? (
                   <View style={[styles.sculptedIsland, styles.emptyIsland, webCardShadow]}>
                     <Text style={styles.emptyText}>
@@ -1011,29 +1105,56 @@ export function CalendarScreen() {
                   </View>
                 ) : null}
 
-                <View style={styles.bottomCtaStack}>
-                  <Button
-                    title={
-                      scheduledDays.length > 1
-                        ? `${t('calendar.selectPlan')} (${scheduledDays.length})`
-                        : isPastDate && scheduledDays.length === 0
-                          ? `补录 ${selectedDate} 的训练`
-                          : t('calendar.startWorkoutFor', { date: selectedDate === today ? t('common.today') : selectedDate })
-                    }
-                    onPress={() => void handleStartWorkout(selectedDate)}
-                    disabled={!db}
-                    fullWidth
-                  />
-
-                  {completedCount === 0 && !selectedRestDay && (
-                    <Button
-                      title={scheduledDays.length > 0 ? '将当天设为休息日（自动顺延计划）' : '将该日标记为休息日'}
-                      variant="secondary"
-                      fullWidth
-                      onPress={() => void handleMarkRestDay()}
-                    />
-                  )}
-                </View>
+                {inProgressCount === 0 && (
+                  <View style={styles.bottomCtaStack}>
+                    {scheduledDays.length > 0 ? (
+                      <>
+                        {completedCount === 0 && !selectedRestDay && (
+                          <Button
+                            title="将当天设为休息日（自动顺延计划）"
+                            variant="secondary"
+                            fullWidth
+                            onPress={() => void handleMarkRestDay()}
+                          />
+                        )}
+                        {completedCount > 0 && (
+                          <Button
+                            title={isZh ? '开启额外自由训练' : 'Start Extra Free Workout'}
+                            variant="secondary"
+                            fullWidth
+                            onPress={async () => {
+                              if (!db) return;
+                              await startWorkout(db, selectedDate);
+                              const sid = useActiveWorkoutStore.getState().session?.id;
+                              if (sid) router.push(`/workout/${sid}` as Href);
+                            }}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          title={
+                            isPastDate
+                              ? `补录 ${selectedDate} 的训练`
+                              : t('calendar.startWorkoutFor', { date: selectedDate === today ? t('common.today') : selectedDate })
+                          }
+                          onPress={() => void handleStartWorkout(selectedDate)}
+                          disabled={!db}
+                          fullWidth
+                        />
+                        {completedCount === 0 && !selectedRestDay && (
+                          <Button
+                            title="将该日标记为休息日"
+                            variant="secondary"
+                            fullWidth
+                            onPress={() => void handleMarkRestDay()}
+                          />
+                        )}
+                      </>
+                    )}
+                  </View>
+                )}
               </>
             )}
           </ScrollView>
@@ -1354,6 +1475,8 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       paddingTop: spacing.xs,
     },
     dayHeaderCopy: {
+      flex: 1,
+      minWidth: 0,
       gap: 2,
     },
     daySectionTitle: {
@@ -1471,8 +1594,9 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     actionPillSecondary: {
       flex: 1,
+      minWidth: 0,
       minHeight: 38,
-      paddingHorizontal: 10,
+      paddingHorizontal: 8,
       borderRadius: radius.full,
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
@@ -1487,8 +1611,9 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     actionPillPrimary: {
       flex: 1.15,
+      minWidth: 0,
       minHeight: 38,
-      paddingHorizontal: 12,
+      paddingHorizontal: 8,
       borderRadius: radius.full,
       backgroundColor: theme.primary,
       alignItems: 'center',
@@ -1523,6 +1648,19 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       ...typography.footnote,
       color: theme.primary,
       fontWeight: '700',
+    },
+    compactPillResume: {
+      minHeight: 34,
+      paddingHorizontal: 12,
+      borderRadius: radius.full,
+      backgroundColor: theme.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    compactPillResumeText: {
+      ...typography.footnote,
+      color: '#FFFFFF',
+      fontWeight: '800',
     },
     compactPillDanger: {
       minHeight: 34,

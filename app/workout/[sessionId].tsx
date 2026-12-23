@@ -55,6 +55,7 @@ export default function WorkoutSessionScreen() {
           loaded.id === resolvedSessionId
         ) {
           startTimerFrom(loaded.startedAt);
+          useTimerStore.getState().hydrateRest();
         }
       })
       .catch((err) => {

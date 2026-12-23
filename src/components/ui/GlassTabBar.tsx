@@ -16,6 +16,8 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { useThemeColors } from '@/src/theme/colors';
 import { MOTION_DURATION, MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
+import { ActiveWorkoutMiniBar } from './ActiveWorkoutMiniBar';
+import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 
 interface TabBarProps {
   state: { index: number; routes: ReadonlyArray<{ key: string; name: string }> };
@@ -173,6 +175,9 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
   const reducedMotion = useReducedMotion();
   const isDark = colorScheme === 'dark';
   const isWeb = Platform.OS === 'web';
+  const hasActiveWorkout = useActiveWorkoutStore((s) =>
+    Boolean(s.isActive && s.session && !s.session.endedAt),
+  );
 
   const [reduceTransparency, setReduceTransparency] = React.useState(false);
   const [keyboardFocusKey, setKeyboardFocusKey] = React.useState<string | null>(null);
@@ -293,7 +298,10 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
   const tabSlotWidth = tabRowWidth > 0 ? tabRowWidth / tabCount : 0;
 
   return (
-    <View pointerEvents="box-none" style={[styles.root, { height: bottomOffset + 78 }]}>
+    <View
+      pointerEvents="box-none"
+      style={[styles.root, { height: bottomOffset + (hasActiveWorkout ? 138 : 78) }]}
+    >
       {/* Bottom scroll-edge fade so content dissolves under the floating pill */}
       <View
         pointerEvents="none"
@@ -302,6 +310,11 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
           { height: bottomOffset + 74 },
           isWeb ? ({ backgroundImage: fadeGradient } as any) : null,
         ]}
+      />
+
+      <ActiveWorkoutMiniBar
+        bottomOffset={bottomOffset + 74}
+        reduceTransparency={reduceTransparency}
       />
 
       <View

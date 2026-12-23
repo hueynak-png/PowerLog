@@ -567,7 +567,12 @@ export function AnalyticsScreen() {
                       {t('analytics.low67')}
                     </Text>
                   </View>
-                  <Text style={[styles.rpeReadoutValue, { color: theme.rpeLow }]}>
+                  <Text
+                    style={[styles.rpeReadoutValue, { color: theme.rpeLow }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
                     {rpe.low}
                     <Text style={styles.rpeReadoutPct}>{` · ${rpeLowPct}%`}</Text>
                   </Text>
@@ -580,7 +585,12 @@ export function AnalyticsScreen() {
                       {t('analytics.med7585')}
                     </Text>
                   </View>
-                  <Text style={[styles.rpeReadoutValue, { color: theme.rpeMedium }]}>
+                  <Text
+                    style={[styles.rpeReadoutValue, { color: theme.rpeMedium }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
                     {rpe.medium}
                     <Text style={styles.rpeReadoutPct}>{` · ${rpeMedPct}%`}</Text>
                   </Text>
@@ -593,7 +603,12 @@ export function AnalyticsScreen() {
                       {t('analytics.high9plus')}
                     </Text>
                   </View>
-                  <Text style={[styles.rpeReadoutValue, { color: theme.rpeHigh }]}>
+                  <Text
+                    style={[styles.rpeReadoutValue, { color: theme.rpeHigh }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
                     {rpe.high}
                     <Text style={styles.rpeReadoutPct}>{` · ${rpeHighPct}%`}</Text>
                   </Text>

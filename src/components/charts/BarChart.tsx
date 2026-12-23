@@ -54,7 +54,7 @@ export function BarChart({ data, title, height = 140 }: BarChartProps) {
   return (
     <View style={styles.container}>
       <View style={styles.headerRow}>
-        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.title} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>{title}</Text>
         <Text style={styles.badge}>{t('chart.peak', { value: Math.round(maxVal).toLocaleString() })}</Text>
       </View>
       <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
@@ -86,8 +86,8 @@ const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
     container: { marginBottom: spacing.md },
     headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, marginBottom: spacing.sm },
-    title: { ...typography.headline, color: theme.textPrimary, flex: 1 },
-    badge: { ...typography.footnote, color: theme.textSecondary, fontWeight: '800', fontVariant: ['tabular-nums'], backgroundColor: theme.surfaceMuted, borderRadius: radius.full, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden' },
+    title: { ...typography.headline, color: theme.textPrimary, flex: 1, minWidth: 0 },
+    badge: { ...typography.footnote, color: theme.textSecondary, fontWeight: '800', fontVariant: ['tabular-nums'], backgroundColor: theme.surfaceMuted, borderRadius: radius.full, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden', flexShrink: 0 },
     emptyPanel: { backgroundColor: theme.surfaceMuted, borderRadius: radius.lg, borderWidth: 1, borderColor: theme.borderLight, padding: spacing.lg },
     empty: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
   });

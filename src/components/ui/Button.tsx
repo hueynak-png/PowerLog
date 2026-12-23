@@ -127,6 +127,7 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
         styles.base,
         { minHeight: heights[size] },
         size === 'sm' && { paddingHorizontal: spacing.md },
+        size === 'md' && { paddingHorizontal: 14 },
         variantStyles[variant],
         webMotionStyle,
         primaryWebStyle,
@@ -139,7 +140,12 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
       {loading ? (
         <ActivityIndicator color={indicatorColor} />
       ) : (
-        <Text style={[styles.text, textSizeStyles[size], { color: showDisabledStyle ? theme.disabledText : textVariantStyles[variant].color }]}>
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.82}
+          style={[styles.text, textSizeStyles[size], { color: showDisabledStyle ? theme.disabledText : textVariantStyles[variant].color }]}
+        >
           {title}
         </Text>
       )}

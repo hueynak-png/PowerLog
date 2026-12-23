@@ -250,20 +250,20 @@ export function BackupRecoveryScreen() {
             <View style={styles.metaContent}>
               <View style={styles.metaRow}>
                 <View style={styles.metaItem}>
-                  <Text style={styles.metaLabel}>数据库大小</Text>
-                  <Text style={styles.metaValue}>
+                  <Text style={styles.metaLabel} numberOfLines={1}>数据库大小</Text>
+                  <Text style={styles.metaValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
                     {formatSnapshotSize(currentMeta.sizeBytes)}
                   </Text>
                 </View>
                 <View style={styles.metaItem}>
-                  <Text style={styles.metaLabel}>计划</Text>
-                  <Text style={styles.metaValue}>
+                  <Text style={styles.metaLabel} numberOfLines={1}>计划</Text>
+                  <Text style={styles.metaValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
                     {currentMeta.programCount}
                   </Text>
                 </View>
                 <View style={styles.metaItem}>
-                  <Text style={styles.metaLabel}>训练记录</Text>
-                  <Text style={styles.metaValue}>
+                  <Text style={styles.metaLabel} numberOfLines={1}>训练记录</Text>
+                  <Text style={styles.metaValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
                     {currentMeta.workoutSessionCount}
                   </Text>
                 </View>
@@ -389,13 +389,15 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
     },
     metaRow: {
       flexDirection: 'row',
-      gap: spacing.xl,
+      gap: spacing.sm,
     },
     metaContent: {
       gap: spacing.sm,
     },
     metaItem: {
       gap: spacing.xs,
+      flex: 1,
+      minWidth: 0,
     },
     metaLabel: {
       ...typography.overline,

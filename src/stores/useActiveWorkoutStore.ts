@@ -18,6 +18,7 @@ import {
   updateWorkoutSet,
 } from '@/src/repositories';
 import { advanceCycleDay, getPlannedExercises, getPlannedSets } from '@/src/repositories/programRepository';
+import { useTimerStore } from './useTimerStore';
 
 type ActiveWorkoutExercise = WorkoutExercise & { exercise: Exercise; sets: WorkoutSet[] };
 
@@ -37,6 +38,8 @@ interface ActiveWorkoutState {
   completeSet: (db: SQLiteDatabase, setId: string) => Promise<void>;
   completeWorkout: (db: SQLiteDatabase) => Promise<WorkoutSession>;
   discardWorkout: (db: SQLiteDatabase) => Promise<void>;
+  clearActiveSessionIfMatches: (sessionId: string) => void;
+  hydrateActiveWorkout: (db: SQLiteDatabase) => Promise<WorkoutSession | null>;
   getTotalVolume: () => number;
   getCompletionRate: () => number;
   getSetsCompleted: () => number;
@@ -52,6 +55,11 @@ const emptyWorkoutState = {
 const ACTIVE_SESSION_KEY = 'powerlog-active-session';
 
 const addingSetFor = new Set<string>();
+
+const getTodayLocalDate = (): string => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
 
 const persistActiveSession = (sessionId: string | null) => {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
@@ -105,9 +113,25 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
 
     set({ session, exercises: [], isActive: true });
     persistActiveSession(session.id);
+    useTimerStore.getState().startFrom(session.startedAt);
   },
 
   startWorkoutFromProgram: async (db, programDayId) => {
+    // Prevent duplicate active sessions for the same program day.
+    const existingRow = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM workout_sessions WHERE program_day_id = ? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1',
+      [programDayId],
+    );
+    if (existingRow?.id) {
+      await get().loadWorkout(db, existingRow.id);
+      const loaded = get().session;
+      if (loaded && !loaded.endedAt) {
+        persistActiveSession(loaded.id);
+        useTimerStore.getState().startFrom(loaded.startedAt);
+        return;
+      }
+    }
+
     const now = new Date().toISOString();
     // Use the program day's scheduled date, fall back to today
     const dayRow = await db.getFirstAsync<{ scheduled_date: string | null }>(
@@ -190,6 +214,7 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
 
     set({ session, exercises, isActive: true });
     persistActiveSession(session.id);
+    useTimerStore.getState().startFrom(session.startedAt);
   },
 
   loadWorkout: async (db, sessionId) => {
@@ -226,6 +251,10 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
     );
 
     set({ session, exercises, isActive: !session.endedAt });
+
+    if (session && !session.endedAt) {
+      persistActiveSession(session.id);
+    }
   },
 
   addExercise: async (db, exerciseId) => {
@@ -394,6 +423,7 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
     if (!session) {
       set(emptyWorkoutState);
       persistActiveSession(null);
+      useTimerStore.getState().reset();
       return;
     }
 
@@ -402,6 +432,80 @@ export const useActiveWorkoutStore = create<ActiveWorkoutState>((set, get) => ({
 
     set(emptyWorkoutState);
     persistActiveSession(null);
+    useTimerStore.getState().reset();
+  },
+
+  clearActiveSessionIfMatches: (sessionId) => {
+    const storeMatches = get().session?.id === sessionId;
+    const persistedMatch = getPersistedActiveSession() === sessionId;
+
+    if (storeMatches) {
+      set(emptyWorkoutState);
+    }
+
+    if (persistedMatch) {
+      persistActiveSession(null);
+    }
+
+    if (storeMatches || persistedMatch) {
+      useTimerStore.getState().reset();
+    }
+  },
+
+  hydrateActiveWorkout: async (db) => {
+    const { isActive, session } = get();
+
+    // 1. Store already holds an active session: verify against the database.
+    if (isActive && session && !session.endedAt) {
+      const existing = await getWorkoutSession(db, session.id);
+
+      if (existing && !existing.endedAt) {
+        persistActiveSession(existing.id);
+        if (!useTimerStore.getState().isRunning) {
+          useTimerStore.getState().startFrom(existing.startedAt);
+        }
+        useTimerStore.getState().hydrateRest();
+        return existing;
+      }
+
+      // Deleted or ended in the database: clear everything.
+      set(emptyWorkoutState);
+      persistActiveSession(null);
+      useTimerStore.getState().reset();
+      return null;
+    }
+
+    // 2. Persisted (web localStorage) session id.
+    const persistedId = getPersistedActiveSession();
+    if (persistedId) {
+      const existing = await getWorkoutSession(db, persistedId);
+      if (existing && !existing.endedAt) {
+        await get().loadWorkout(db, existing.id);
+        useTimerStore.getState().startFrom(existing.startedAt);
+        useTimerStore.getState().hydrateRest();
+        return existing;
+      }
+      persistActiveSession(null);
+    }
+
+    // 3. Fallback: today's unfinished session (e.g. localStorage cleared / other device).
+    const today = getTodayLocalDate();
+    const todayActive = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM workout_sessions WHERE date = ? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1',
+      [today],
+    );
+    if (todayActive?.id) {
+      await get().loadWorkout(db, todayActive.id);
+      const loaded = get().session;
+      if (loaded && !loaded.endedAt) {
+        persistActiveSession(loaded.id);
+        useTimerStore.getState().startFrom(loaded.startedAt);
+        useTimerStore.getState().hydrateRest();
+        return loaded;
+      }
+    }
+
+    return null;
   },
 
   getTotalVolume: () =>

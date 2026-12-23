@@ -77,7 +77,6 @@ import {
 } from '@/src/services/syncService';
 import {
   clearPersistedActiveSession,
-  getPersistedActiveSession,
   useActiveWorkoutStore,
 } from '@/src/stores/useActiveWorkoutStore';
 import { confirmAction, showAlert } from '@/src/lib/alert';
@@ -158,6 +157,22 @@ const formatDate = (value: string | Date) =>
   new Intl.DateTimeFormat(i18n.language, { month: 'short', day: 'numeric', year: 'numeric' }).format(
     typeof value === 'string' ? new Date(value) : value,
   );
+
+const formatCompactDate = (value: string | Date) => {
+  const parts = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const d = parts
+    ? new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))
+    : typeof value === 'string'
+      ? new Date(value)
+      : value;
+  if (d.getFullYear() === new Date().getFullYear()) {
+    if (i18n.language.startsWith('zh')) {
+      return `${d.getMonth() + 1}月${d.getDate()}日`;
+    }
+    return new Intl.DateTimeFormat(i18n.language, { month: 'short', day: 'numeric' }).format(d);
+  }
+  return `${String(d.getFullYear()).slice(-2)}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+};
 
 const formatDuration = (seconds?: number) => {
   if (!seconds) return '—';
@@ -400,18 +415,8 @@ export function HomeDashboard() {
         setAiTags(nutrition.aiTags ?? []);
       }
 
-      const persistedId = getPersistedActiveSession();
-      if (persistedId) {
-        const existing = await getWorkoutSession(db, persistedId);
-        if (existing && !existing.endedAt) {
-          setActiveUnfinishedSession(existing);
-        } else {
-          clearPersistedActiveSession();
-          setActiveUnfinishedSession(null);
-        }
-      } else {
-        setActiveUnfinishedSession(null);
-      }
+      const activeSession = await useActiveWorkoutStore.getState().hydrateActiveWorkout(db);
+      setActiveUnfinishedSession(activeSession);
     } finally {
       setIsLoading(false);
     }
@@ -557,6 +562,7 @@ export function HomeDashboard() {
     const session = activeUnfinishedSession;
     confirmAction('放弃这次训练', '确定要放弃并删除这次训练吗？此操作无法撤销。', async () => {
       await deleteWorkoutSession(db, session.id);
+      useActiveWorkoutStore.getState().clearActiveSessionIfMatches(session.id);
       clearPersistedActiveSession();
       setActiveUnfinishedSession(null);
       await loadDashboard();
@@ -873,7 +879,9 @@ export function HomeDashboard() {
               ]}
             >
               <View style={styles.headerRow}>
-                <Text style={styles.eyebrow}>{todayLabel}</Text>
+                <Text style={styles.eyebrow} numberOfLines={1}>
+                  {todayLabel}
+                </Text>
                 <View style={[styles.offlinePill, webSoftTileShadow]}>
                   <View style={styles.offlineDot} />
                   <Text style={styles.offlineText}>{t('common.offlineReady')}</Text>
@@ -882,7 +890,14 @@ export function HomeDashboard() {
 
               <View style={styles.phaseRow}>
                 <Pressable
-                  onPress={() => router.push('/(tabs)/program' as Href)}
+                  onPress={() => {
+                    triggerHapticSelection();
+                    if (activeUnfinishedSession) {
+                      router.push(`/workout/${activeUnfinishedSession.id}` as Href);
+                    } else {
+                      router.push('/(tabs)/program' as Href);
+                    }
+                  }}
                   style={({ pressed }) => [styles.weekDayPill, pressed && styles.pressed]}
                   accessibilityRole="button"
                 >
@@ -890,8 +905,8 @@ export function HomeDashboard() {
                   <Text style={styles.weekDayPillText}>
                     {activeUnfinishedSession
                       ? isZh
-                        ? '进行中的训练'
-                        : 'Active Session'
+                        ? '进行中的训练 ›'
+                        : 'Active Session ›'
                       : isRestDayActive
                         ? isZh
                           ? '今日休息日'
@@ -981,7 +996,9 @@ export function HomeDashboard() {
                       trackColor={theme.surfaceMuted}
                     />
                     <View style={styles.bentoLeftText}>
-                      <Text style={styles.bentoLabel}>{isZh ? '下一训练日' : 'Next Session'}</Text>
+                      <Text style={styles.bentoLabel} numberOfLines={1}>
+                        {isZh ? '下一训练日' : 'Next Session'}
+                      </Text>
                       <Text style={styles.bentoBigValue} numberOfLines={1}>
                         {todayProgramDay?.scheduledDate
                           ? todayProgramDay.scheduledDate.slice(5)
@@ -998,13 +1015,17 @@ export function HomeDashboard() {
 
                 <View style={styles.bentoRightStack}>
                   <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
-                    <Text style={styles.bentoLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
+                    <Text style={styles.bentoLabel} numberOfLines={1}>
+                      {isZh ? '三大项总计' : 'SBD Total'}
+                    </Text>
                     <Text style={[styles.bentoTileValue, { color: theme.primary }]} numberOfLines={1}>
                       {sbdTotal != null ? `${sbdTotal} kg` : '—'}
                     </Text>
                   </View>
                   <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
-                    <Text style={styles.bentoLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
+                    <Text style={styles.bentoLabel} numberOfLines={1}>
+                      {isZh ? '当前体重' : 'Bodyweight'}
+                    </Text>
                     <Text style={styles.bentoTileValue} numberOfLines={1}>
                       {latestBodyweight ? `${latestBodyweight.bodyweight} kg` : '—'}
                     </Text>
@@ -1035,7 +1056,9 @@ export function HomeDashboard() {
                       </Text>
                     </ProgressRing>
                     <View style={styles.bentoLeftText}>
-                      <Text style={styles.bentoLabel}>{isZh ? '今日课量' : 'Today Volume'}</Text>
+                      <Text style={styles.bentoLabel} numberOfLines={1}>
+                        {isZh ? '今日课量' : 'Today Volume'}
+                      </Text>
                       <Text style={styles.bentoBigValue} numberOfLines={1}>
                         {todayPlanStats
                           ? isZh
@@ -1052,7 +1075,9 @@ export function HomeDashboard() {
 
                 <View style={styles.bentoRightStack}>
                   <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
-                    <Text style={styles.bentoLabel}>{isZh ? '预计时长' : 'Duration'}</Text>
+                    <Text style={styles.bentoLabel} numberOfLines={1}>
+                      {isZh ? '预计时长' : 'Duration'}
+                    </Text>
                     <Text style={styles.bentoTileValue} numberOfLines={1}>
                       {todayProgramDay.estimatedDuration
                         ? isZh
@@ -1064,7 +1089,9 @@ export function HomeDashboard() {
                     </Text>
                   </View>
                   <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
-                    <Text style={styles.bentoLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
+                    <Text style={styles.bentoLabel} numberOfLines={1}>
+                      {isZh ? '当前体重' : 'Bodyweight'}
+                    </Text>
                     <Text style={styles.bentoTileValue} numberOfLines={1}>
                       {latestBodyweight ? `${latestBodyweight.bodyweight} kg` : '—'}
                     </Text>
@@ -1094,7 +1121,9 @@ export function HomeDashboard() {
                       trackColor={theme.surfaceMuted}
                     />
                     <View style={styles.bentoLeftText}>
-                      <Text style={styles.bentoLabel}>{isZh ? '三大项总计' : 'SBD Total'}</Text>
+                      <Text style={styles.bentoLabel} numberOfLines={1}>
+                        {isZh ? '三大项总计' : 'SBD Total'}
+                      </Text>
                       <Text style={styles.bentoBigValue} numberOfLines={1}>
                         {sbdTotal != null ? `${sbdTotal} kg` : '—'}
                       </Text>
@@ -1107,13 +1136,17 @@ export function HomeDashboard() {
 
                 <View style={styles.bentoRightStack}>
                   <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
-                    <Text style={styles.bentoLabel}>{isZh ? '最近吨位' : 'Last Volume'}</Text>
+                    <Text style={styles.bentoLabel} numberOfLines={1}>
+                      {isZh ? '最近吨位' : 'Last Volume'}
+                    </Text>
                     <Text style={styles.bentoTileValue} numberOfLines={1}>
                       {lastWorkout?.totalVolume ? `${Math.round(lastWorkout.totalVolume)} kg` : '—'}
                     </Text>
                   </View>
                   <View style={[styles.bentoSmallTile, webSoftTileShadow]}>
-                    <Text style={styles.bentoLabel}>{isZh ? '当前体重' : 'Bodyweight'}</Text>
+                    <Text style={styles.bentoLabel} numberOfLines={1}>
+                      {isZh ? '当前体重' : 'Bodyweight'}
+                    </Text>
                     <Text style={styles.bentoTileValue} numberOfLines={1}>
                       {latestBodyweight ? `${latestBodyweight.bodyweight} kg` : '—'}
                     </Text>
@@ -1356,7 +1389,7 @@ export function HomeDashboard() {
                 style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
                 accessibilityRole="button"
               >
-                <GeminiGlassCard padding={spacing.md} contentStyle={styles.quickCardInner}>
+                <GeminiGlassCard padding={spacing.md} style={styles.quickCardFlex} contentStyle={styles.quickCardInner}>
                   <View style={styles.quickHeaderRow}>
                     <View style={[styles.quickIconBadge, { backgroundColor: theme.primarySoft }]}>
                       <Svg width={16} height={16} viewBox="0 0 16 16" fill="none">
@@ -1378,8 +1411,15 @@ export function HomeDashboard() {
                     </View>
                     <Text style={styles.quickArrow}>↗</Text>
                   </View>
-                  <Text style={styles.quickLabel}>{t('home.weeklyReview')}</Text>
-                  <Text style={styles.quickCopy} numberOfLines={2}>
+                  <Text
+                    style={styles.quickLabel}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
+                    {t('home.weeklyReview')}
+                  </Text>
+                  <Text style={styles.quickCopy} numberOfLines={1}>
                     {t('home.aiTrainingRecap')}
                   </Text>
                 </GeminiGlassCard>
@@ -1390,15 +1430,22 @@ export function HomeDashboard() {
                 style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
                 accessibilityRole="button"
               >
-                <GeminiGlassCard padding={spacing.md} contentStyle={styles.quickCardInner}>
+                <GeminiGlassCard padding={spacing.md} style={styles.quickCardFlex} contentStyle={styles.quickCardInner}>
                   <View style={styles.quickHeaderRow}>
                     <View style={[styles.quickIconBadge, { backgroundColor: theme.successSoft }]}>
                       <View style={[styles.recoveryPulseDot, { backgroundColor: theme.success }]} />
                     </View>
                     <Text style={styles.quickArrow}>↗</Text>
                   </View>
-                  <Text style={styles.quickLabel}>{isZh ? '恢复与备份' : 'Recovery & Backup'}</Text>
-                  <Text style={styles.quickCopy} numberOfLines={2}>
+                  <Text
+                    style={styles.quickLabel}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
+                    {isZh ? '恢复与备份' : 'Recovery & Backup'}
+                  </Text>
+                  <Text style={styles.quickCopy} numberOfLines={1}>
                     {cycle
                       ? isZh
                         ? `第 ${cycle.currentWeek} 周 · 第 ${cycle.currentDay} 天 · ${formatPhaseLabel(cycle.currentPhase, isZh)}`
@@ -1417,16 +1464,43 @@ export function HomeDashboard() {
               {lastWorkout ? (
                 <View style={styles.summaryGrid}>
                   <View style={styles.summaryItem}>
-                    <Text style={styles.summaryLabel}>{t('common.date')}</Text>
-                    <Text style={styles.summaryValue}>{formatDate(lastWorkout.date)}</Text>
+                    <Text style={styles.summaryLabel} numberOfLines={1}>
+                      {t('common.date')}
+                    </Text>
+                    <Text
+                      style={styles.summaryValue}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
+                    >
+                      {formatCompactDate(lastWorkout.date)}
+                    </Text>
                   </View>
                   <View style={styles.summaryItem}>
-                    <Text style={styles.summaryLabel}>{t('common.duration')}</Text>
-                    <Text style={styles.summaryValue}>{formatDuration(lastWorkout.durationSeconds)}</Text>
+                    <Text style={styles.summaryLabel} numberOfLines={1}>
+                      {t('common.duration')}
+                    </Text>
+                    <Text
+                      style={styles.summaryValue}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
+                    >
+                      {formatDuration(lastWorkout.durationSeconds)}
+                    </Text>
                   </View>
                   <View style={styles.summaryItem}>
-                    <Text style={styles.summaryLabel}>{t('common.volume')}</Text>
-                    <Text style={styles.summaryValue}>{formatVolume(lastWorkout.totalVolume)}</Text>
+                    <Text style={styles.summaryLabel} numberOfLines={1}>
+                      {t('common.volume')}
+                    </Text>
+                    <Text
+                      style={styles.summaryValue}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
+                    >
+                      {formatVolume(lastWorkout.totalVolume)}
+                    </Text>
                   </View>
                 </View>
               ) : (
@@ -1464,20 +1538,56 @@ export function HomeDashboard() {
                 <View style={styles.nutritionExpandedBody}>
                   <View style={styles.macroRow}>
                     <View style={styles.macroItem}>
-                      <Text style={styles.macroValue}>{foodTotals.calories}</Text>
-                      <Text style={styles.macroLabel}>{t('settingsExtras.kcal')}</Text>
+                      <Text
+                        style={styles.macroValue}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {foodTotals.calories}
+                      </Text>
+                      <Text style={styles.macroLabel} numberOfLines={1}>
+                        {t('settingsExtras.kcal')}
+                      </Text>
                     </View>
                     <View style={styles.macroItem}>
-                      <Text style={[styles.macroValue, { color: theme.primary }]}>{`${foodTotals.protein}g`}</Text>
-                      <Text style={styles.macroLabel}>{t('home.protein')}</Text>
+                      <Text
+                        style={[styles.macroValue, { color: theme.primary }]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {`${foodTotals.protein}g`}
+                      </Text>
+                      <Text style={styles.macroLabel} numberOfLines={1}>
+                        {t('home.protein')}
+                      </Text>
                     </View>
                     <View style={styles.macroItem}>
-                      <Text style={[styles.macroValue, { color: theme.warning }]}>{`${foodTotals.carbs}g`}</Text>
-                      <Text style={styles.macroLabel}>{t('home.carbs')}</Text>
+                      <Text
+                        style={[styles.macroValue, { color: theme.warning }]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {`${foodTotals.carbs}g`}
+                      </Text>
+                      <Text style={styles.macroLabel} numberOfLines={1}>
+                        {t('home.carbs')}
+                      </Text>
                     </View>
                     <View style={styles.macroItem}>
-                      <Text style={[styles.macroValue, { color: theme.danger }]}>{`${foodTotals.fat}g`}</Text>
-                      <Text style={styles.macroLabel}>{t('home.fat')}</Text>
+                      <Text
+                        style={[styles.macroValue, { color: theme.danger }]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {`${foodTotals.fat}g`}
+                      </Text>
+                      <Text style={styles.macroLabel} numberOfLines={1}>
+                        {t('home.fat')}
+                      </Text>
                     </View>
                   </View>
 
@@ -1650,6 +1760,8 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       ...typography.footnote,
       fontWeight: '600',
       color: theme.textSecondary,
+      flexShrink: 1,
+      minWidth: 0,
     },
     offlinePill: {
       flexDirection: 'row',
@@ -1710,6 +1822,8 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     phaseLink: {
       paddingVertical: 4,
       paddingHorizontal: 2,
+      flexShrink: 1,
+      minWidth: 0,
     },
     phaseText: {
       ...typography.footnote,
@@ -2074,6 +2188,10 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     quickPressWrap: {
       flex: 1,
+      minWidth: 0,
+    },
+    quickCardFlex: {
+      flex: 1,
     },
     pressed: {
       opacity: 0.85,
@@ -2131,7 +2249,8 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       minWidth: 0,
       backgroundColor: theme.surfaceMuted,
       borderRadius: radius.lg,
-      padding: spacing.md,
+      paddingHorizontal: 10,
+      paddingVertical: 12,
     },
     summaryLabel: {
       ...typography.caption,
@@ -2142,6 +2261,8 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       ...typography.callout,
       color: theme.textPrimary,
       fontWeight: '700',
+      fontSize: 15,
+      lineHeight: 20,
       fontVariant: ['tabular-nums'],
       flexShrink: 1,
     },
@@ -2202,15 +2323,19 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     macroItem: {
       flex: 1,
+      minWidth: 0,
       alignItems: 'center',
       backgroundColor: theme.surfaceMuted,
       borderRadius: radius.lg,
-      padding: spacing.md,
+      paddingHorizontal: 6,
+      paddingVertical: 10,
     },
     macroValue: {
       ...typography.title3,
       color: theme.textPrimary,
       fontWeight: '800',
+      fontSize: 17,
+      lineHeight: 22,
       fontVariant: ['tabular-nums'],
     },
     macroLabel: {

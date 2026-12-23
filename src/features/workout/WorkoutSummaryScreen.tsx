@@ -259,8 +259,8 @@ export function WorkoutSummaryScreen() {
                 <View style={styles.scoreGrid}>
                   {aiScores.map((score) => (
                     <View key={score.label} style={[styles.scoreItem, scoreToneStyles[score.tone]]}>
-                      <Text style={styles.scoreValue}>{score.value}</Text>
-                      <Text style={styles.scoreLabel}>{score.label}</Text>
+                      <Text style={styles.scoreValue} numberOfLines={1}>{score.value}</Text>
+                      <Text style={styles.scoreLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{score.label}</Text>
                     </View>
                   ))}
                 </View>
@@ -380,7 +380,7 @@ function createStyles(theme: ColorPalette) {
     aiVerdictCard: { backgroundColor: theme.surface, marginTop: spacing.xs },
     aiSummaryText: { ...typography.body, color: theme.textPrimary, lineHeight: 24, fontWeight: '600' },
     scoreGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-    scoreItem: { minWidth: 72, flex: 1, borderRadius: radius.lg, borderWidth: 1, paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, alignItems: 'center' },
+    scoreItem: { minWidth: '30%', flex: 1, borderRadius: radius.lg, borderWidth: 1, paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, alignItems: 'center' },
     successScore: { backgroundColor: theme.successSoft, borderColor: theme.successBorder },
     warningScore: { backgroundColor: theme.warningSoft, borderColor: theme.warningBorder },
     coachScore: { backgroundColor: theme.coachSoft, borderColor: theme.coachBorder },

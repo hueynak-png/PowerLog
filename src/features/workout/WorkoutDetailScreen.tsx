@@ -43,8 +43,8 @@ function ReadOnlySetRow({ set }: { set: WorkoutSet }) {
       <Text style={styles.setNumber}>{set.isWarmup ? 'W' : set.setNumber}</Text>
       <View style={styles.setCell}>
         <Text style={styles.setLabel}>{t('common.weight')}</Text>
-        <Text style={styles.setValue}>{formatValue(set.actualWeight ?? set.plannedWeight, ' kg')}</Text>
-        {typeof set.plannedWeight === 'number' && <Text style={styles.plannedValue}>{t('workoutDetail.planWeight', { weight: set.plannedWeight })}</Text>}
+        <Text style={styles.setValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{formatValue(set.actualWeight ?? set.plannedWeight, ' kg')}</Text>
+        {typeof set.plannedWeight === 'number' && <Text style={styles.plannedValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{t('workoutDetail.planWeight', { weight: set.plannedWeight })}</Text>}
       </View>
       <View style={styles.setCell}>
         <Text style={styles.setLabel}>{t('common.reps')}</Text>
@@ -386,7 +386,7 @@ function createStyles(theme: ColorPalette) {
     setRow: { flexDirection: 'row', alignItems: 'center', borderBottomColor: theme.borderLight, borderBottomWidth: 1, gap: spacing.sm, paddingVertical: spacing.sm },
     warmupRow: { opacity: 0.7 },
     setNumber: { ...typography.footnote, color: theme.textSecondary, textAlign: 'center', width: 20 },
-    setCell: { alignItems: 'center', flex: 1 },
+    setCell: { alignItems: 'center', flex: 1, minWidth: 0 },
     setLabel: { ...typography.caption, color: theme.textTertiary },
     setValue: { ...typography.callout, color: theme.textPrimary, marginTop: 2 },
     plannedValue: { ...typography.caption, color: theme.textTertiary, marginTop: 2 },

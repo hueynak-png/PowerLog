@@ -44,7 +44,7 @@ export function MetricCard({
     >
       <View style={[styles.accentBar, { backgroundColor: color ?? theme.accent }]} />
 
-      <Text style={[styles.label, { color: theme.textSecondary }]} numberOfLines={2}>
+      <Text style={[styles.label, { color: theme.textSecondary }]} numberOfLines={1}>
         {label}
       </Text>
 
@@ -54,10 +54,12 @@ export function MetricCard({
             styles.value,
             {
               color: theme.textPrimary,
-              fontSize: value.length >= 6 ? 17 : value.length >= 5 ? 19 : 24,
+              fontSize: value.length >= 6 ? 16 : 20,
             },
           ]}
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.72}
         >
           {value}
         </Text>
@@ -77,10 +79,11 @@ export function MetricCard({
 
 const styles = StyleSheet.create({
   container: {
+    flex: 1,
     borderRadius: 16,
     borderWidth: 1,
     paddingVertical: 14,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     alignItems: 'flex-start',
     minWidth: 0,
     flexShrink: 1,

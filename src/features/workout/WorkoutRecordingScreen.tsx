@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Animated,
-  BackHandler,
   Easing,
   Platform,
   Pressable,
@@ -78,6 +77,10 @@ export function WorkoutRecordingScreen() {
   const elapsedSeconds = useTimerStore((state) => state.elapsedSeconds);
   const isRunning = useTimerStore((state) => state.isRunning);
   const resetTimer = useTimerStore((state) => state.reset);
+  const restRemainingSec = useTimerStore((state) => state.restRemainingSec);
+  const startGlobalRest = useTimerStore((state) => state.startRest);
+  const adjustGlobalRest = useTimerStore((state) => state.adjustRest);
+  const clearGlobalRest = useTimerStore((state) => state.clearRest);
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [managingSetsExerciseId, setManagingSetsExerciseId] = useState<string | null>(null);
@@ -93,13 +96,10 @@ export function WorkoutRecordingScreen() {
     title: string;
   } | null>(null);
 
-  const [restRemainingSec, setRestRemainingSec] = useState<number | null>(null);
-  const [restBannerMounted, setRestBannerMounted] = useState(false);
-  const [restBannerVisible, setRestBannerVisible] = useState(false);
-  const lastRestSecRef = useRef<number>(0);
-  const restBannerAnim = useRef(new Animated.Value(0)).current;
-  const restEndAtRef = useRef<number | null>(null);
-  const restFinishedNotifiedRef = useRef(false);
+  const [restBannerMounted, setRestBannerMounted] = useState(() => restRemainingSec !== null);
+  const [restBannerVisible, setRestBannerVisible] = useState(() => restRemainingSec !== null);
+  const lastRestSecRef = useRef<number>(restRemainingSec ?? 0);
+  const restBannerAnim = useRef(new Animated.Value(restRemainingSec !== null ? 1 : 0)).current;
 
   const knownExerciseIdsRef = useRef<Set<string>>(new Set());
   const pendingWritesRef = useRef<Set<Promise<unknown>>>(new Set());
@@ -152,49 +152,27 @@ export function WorkoutRecordingScreen() {
   }, [db, session?.programDayId]);
 
   const handleBack = () => {
-    if (isActive && setsCompleted < setsTotal) {
-      confirmAction(t('workout.unsavedWorkout'), t('workout.leaveConfirm'), () => router.back());
-      return;
+    triggerHapticSelection();
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/' as Href);
     }
-    router.back();
   };
-  const handleBackRef = useRef(handleBack);
-  handleBackRef.current = handleBack;
-
-  // Exit confirmation: warn if workout has modifications
-  useEffect(() => {
-    const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (isActive && setsCompleted < setsTotal) {
-        handleBackRef.current();
-        return true;
-      }
-      return false;
-    });
-    return () => backHandler.remove();
-  }, [isActive, setsCompleted, setsTotal]);
 
   // Target countdown rest timer -------------------------------------------------
   const clearRestTimer = () => {
     triggerHapticSelection();
-    restEndAtRef.current = null;
-    restFinishedNotifiedRef.current = false;
-    setRestRemainingSec(null);
+    clearGlobalRest();
   };
 
   const startRestTimer = (rpeRequired: boolean) => {
-    const targetSec = rpeRequired ? 180 : 120;
-    restEndAtRef.current = Date.now() + targetSec * 1000;
-    restFinishedNotifiedRef.current = false;
-    setRestRemainingSec(targetSec);
+    startGlobalRest(rpeRequired ? 180 : 120);
   };
 
   const adjustRestTimer = (deltaSec: number) => {
     triggerHapticSelection();
-    const now = Date.now();
-    const nextEndAt = Math.max(now, (restEndAtRef.current ?? now) + deltaSec * 1000);
-    restEndAtRef.current = nextEndAt;
-    restFinishedNotifiedRef.current = false;
-    setRestRemainingSec(Math.max(0, Math.ceil((nextEndAt - now) / 1000)));
+    adjustGlobalRest(deltaSec);
   };
 
   const isRestTimerActive = restRemainingSec !== null;
@@ -256,23 +234,6 @@ export function WorkoutRecordingScreen() {
       if (unmountTimer !== null) clearTimeout(unmountTimer);
     };
   }, [isRestTimerActive, isWeb, reducedMotion, restBannerAnim, restBannerMounted]);
-
-  useEffect(() => {
-    if (!isRestTimerActive) return;
-    const interval = setInterval(() => {
-      const endAt = restEndAtRef.current;
-      if (endAt == null) return;
-      const remaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
-      setRestRemainingSec(remaining);
-      if (remaining === 0 && !restFinishedNotifiedRef.current) {
-        restFinishedNotifiedRef.current = true;
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          navigator.vibrate([120, 80, 120]);
-        }
-      }
-    }, 250);
-    return () => clearInterval(interval);
-  }, [isRestTimerActive]);
 
   // Auto-expand newly added exercises (and the first actionable one on load)
   useEffect(() => {

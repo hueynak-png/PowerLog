@@ -586,7 +586,12 @@ export function ProgramScreen() {
                             pressed && styles.pressedOpacity,
                           ]}
                         >
-                          <Text style={[styles.cycleDayChipText, isCurrentDay && styles.cycleDayChipTextCurrent]}>
+                          <Text
+                            style={[styles.cycleDayChipText, isCurrentDay && styles.cycleDayChipTextCurrent]}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.8}
+                          >
                             {`D${day.dayNumber}`}
                           </Text>
                           {dateLabel ? (
@@ -596,6 +601,8 @@ export function ProgramScreen() {
                                 isCurrentDay && styles.cycleDayChipDateCurrent,
                               ]}
                               numberOfLines={1}
+                              adjustsFontSizeToFit
+                              minimumFontScale={0.8}
                             >
                               {dateLabel}
                             </Text>
@@ -999,12 +1006,13 @@ const createStyles = (theme: ColorPalette) =>
     },
     cycleDayChip: {
       flex: 1,
+      minWidth: 0,
       borderRadius: 14,
       backgroundColor: theme.surfaceMuted,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.borderLight,
       paddingVertical: 8,
-      paddingHorizontal: 8,
+      paddingHorizontal: 4,
       alignItems: 'center',
       justifyContent: 'center',
       gap: 2,
@@ -1165,10 +1173,9 @@ const createStyles = (theme: ColorPalette) =>
     programMetaRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      flexWrap: 'wrap',
       gap: 6,
     },
-    programMeta: { ...typography.footnote, color: theme.textSecondary },
+    programMeta: { ...typography.footnote, color: theme.textSecondary, flexShrink: 0 },
     programGoal: { ...typography.footnote, color: theme.accent, fontWeight: '600', flexShrink: 1 },
     programDesc: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18, marginTop: 2 },
     programActions: {
