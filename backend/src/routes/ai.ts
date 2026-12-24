@@ -275,7 +275,7 @@ aiRoutes.post('/session-summary', createAIHandler({
   schema: sessionSummarySchema,
   createProvider: createFlashProvider,
   buildPrompt: buildSessionSummaryPrompt,
-  chatOptions: { temperature: 0.5, maxTokens: 2048 },
+  chatOptions: { temperature: 0.5, maxTokens: 4096 },
   envKey: 'GEMINI_API_KEY',
 }));
 
@@ -296,7 +296,7 @@ aiRoutes.post('/workout-suggestion', createAIHandler({
   schema: workoutSuggestionSchema,
   createProvider: createFlashProvider,
   buildPrompt: buildWorkoutSuggestionPrompt,
-  chatOptions: { temperature: 0.45, maxTokens: 600 },
+  chatOptions: { temperature: 0.45, maxTokens: 2048 },
   envKey: 'GEMINI_API_KEY',
 }));
 
@@ -309,7 +309,7 @@ aiRoutes.post('/nutrition-tags', createAIHandler({
   schema: nutritionTagsSchema,
   createProvider: createFlashProvider,
   buildPrompt: buildNutritionTagsPrompt,
-  chatOptions: { temperature: 0.35, maxTokens: 300 },
+  chatOptions: { temperature: 0.35, maxTokens: 2048 },
   transformResponse: (content) => ({ tags: content }),
   envKey: 'GEMINI_API_KEY',
 }));
@@ -323,7 +323,7 @@ aiRoutes.post('/nutrition-parse', createAIHandler({
   schema: nutritionParseSchema,
   createProvider: createFlashProvider,
   buildPrompt: buildNutritionParsePrompt,
-  chatOptions: { temperature: 0.2, maxTokens: 1024 },
+  chatOptions: { temperature: 0.2, maxTokens: 4096 },
   transformResponse: sanitizeNutritionParseResponse,
   envKey: 'GEMINI_API_KEY',
 }));
