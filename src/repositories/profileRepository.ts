@@ -10,6 +10,8 @@ interface ProfileRow {
   default_session_duration: number;
   preferred_training_days_per_week: number;
   last_settings_saved_at: string | null;
+  protein_target_grams: number | null;
+  calorie_target: number | null;
 }
 
 const toProfile = (row: ProfileRow): Profile => ({
@@ -19,6 +21,8 @@ const toProfile = (row: ProfileRow): Profile => ({
   defaultSessionDuration: row.default_session_duration,
   preferredTrainingDaysPerWeek: row.preferred_training_days_per_week,
   lastSettingsSavedAt: row.last_settings_saved_at ?? undefined,
+  proteinTargetGrams: row.protein_target_grams ?? undefined,
+  calorieTarget: row.calorie_target ?? undefined,
 });
 
 export const getProfile = async (db: SQLiteDatabase): Promise<Profile | null> => {
@@ -44,8 +48,10 @@ export const createDefaultProfile = async (db: SQLiteDatabase): Promise<Profile>
       preferred_unit,
       default_session_duration,
       preferred_training_days_per_week,
-      last_settings_saved_at
-    ) VALUES (?, ?, ?, ?, ?, ?)`,
+      last_settings_saved_at,
+      protein_target_grams,
+      calorie_target
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       profile.id,
       profile.name,
@@ -53,6 +59,8 @@ export const createDefaultProfile = async (db: SQLiteDatabase): Promise<Profile>
       profile.defaultSessionDuration,
       profile.preferredTrainingDaysPerWeek,
       profile.lastSettingsSavedAt ?? null,
+      profile.proteinTargetGrams ?? null,
+      profile.calorieTarget ?? null,
     ],
   );
 
@@ -74,7 +82,9 @@ export const updateProfile = async (db: SQLiteDatabase, updates: Partial<Profile
       preferred_unit = ?,
       default_session_duration = ?,
       preferred_training_days_per_week = ?,
-      last_settings_saved_at = ?
+      last_settings_saved_at = ?,
+      protein_target_grams = ?,
+      calorie_target = ?
     WHERE id = ?`,
     [
       next.name,
@@ -82,6 +92,8 @@ export const updateProfile = async (db: SQLiteDatabase, updates: Partial<Profile
       next.defaultSessionDuration,
       next.preferredTrainingDaysPerWeek,
       next.lastSettingsSavedAt ?? null,
+      next.proteinTargetGrams ?? null,
+      next.calorieTarget ?? null,
       existing.id,
     ],
   );

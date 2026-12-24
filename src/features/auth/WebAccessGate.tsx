@@ -8,22 +8,23 @@ import {
   View,
 } from 'react-native';
 
+import { useAuthStore, type UserRole } from '@/src/stores/useAuthStore';
+
 type SessionResponse = {
   authenticated?: boolean;
+  userId?: string;
   email?: string;
+  role?: UserRole;
   reason?: string;
-  allowedEmail?: string;
   authMode?: string;
 };
 
 const isWeb = Platform.OS === 'web';
-const DEFAULT_ALLOWED_EMAIL = 'hueynak@gmail.com';
 
 export function WebAccessGate({ children }: PropsWithChildren) {
   const [checkingSession, setCheckingSession] = useState(isWeb);
   const [authenticated, setAuthenticated] = useState(false);
   const [reason, setReason] = useState<string | null>(null);
-  const [allowedEmail, setAllowedEmail] = useState(DEFAULT_ALLOWED_EMAIL);
   const [error, setError] = useState<string | null>(null);
 
   const checkSession = async () => {
@@ -34,14 +35,22 @@ export function WebAccessGate({ children }: PropsWithChildren) {
       const response = await fetch('/api/auth/session', { credentials: 'include' });
       const body = await response.json().catch(() => ({})) as SessionResponse;
 
-      setAllowedEmail(body.allowedEmail ?? DEFAULT_ALLOWED_EMAIL);
-
       if (response.ok && body.authenticated === true) {
+        const normalizedEmail = typeof body.email === 'string' && body.email.trim()
+          ? body.email.trim().toLowerCase()
+          : null;
+        const userId = typeof body.userId === 'string' && body.userId.trim()
+          ? body.userId.trim()
+          : (normalizedEmail ?? 'web-user');
+        const role: UserRole = body.role === 'owner' ? 'owner' : 'member';
+
+        useAuthStore.getState().setAuthSession({ userId, email: normalizedEmail, role });
         setAuthenticated(true);
         setReason(null);
         return;
       }
 
+      useAuthStore.getState().clearAuthSession();
       setAuthenticated(false);
       setReason(body.reason ?? null);
 
@@ -49,9 +58,9 @@ export function WebAccessGate({ children }: PropsWithChildren) {
         setError('暂时无法验证 Cloudflare 登录状态，请稍后重试。');
       }
     } catch {
+      useAuthStore.getState().clearAuthSession();
       setAuthenticated(false);
       setReason(null);
-      setAllowedEmail(DEFAULT_ALLOWED_EMAIL);
       setError('暂时无法验证 Cloudflare 登录状态，请稍后重试。');
     } finally {
       setCheckingSession(false);
@@ -69,10 +78,10 @@ export function WebAccessGate({ children }: PropsWithChildren) {
   const subtitle = checkingSession
     ? '正在验证 Cloudflare 登录状态…'
     : reason === 'forbidden_email'
-      ? `当前登录账号无访问权限，请使用 ${allowedEmail} 登录。`
+      ? '当前登录账号暂无访问权限，请切换已授权账号或联系管理员开通。'
       : reason === 'not_configured'
         ? '服务端尚未配置 Cloudflare Access（CF_ACCESS_TEAM_DOMAIN / CF_ACCESS_AUD）。'
-        : `请使用 Cloudflare Access（${allowedEmail}）一键登录。`;
+        : '请使用已授权的邮箱通过 Cloudflare Access 登录。';
 
   const primaryLabel = reason === 'forbidden_email'
     ? '切换 Cloudflare 账号'

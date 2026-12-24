@@ -40,6 +40,64 @@ const fetchWithTimeout = async (
   }
 };
 
+const CHINESE_CHAR_RE = /[\u4e00-\u9fff]/;
+
+const parseRetryAfterSeconds = (
+  headerValue: string | null | undefined,
+  bodyRetryAfter: unknown,
+): number | undefined => {
+  if (typeof bodyRetryAfter === 'number' && Number.isFinite(bodyRetryAfter) && bodyRetryAfter > 0) {
+    return Math.ceil(bodyRetryAfter);
+  }
+  if (typeof bodyRetryAfter === 'string' && bodyRetryAfter.trim().length > 0) {
+    const parsed = Number(bodyRetryAfter.trim());
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.ceil(parsed);
+    }
+  }
+  if (headerValue) {
+    const trimmed = headerValue.trim();
+    if (trimmed.length > 0) {
+      if (/^\d+$/.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return Math.ceil(parsed);
+        }
+      }
+      const dateMs = Date.parse(trimmed);
+      if (!Number.isNaN(dateMs)) {
+        const seconds = Math.ceil((dateMs - Date.now()) / 1000);
+        if (seconds > 0) {
+          return seconds;
+        }
+      }
+    }
+  }
+  return undefined;
+};
+
+const buildRateLimitMessage = (
+  errBody: any,
+  retryAfterHeader: string | null | undefined,
+): string => {
+  const serverMessage =
+    (typeof errBody?.error === 'string' && errBody.error.trim()) ||
+    (typeof errBody?.message === 'string' && errBody.message.trim()) ||
+    '';
+
+  const retryAfterSeconds = parseRetryAfterSeconds(retryAfterHeader, errBody?.retryAfterSeconds);
+
+  if (serverMessage && CHINESE_CHAR_RE.test(serverMessage)) {
+    return serverMessage;
+  }
+
+  if (retryAfterSeconds !== undefined && retryAfterSeconds <= 120) {
+    return `AI 教练当前请求较多，请在 ${retryAfterSeconds} 秒后重试。`;
+  }
+
+  return 'AI 教练当前请求较多或今日额度已用完，请稍后再试。';
+};
+
 const normalizeAIBaseUrl = (baseUrl: string): string =>
   baseUrl.trim().replace(/\/+$/, '').replace(/\/ai$/i, '');
 
@@ -236,6 +294,7 @@ const aiRequest = async <T>(
 
   // Web path: fetch with an abortable timeout and same-origin cookies.
   for (let attempt = 0; attempt < 2; attempt++) {
+    let isRateLimited = false;
     try {
       const resp = await fetchWithTimeout(
         url,
@@ -252,12 +311,30 @@ const aiRequest = async <T>(
       );
 
       if (!resp.ok) {
+        if (resp.status === 429) {
+          isRateLimited = true;
+          const rawBody = await resp.text().catch(() => '');
+          let errBody: any = {};
+          if (rawBody) {
+            try {
+              errBody = JSON.parse(rawBody);
+            } catch {
+              errBody = {};
+            }
+          }
+          const retryAfterHeader = resp.headers?.get?.('Retry-After') ?? null;
+          throw new Error(buildRateLimitMessage(errBody, retryAfterHeader));
+        }
+
         const err = await resp.json().catch(() => ({}));
         throw new Error((err as any).message ?? (err as any).error ?? `HTTP ${resp.status}`);
       }
 
       return await resp.json() as T;
     } catch (error: any) {
+      if (isRateLimited) {
+        throw error;
+      }
       const msg = error?.message?.toLowerCase() ?? '';
       if (attempt === 0 && (msg.includes('network') || msg.includes('fetch') || msg.includes('timeout'))) {
         await new Promise(r => setTimeout(r, 1000));
@@ -325,6 +402,26 @@ export interface WorkoutSuggestionResponse {
 export interface NutritionTagsResponse {
   success: boolean;
   data: { tags: string[] };
+}
+
+export interface NutritionParseItem {
+  nameZh: string;
+  nameEn: string;
+  serving: string;
+  quantity: number;
+  unitCalories: number;
+  unitProtein: number;
+  unitCarbs: number;
+  unitFat: number;
+}
+
+export interface NutritionParseResponse {
+  success: boolean;
+  data: {
+    items: NutritionParseItem[];
+    suggestedTags?: string[];
+  };
+  model?: string;
 }
 
 export interface WeeklyReviewResponse {
@@ -461,6 +558,15 @@ export const requestNutritionTags = (data: {
 }): Promise<NutritionTagsResponse> =>
   aiRequest('/nutrition-tags', data, { timeout: 10000 });
 
+export const requestNutritionParse = (data: {
+  text: string;
+  locale?: 'zh' | 'en';
+  bodyweight?: number;
+  proteinTarget?: number;
+  calorieTarget?: number;
+}): Promise<NutritionParseResponse> =>
+  aiRequest('/nutrition-parse', data, { timeout: 15000 });
+
 /**
  * Generate weekly training review.
  */
@@ -479,6 +585,18 @@ export const requestWeeklyReview = (data: {
     }>;
   }>;
   bodyweightEntries: Array<{ date: string; bodyweight: number }>;
+  nutritionEntries?: Array<{
+    date: string;
+    totalCalories?: number;
+    totalProtein?: number;
+    totalCarbs?: number;
+    totalFat?: number;
+    statusTags?: string[];
+  }>;
+  nutritionTargets?: {
+    proteinTarget?: number;
+    calorieTarget?: number;
+  };
   currentPhase?: string;
   weekNumber?: number;
 }): Promise<WeeklyReviewResponse> =>

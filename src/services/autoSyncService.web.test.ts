@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-import type { RemoteSnapshotMeta, SyncStatusMeta } from './syncService';
+import { SyncConflictError, type RemoteSnapshotMeta, type SyncStatusMeta } from './syncService';
 
 let mockStatus: SyncStatusMeta = {};
 const localPayload = {
@@ -11,14 +11,29 @@ const localPayload = {
 jest.mock('./snapshotBackupService', () => ({
   createSnapshotUploadPayload: jest.fn(),
 }));
-jest.mock('./syncService', () => ({
-  getLatestSnapshotMeta: jest.fn(),
-  getLocalSyncStatus: () => mockStatus,
-  getSyncStatus: jest.fn(),
-  subscribeToSyncStatus: jest.fn(),
-  updateCloudBackupStatus: (updates: Partial<SyncStatusMeta>) => { mockStatus = { ...mockStatus, ...updates }; },
-  uploadSnapshot: jest.fn(),
-}));
+jest.mock('./syncService', () => {
+  class MockSyncConflictError extends Error {
+    latestSnapshot: RemoteSnapshotMeta | null;
+
+    constructor(message: string, latestSnapshot: RemoteSnapshotMeta | null = null) {
+      super(message);
+      this.name = 'SyncConflictError';
+      this.latestSnapshot = latestSnapshot;
+    }
+  }
+
+  return {
+    getLatestSnapshotMeta: jest.fn(),
+    getLocalSyncStatus: () => mockStatus,
+    getSyncStatus: jest.fn(),
+    isSyncConflictError: (error: unknown) =>
+      error instanceof MockSyncConflictError || (error instanceof Error && error.name === 'SyncConflictError'),
+    subscribeToSyncStatus: jest.fn(),
+    SyncConflictError: MockSyncConflictError,
+    updateCloudBackupStatus: (updates: Partial<SyncStatusMeta>) => { mockStatus = { ...mockStatus, ...updates }; },
+    uploadSnapshot: jest.fn(),
+  };
+});
 jest.mock('@/src/db/persistenceEvents', () => ({
   subscribeToDatabasePersisted: jest.fn(),
 }));
@@ -30,6 +45,7 @@ import {
   flushAutoSync,
   initializeAutoSync,
   markSyncDirty,
+  overwriteCloudWithLocal,
   scheduleAutoUpload,
 } from './autoSyncService.web';
 
@@ -149,7 +165,7 @@ describe('web automatic cloud backup', () => {
 
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
-    expect(mockUploadSnapshot).toHaveBeenCalledWith(localPayload.bytes, localPayload.meta, 'manual');
+    expect(mockUploadSnapshot).toHaveBeenCalledWith(localPayload.bytes, localPayload.meta, 'manual', { expectedSha256: 'none' });
     expect(mockStatus).toMatchObject({
       state: 'synced',
       pending: false,
@@ -182,8 +198,49 @@ describe('web automatic cloud backup', () => {
       localPayload.bytes,
       expect.objectContaining({ sha256: changedHash }),
       'auto',
+      { expectedSha256: initialHash },
     );
     expect(mockStatus).toMatchObject({ state: 'synced', pending: false, lastSyncedSha256: changedHash });
+  });
+
+  it('moves to conflict state instead of error when an automatic upload hits a remote conflict', async () => {
+    const initialHash = localPayload.meta.sha256;
+    const changedHash = 'c'.repeat(64);
+    const remoteConflictMeta = remoteSnapshot('d'.repeat(64));
+    mockStatus = {
+      state: 'synced',
+      pending: false,
+      conflict: false,
+      latestSnapshot: remoteSnapshot(initialHash),
+      lastSyncedSha256: initialHash,
+      lastSyncedAt: '2026-07-24T00:00:00.000Z',
+    };
+    mockGetSyncStatus.mockImplementation(async () => ({ ...emptyCloudStatus(), latestSnapshot: remoteSnapshot(initialHash) }));
+    mockCreateSnapshotUploadPayload.mockImplementation(async () => ({
+      ...localPayload,
+      meta: { ...localPayload.meta, sha256: changedHash },
+    }));
+    mockUploadSnapshot.mockRejectedValue(new SyncConflictError('Remote snapshot has changed', remoteConflictMeta));
+
+    await expect(flushAutoSync()).resolves.toBe(false);
+
+    expect(mockStatus).toMatchObject({
+      state: 'conflict',
+      conflict: true,
+      latestSnapshot: remoteConflictMeta,
+    });
+    expect(mockStatus.state).not.toBe('error');
+  });
+
+  it('overwrites the cloud with the local snapshot using force', async () => {
+    await expect(overwriteCloudWithLocal()).resolves.toMatchObject({ sha256: localPayload.meta.sha256 });
+
+    expect(mockUploadSnapshot).toHaveBeenCalledWith(
+      localPayload.bytes,
+      localPayload.meta,
+      'manual',
+      { force: true },
+    );
   });
 
   it('initializes once and leaves an empty cloud in the explicit manual-first-backup state', async () => {

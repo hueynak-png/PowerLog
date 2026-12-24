@@ -18,6 +18,7 @@ import {
   updateWorkoutSet,
 } from '@/src/repositories';
 import { advanceCycleDay, getPlannedExercises, getPlannedSets } from '@/src/repositories/programRepository';
+import { scopedStorageKey } from '@/src/lib/storageNamespace';
 import { useTimerStore } from './useTimerStore';
 
 type ActiveWorkoutExercise = WorkoutExercise & { exercise: Exercise; sets: WorkoutSet[] };
@@ -64,15 +65,16 @@ const getTodayLocalDate = (): string => {
 const persistActiveSession = (sessionId: string | null) => {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
     try {
-      if (sessionId) window.localStorage.setItem(ACTIVE_SESSION_KEY, sessionId);
-      else window.localStorage.removeItem(ACTIVE_SESSION_KEY);
+      const storageKey = scopedStorageKey(ACTIVE_SESSION_KEY);
+      if (sessionId) window.localStorage.setItem(storageKey, sessionId);
+      else window.localStorage.removeItem(storageKey);
     } catch { /* ignore */ }
   }
 };
 
 export const getPersistedActiveSession = (): string | null => {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-    try { return window.localStorage.getItem(ACTIVE_SESSION_KEY); }
+    try { return window.localStorage.getItem(scopedStorageKey(ACTIVE_SESSION_KEY)); }
     catch { return null; }
   }
   return null;

@@ -1,0 +1,858 @@
+import type {
+  NutritionEntry,
+  NutritionFoodLogItem,
+  NutritionMacros,
+  Profile,
+} from '@/src/domain/types';
+import type { FoodItem } from '@/src/data/foodDatabase';
+import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
+
+/* -------------------------------------------------------------------------- */
+/* 1. Status tags                                                             */
+/* -------------------------------------------------------------------------- */
+
+export type NutritionStatusTagId =
+  | 'low'
+  | 'normal'
+  | 'high'
+  | 'high_protein'
+  | 'dining_out'
+  | 'alcohol'
+  | 'irregular';
+
+export interface NutritionStatusTagDef {
+  id: NutritionStatusTagId;
+  zh: string;
+  en: string;
+  group: 'intake' | 'context';
+}
+
+export const NUTRITION_STATUS_TAG_DEFS: readonly NutritionStatusTagDef[] = [
+  { id: 'low', zh: '偏少', en: 'Low Intake', group: 'intake' },
+  { id: 'normal', zh: '正常', en: 'On Track', group: 'intake' },
+  { id: 'high', zh: '偏多', en: 'Surplus', group: 'intake' },
+  { id: 'high_protein', zh: '高蛋白', en: 'High Protein', group: 'context' },
+  { id: 'dining_out', zh: '外食多', en: 'Dining Out', group: 'context' },
+  { id: 'alcohol', zh: '饮酒', en: 'Alcohol', group: 'context' },
+  { id: 'irregular', zh: '不规律', en: 'Irregular', group: 'context' },
+];
+
+const STATUS_TAG_LOOKUP: ReadonlyMap<string, NutritionStatusTagId> = (() => {
+  const lookup = new Map<string, NutritionStatusTagId>();
+  for (const def of NUTRITION_STATUS_TAG_DEFS) {
+    lookup.set(def.id.toLowerCase(), def.id);
+    lookup.set(def.zh.toLowerCase(), def.id);
+    lookup.set(def.en.toLowerCase(), def.id);
+  }
+  return lookup;
+})();
+
+const getStatusTagDef = (tag: string): NutritionStatusTagDef | undefined =>
+  NUTRITION_STATUS_TAG_DEFS.find((def) => def.id === tag);
+
+const isIntakeTag = (tag: string): boolean => getStatusTagDef(tag)?.group === 'intake';
+
+/** Resolve a raw tag (id / zh / en, case-insensitive) to its canonical id. */
+export const normalizeStatusTag = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return '';
+  const hit = STATUS_TAG_LOOKUP.get(trimmed.toLowerCase());
+  return hit ?? trimmed;
+};
+
+/** Normalize + dedupe; keeps only the last tag of the `intake` group. */
+export const normalizeStatusTags = (tags: string[]): string[] => {
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of tags) {
+    const normalized = normalizeStatusTag(raw);
+    if (normalized.length === 0 || seen.has(normalized)) continue;
+    seen.add(normalized);
+    deduped.push(normalized);
+  }
+
+  let lastIntakeIndex = -1;
+  deduped.forEach((tag, index) => {
+    if (isIntakeTag(tag)) lastIntakeIndex = index;
+  });
+
+  if (lastIntakeIndex === -1) return deduped;
+
+  return deduped.filter((tag, index) => !isIntakeTag(tag) || index === lastIntakeIndex);
+};
+
+/** Add / remove a tag while enforcing the single-intake-tag invariant. */
+export const toggleStatusTag = (
+  currentTags: string[],
+  tagId: NutritionStatusTagId,
+): string[] => {
+  const normalized = normalizeStatusTags(currentTags);
+
+  if (normalized.includes(tagId)) {
+    return normalized.filter((tag) => tag !== tagId);
+  }
+
+  if (isIntakeTag(tagId)) {
+    return [...normalized.filter((tag) => !isIntakeTag(tag)), tagId];
+  }
+
+  return [...normalized, tagId];
+};
+
+/** Human readable label for a tag; unknown tags are returned untouched. */
+export const getStatusTagLabel = (tag: string, isZh: boolean): string => {
+  const def = getStatusTagDef(normalizeStatusTag(tag));
+  if (!def) return tag;
+  return isZh ? def.zh : def.en;
+};
+
+/* -------------------------------------------------------------------------- */
+/* 2. Foods & macro math                                                      */
+/* -------------------------------------------------------------------------- */
+
+const safeNumber = (value: number | null | undefined): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : 0;
+
+const roundNonNegative = (value: number): number => {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.round(value));
+};
+
+const clampNonNegative = (value: number | null | undefined): number => {
+  const safe = safeNumber(value);
+  return safe > 0 ? safe : 0;
+};
+
+/** Sum all logged foods into rounded, non-negative macro totals. */
+export const calculateFoodTotals = (
+  items: readonly NutritionFoodLogItem[],
+): NutritionMacros => {
+  let calories = 0;
+  let protein = 0;
+  let carbs = 0;
+  let fat = 0;
+
+  for (const item of items) {
+    const quantity = Math.max(0, safeNumber(item.quantity));
+    calories += quantity * safeNumber(item.unitCalories);
+    protein += quantity * safeNumber(item.unitProtein);
+    carbs += quantity * safeNumber(item.unitCarbs);
+    fat += quantity * safeNumber(item.unitFat);
+  }
+
+  return {
+    calories: roundNonNegative(calories),
+    protein: roundNonNegative(protein),
+    carbs: roundNonNegative(carbs),
+    fat: roundNonNegative(fat),
+  };
+};
+
+/** Snapshot a food-database entry into an editable log item. */
+export const foodItemToLogItem = (food: FoodItem, quantity = 1): NutritionFoodLogItem => ({
+  id: food.id,
+  foodId: food.id,
+  nameEn: food.nameEn,
+  nameZh: food.nameZh,
+  serving: food.serving,
+  unitCalories: food.calories,
+  unitProtein: food.protein,
+  unitCarbs: food.carbs,
+  unitFat: food.fat,
+  quantity,
+});
+
+export interface CustomFoodLogInput {
+  name: string;
+  serving?: string;
+  calories?: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  quantity?: number;
+}
+
+/** Build a custom (user-entered) food log item with sane defaults. */
+export const createCustomFoodLogItem = (
+  input: CustomFoodLogInput,
+): NutritionFoodLogItem => {
+  const name = input.name.trim();
+  const protein = clampNonNegative(input.protein);
+  const carbs = clampNonNegative(input.carbs);
+  const fat = clampNonNegative(input.fat);
+
+  const providedCalories = safeNumber(input.calories);
+  const calories =
+    providedCalories > 0 ? providedCalories : Math.round(protein * 4 + carbs * 4 + fat * 9);
+
+  const providedServing = input.serving?.trim() ?? '';
+  const quantity = safeNumber(input.quantity);
+
+  return {
+    id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    nameEn: name,
+    nameZh: name,
+    serving: providedServing.length > 0 ? providedServing : '1份',
+    unitCalories: calories,
+    unitProtein: protein,
+    unitCarbs: carbs,
+    unitFat: fat,
+    quantity: quantity > 0 ? quantity : 1,
+    isCustom: true,
+  };
+};
+
+/** Round to 1 decimal and clamp into [min, max]. */
+export const clampFoodQuantity = (qty: number, min = 0.5, max = 20): number => {
+  const safe = Number.isFinite(qty) ? qty : min;
+  const rounded = Math.round(safe * 10) / 10;
+  return Math.min(max, Math.max(min, rounded));
+};
+
+/* -------------------------------------------------------------------------- */
+/* 3. Targets & protein / bodyweight conversions                              */
+/* -------------------------------------------------------------------------- */
+
+export interface ResolvedNutritionTargets {
+  proteinTarget: number;
+  calorieTarget: number;
+  isAutoProtein: boolean;
+  isAutoCalories: boolean;
+}
+
+const DEFAULT_PROTEIN_TARGET_GRAMS = 150;
+const DEFAULT_CALORIE_TARGET = 2400;
+const PROTEIN_PER_KG = 2.0;
+const CALORIES_PER_KG = 30;
+
+const isPositiveFinite = (value: number | null | undefined): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0;
+
+export const resolveNutritionTargets = (
+  profile: Pick<Profile, 'proteinTargetGrams' | 'calorieTarget'> | null | undefined,
+  latestBodyweightKg?: number | null,
+): ResolvedNutritionTargets => {
+  const bodyweight = isPositiveFinite(latestBodyweightKg) ? latestBodyweightKg : null;
+
+  const customProtein = profile ? profile.proteinTargetGrams : null;
+  let proteinTarget: number;
+  let isAutoProtein: boolean;
+
+  if (isPositiveFinite(customProtein)) {
+    proteinTarget = Math.round(customProtein);
+    isAutoProtein = false;
+  } else if (bodyweight !== null) {
+    proteinTarget = Math.round(bodyweight * PROTEIN_PER_KG);
+    isAutoProtein = true;
+  } else {
+    proteinTarget = DEFAULT_PROTEIN_TARGET_GRAMS;
+    isAutoProtein = true;
+  }
+
+  const customCalories = profile ? profile.calorieTarget : null;
+  let calorieTarget: number;
+  let isAutoCalories: boolean;
+
+  if (isPositiveFinite(customCalories)) {
+    calorieTarget = Math.round(customCalories);
+    isAutoCalories = false;
+  } else if (bodyweight !== null) {
+    calorieTarget = Math.round((bodyweight * CALORIES_PER_KG) / 50) * 50;
+    isAutoCalories = true;
+  } else {
+    calorieTarget = DEFAULT_CALORIE_TARGET;
+    isAutoCalories = true;
+  }
+
+  return { proteinTarget, calorieTarget, isAutoProtein, isAutoCalories };
+};
+
+/** Protein per kilogram of bodyweight, rounded to 1 decimal. */
+export const calculateProteinPerKg = (
+  proteinGrams: number,
+  bodyweightKg?: number | null,
+): number | null => {
+  if (!isPositiveFinite(proteinGrams)) return null;
+  if (!isPositiveFinite(bodyweightKg)) return null;
+  return Math.round((proteinGrams / bodyweightKg) * 10) / 10;
+};
+
+/* -------------------------------------------------------------------------- */
+/* 4. History insights & frequently logged foods                              */
+/* -------------------------------------------------------------------------- */
+
+/** True when the entry carries any user-visible nutrition content. */
+export const hasNutritionRecordContent = (
+  entry: Pick<
+    NutritionEntry,
+    'statusTags' | 'notes' | 'foodItems' | 'totalCalories' | 'totalProtein'
+  >,
+): boolean => {
+  const foodCount = entry.foodItems?.length ?? 0;
+  const calories = entry.totalCalories ?? 0;
+  const protein = entry.totalProtein ?? 0;
+  const statusCount = entry.statusTags ? entry.statusTags.length : 0;
+  const notes = entry.notes?.trim() ?? '';
+
+  return foodCount > 0 || calories > 0 || protein > 0 || statusCount > 0 || notes.length > 0;
+};
+
+interface FoodAggregate {
+  item: NutritionFoodLogItem;
+  count: number;
+  lastDate: string;
+}
+
+const compareDateDesc = (a: string, b: string): number => {
+  if (b > a) return 1;
+  if (b < a) return -1;
+  return 0;
+};
+
+/** Most frequently (then most recently) logged foods across the history. */
+export const extractRecentFoods = (
+  entries: readonly NutritionEntry[],
+  limit = 12,
+): NutritionFoodLogItem[] => {
+  const aggregates = new Map<string, FoodAggregate>();
+  const seenDates = new Set<string>();
+
+  for (const entry of entries) {
+    if (seenDates.has(entry.date)) continue;
+    seenDates.add(entry.date);
+
+    const items = entry.foodItems ?? [];
+    for (const item of items) {
+      const key = item.foodId ?? `custom:${item.nameZh.trim().toLowerCase()}`;
+      const existing = aggregates.get(key);
+
+      if (existing) {
+        existing.count += 1;
+        if (entry.date > existing.lastDate) {
+          existing.lastDate = entry.date;
+          existing.item = item;
+        }
+      } else {
+        aggregates.set(key, { item, count: 1, lastDate: entry.date });
+      }
+    }
+  }
+
+  const sorted = Array.from(aggregates.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    return compareDateDesc(a.lastDate, b.lastDate);
+  });
+
+  const maxItems = Math.max(0, Math.floor(limit));
+  return sorted
+    .slice(0, maxItems)
+    .map((aggregate) => ({ ...aggregate.item, quantity: 1 }));
+};
+
+export interface NutritionInsights {
+  streakDays: number;
+  loggedDaysLast7: number;
+  avgProteinLast7: number | null;
+  yesterdayFoods: NutritionFoodLogItem[];
+  yesterdayDate: string | null;
+}
+
+/** Local-calendar date arithmetic (never uses UTC). */
+const shiftLocalDate = (dateStr: string, days: number): string => {
+  const date = parseLocalDate(dateStr);
+  date.setDate(date.getDate() + days);
+  return formatLocalDate(date);
+};
+
+export const computeNutritionInsights = (
+  entries: readonly NutritionEntry[],
+  todayStr: string,
+): NutritionInsights => {
+  const byDate = new Map<string, NutritionEntry>();
+
+  for (const entry of entries) {
+    if (!hasNutritionRecordContent(entry)) continue;
+    if (byDate.has(entry.date)) continue;
+    byDate.set(entry.date, entry);
+  }
+
+  // --- streak -------------------------------------------------------------
+  let streakDays = 0;
+  let cursor: string | null = null;
+
+  if (byDate.has(todayStr)) {
+    cursor = todayStr;
+  } else {
+    const yesterdayCandidate = shiftLocalDate(todayStr, -1);
+    if (byDate.has(yesterdayCandidate)) cursor = yesterdayCandidate;
+  }
+
+  while (cursor !== null && byDate.has(cursor)) {
+    streakDays += 1;
+    cursor = shiftLocalDate(cursor, -1);
+  }
+
+  // --- last 7 days --------------------------------------------------------
+  const last7Dates: string[] = [];
+  let loggedDaysLast7 = 0;
+
+  for (let offset = 0; offset < 7; offset += 1) {
+    const dateStr = shiftLocalDate(todayStr, -offset);
+    last7Dates.push(dateStr);
+    if (byDate.has(dateStr)) loggedDaysLast7 += 1;
+  }
+
+  // --- average protein ----------------------------------------------------
+  let proteinSum = 0;
+  let proteinDays = 0;
+
+  for (const dateStr of last7Dates) {
+    const entry = byDate.get(dateStr);
+    if (!entry) continue;
+    const protein =
+      entry.totalProtein ?? calculateFoodTotals(entry.foodItems ?? []).protein;
+    if (protein > 0) {
+      proteinSum += protein;
+      proteinDays += 1;
+    }
+  }
+
+  const avgProteinLast7 =
+    proteinDays > 0 ? Math.round(proteinSum / proteinDays) : null;
+
+  // --- most recent food log before today ----------------------------------
+  let yesterdayDate: string | null = null;
+  let yesterdayFoods: NutritionFoodLogItem[] = [];
+
+  for (let offset = 1; offset <= 3; offset += 1) {
+    const dateStr = shiftLocalDate(todayStr, -offset);
+    const entry = byDate.get(dateStr);
+    if (!entry) continue;
+    const items = entry.foodItems ?? [];
+    if (items.length > 0) {
+      yesterdayDate = dateStr;
+      yesterdayFoods = items.map((item) => ({ ...item }));
+      break;
+    }
+  }
+
+  return {
+    streakDays,
+    loggedDaysLast7,
+    avgProteinLast7,
+    yesterdayFoods,
+    yesterdayDate,
+  };
+};
+
+/* -------------------------------------------------------------------------- */
+/* 5. AI assistant helpers                                                    */
+/* -------------------------------------------------------------------------- */
+
+const formatQuantityLabel = (value: number): string => {
+  if (!Number.isFinite(value)) return '1';
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+};
+
+/** Compact one-line food summary + the user's free-form notes. */
+export const buildNutritionNotesForAI = (
+  notes: string,
+  foodItems: readonly NutritionFoodLogItem[],
+  totals: NutritionMacros,
+  isZh: boolean,
+): string => {
+  const parts: string[] = [];
+
+  if (foodItems.length > 0) {
+    const separator = isZh ? '、' : ', ';
+    const foodList = foodItems
+      .map((item) => {
+        const name = isZh
+          ? item.nameZh || item.nameEn
+          : item.nameEn || item.nameZh;
+        return `${name}×${formatQuantityLabel(item.quantity)}`;
+      })
+      .join(separator);
+
+    parts.push(
+      isZh
+        ? `已记录食物（总计 ${totals.calories} kcal，蛋白 ${totals.protein}g，碳水 ${totals.carbs}g，脂肪 ${totals.fat}g）：${foodList}`
+        : `Logged foods (total ${totals.calories} kcal, protein ${totals.protein}g, carbs ${totals.carbs}g, fat ${totals.fat}g): ${foodList}`,
+    );
+  }
+
+  const trimmedNotes = notes.trim();
+  if (trimmedNotes.length > 0) parts.push(trimmedNotes);
+
+  return parts.join('\n');
+};
+
+const MAX_AI_TAGS = 6;
+
+const stripTagDecorations = (value: string): string =>
+  value.replace(/^[\s"'`[\]]+/, '').replace(/[\s"'`[\]]+$/, '').trim();
+
+const collectAiTags = (values: readonly unknown[]): string[] => {
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const cleaned = stripTagDecorations(value);
+    if (cleaned.length === 0) continue;
+
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= MAX_AI_TAGS) break;
+  }
+
+  return result;
+};
+
+const stripCodeFences = (text: string): string => {
+  const fenced = /```[a-zA-Z]*\s*([\s\S]*?)```/.exec(text);
+  if (fenced && typeof fenced[1] === 'string') return fenced[1].trim();
+  return text.trim();
+};
+
+const tryParseJsonArray = (text: string): unknown[] | null => {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (Array.isArray(parsed)) {
+      const values: unknown[] = parsed;
+      return values;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+/** Best-effort parsing of AI produced tag lists. */
+export const parseAiTagsSafely = (raw: unknown): string[] => {
+  if (raw === null || raw === undefined) return [];
+
+  if (Array.isArray(raw)) {
+    const values: unknown[] = raw;
+    return collectAiTags(values);
+  }
+
+  if (typeof raw !== 'string') return [];
+
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return [];
+
+  const unfenced = stripCodeFences(trimmed);
+  if (unfenced.length === 0) return [];
+
+  const parsedArray = tryParseJsonArray(unfenced);
+  if (parsedArray) return collectAiTags(parsedArray);
+
+  const tokens = unfenced.split(/[,，、\n\r]+/);
+  return collectAiTags(tokens);
+};
+
+/* -------------------------------------------------------------------------- */
+/* 6. Serving base unit parsing & gram <-> quantity conversion                */
+/* -------------------------------------------------------------------------- */
+
+export interface ServingBaseUnit {
+  amount: number;
+  unit: 'g' | 'ml';
+}
+
+const SERVING_BASE_UNIT_PATTERN = /(\d+(?:\.\d+)?)\s*(ml|g)/i;
+
+/** Extract the gram / millilitre base amount from a serving string. */
+export const parseServingBaseUnit = (serving: string): ServingBaseUnit | null => {
+  if (typeof serving !== 'string') return null;
+
+  const match = SERVING_BASE_UNIT_PATTERN.exec(serving);
+  if (!match) return null;
+
+  const amount = Number.parseFloat(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+
+  const unit: 'g' | 'ml' = match[2].toLowerCase() === 'ml' ? 'ml' : 'g';
+  return { amount, unit };
+};
+
+/** Convert an absolute gram / ml amount into a serving quantity. */
+export const quantityFromGramAmount = (grams: number, baseAmount: number): number => {
+  if (!isPositiveFinite(grams) || !isPositiveFinite(baseAmount)) return 0.1;
+
+  const raw = grams / baseAmount;
+  if (!Number.isFinite(raw)) return 0.1;
+
+  const rounded = Math.round(raw * 100) / 100;
+  return Math.min(20, Math.max(0.1, rounded));
+};
+
+/** Convert a serving quantity back into an absolute gram / ml amount. */
+export const gramAmountFromQuantity = (quantity: number, baseAmount: number): number => {
+  if (!Number.isFinite(quantity) || !Number.isFinite(baseAmount)) return 1;
+  return Math.max(1, Math.round(quantity * baseAmount));
+};
+
+/* -------------------------------------------------------------------------- */
+/* 7. AI meal item normalization                                              */
+/* -------------------------------------------------------------------------- */
+
+const MAX_AI_MEAL_ITEMS = 15;
+
+const asRecord = (value: unknown): Record<string, unknown> | null => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+};
+
+const readStringField = (record: Record<string, unknown>, key: string): string => {
+  const value = record[key];
+  return typeof value === 'string' ? value.trim() : '';
+};
+
+const readNumberField = (record: Record<string, unknown>, key: string): number => {
+  const value = record[key];
+
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return 0;
+    const parsed = Number.parseFloat(trimmed);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  return 0;
+};
+
+/** Defensive normalization of the AI `/nutrition-parse` items payload. */
+export const parseAiMealItems = (rawItems: unknown): NutritionFoodLogItem[] => {
+  if (!Array.isArray(rawItems)) return [];
+
+  const values: unknown[] = rawItems;
+  const items: NutritionFoodLogItem[] = [];
+
+  values.forEach((raw, index) => {
+    if (items.length >= MAX_AI_MEAL_ITEMS) return;
+
+    const record = asRecord(raw);
+    if (!record) return;
+
+    const nameZh = readStringField(record, 'nameZh');
+    const nameEn = readStringField(record, 'nameEn');
+    if (nameZh.length === 0 && nameEn.length === 0) return;
+
+    const servingRaw = readStringField(record, 'serving');
+    const quantityRaw = readNumberField(record, 'quantity');
+
+    items.push({
+      id: `ai-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+      nameZh: nameZh.length > 0 ? nameZh : nameEn,
+      nameEn: nameEn.length > 0 ? nameEn : nameZh,
+      serving: servingRaw.length > 0 ? servingRaw : '1份',
+      quantity: quantityRaw > 0 ? quantityRaw : 1,
+      unitCalories: Math.max(0, readNumberField(record, 'unitCalories')),
+      unitProtein: Math.max(0, readNumberField(record, 'unitProtein')),
+      unitCarbs: Math.max(0, readNumberField(record, 'unitCarbs')),
+      unitFat: Math.max(0, readNumberField(record, 'unitFat')),
+      isCustom: true,
+    });
+  });
+
+  return items;
+};
+
+/* -------------------------------------------------------------------------- */
+/* 8. Starter meal presets                                                    */
+/* -------------------------------------------------------------------------- */
+
+export interface StarterMealPreset {
+  id: string;
+  nameZh: string;
+  nameEn: string;
+  foodItems: NutritionFoodLogItem[];
+}
+
+export const STARTER_MEAL_PRESETS: readonly StarterMealPreset[] = [
+  {
+    id: 'starter-post-workout',
+    nameZh: '练后高蛋白加餐',
+    nameEn: 'Post-Workout Shake',
+    foodItems: [
+      { id: 'whey', foodId: 'whey', nameEn: 'Whey protein (1 scoop)', nameZh: '乳清蛋白粉', serving: '1勺/30g', quantity: 1, unitCalories: 120, unitProtein: 25, unitCarbs: 3, unitFat: 1.5 },
+      { id: 'banana', foodId: 'banana', nameEn: 'Banana', nameZh: '香蕉', serving: '1根', quantity: 1, unitCalories: 105, unitProtein: 1.3, unitCarbs: 27, unitFat: 0.4 },
+      { id: 'creatine', foodId: 'creatine', nameEn: 'Creatine (5g)', nameZh: '肌酸', serving: '5g', quantity: 1, unitCalories: 0, unitProtein: 0, unitCarbs: 0, unitFat: 0 },
+    ],
+  },
+  {
+    id: 'starter-lean-lunch',
+    nameZh: '经典高蛋白正餐',
+    nameEn: 'High-Protein Classic Meal',
+    foodItems: [
+      { id: 'chicken-breast', foodId: 'chicken-breast', nameEn: 'Chicken breast', nameZh: '鸡胸肉', serving: '100g', quantity: 2, unitCalories: 165, unitProtein: 31, unitCarbs: 0, unitFat: 3.6 },
+      { id: 'rice-white', foodId: 'rice-white', nameEn: 'White rice (cooked)', nameZh: '白米饭', serving: '150g/1碗', quantity: 1, unitCalories: 195, unitProtein: 4, unitCarbs: 43, unitFat: 0.4 },
+      { id: 'broccoli', foodId: 'broccoli', nameEn: 'Broccoli', nameZh: '西兰花', serving: '100g', quantity: 1.5, unitCalories: 34, unitProtein: 2.8, unitCarbs: 7, unitFat: 0.4 },
+    ],
+  },
+];
+
+/* -------------------------------------------------------------------------- */
+/* 9. Period nutrition summary                                                */
+/* -------------------------------------------------------------------------- */
+
+export interface NutritionDailyPoint {
+  date: string;
+  label: string; // MM-DD
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  hitProteinGoal: boolean;
+}
+
+export interface NutritionPeriodSummary {
+  totalDays: number;
+  loggedDays: number;
+  macroLoggedDays: number;
+  proteinGoalDays: number;
+  proteinAdherenceRate: number | null; // 0-100 integer; null when no protein data
+  avgProtein: number | null;
+  avgCalories: number | null;
+  avgCarbs: number | null;
+  avgFat: number | null;
+  topStatusTags: Array<{ tag: string; count: number }>;
+  dailySeries: NutritionDailyPoint[]; // ascending by date, valid macro / calorie days only
+}
+
+const MAX_TOP_STATUS_TAGS = 4;
+
+const resolveEntryMacros = (entry: NutritionEntry): NutritionMacros => {
+  const computed = calculateFoodTotals(entry.foodItems ?? []);
+
+  const totalCalories = clampNonNegative(entry.totalCalories);
+  const totalProtein = clampNonNegative(entry.totalProtein);
+  const totalCarbs = clampNonNegative(entry.totalCarbs);
+  const totalFat = clampNonNegative(entry.totalFat);
+
+  return {
+    calories: totalCalories > 0 ? totalCalories : computed.calories,
+    protein: totalProtein > 0 ? totalProtein : computed.protein,
+    carbs: totalCarbs > 0 ? totalCarbs : computed.carbs,
+    fat: totalFat > 0 ? totalFat : computed.fat,
+  };
+};
+
+const compareDateAsc = (a: string, b: string): number => {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+};
+
+/** Aggregate nutrition entries over a period (weekly review + analytics). */
+export const summarizeNutritionPeriod = (
+  entries: readonly NutritionEntry[],
+  targets: { proteinTarget: number; calorieTarget: number },
+  totalDays: number,
+): NutritionPeriodSummary => {
+  const byDate = new Map<string, NutritionEntry>();
+
+  for (const entry of entries) {
+    if (!entry || typeof entry.date !== 'string' || entry.date.length === 0) continue;
+    if (byDate.has(entry.date)) continue;
+    byDate.set(entry.date, entry);
+  }
+
+  const proteinTarget = clampNonNegative(targets.proteinTarget);
+  const days = Array.from(byDate.values()).filter((entry) =>
+    hasNutritionRecordContent(entry),
+  );
+
+  const statusCounts = new Map<string, number>();
+  const dailySeries: NutritionDailyPoint[] = [];
+
+  let loggedDays = 0;
+  let macroLoggedDays = 0;
+  let proteinGoalDays = 0;
+  let proteinSum = 0;
+  let calorieSum = 0;
+  let carbSum = 0;
+  let fatSum = 0;
+
+  for (const entry of days) {
+    loggedDays += 1;
+
+    for (const tag of normalizeStatusTags(entry.statusTags ?? [])) {
+      statusCounts.set(tag, (statusCounts.get(tag) ?? 0) + 1);
+    }
+
+    const macros = resolveEntryMacros(entry);
+    const calories = clampNonNegative(macros.calories);
+    const protein = clampNonNegative(macros.protein);
+    const carbs = clampNonNegative(macros.carbs);
+    const fat = clampNonNegative(macros.fat);
+
+    if (calories <= 0 && protein <= 0) continue;
+
+    macroLoggedDays += 1;
+
+    const hitProteinGoal = proteinTarget > 0 && protein >= proteinTarget;
+    if (hitProteinGoal) proteinGoalDays += 1;
+
+    proteinSum += protein;
+    calorieSum += calories;
+    carbSum += carbs;
+    fatSum += fat;
+
+    dailySeries.push({
+      date: entry.date,
+      label: entry.date.slice(5),
+      calories: Math.round(calories),
+      protein: Math.round(protein),
+      carbs: Math.round(carbs),
+      fat: Math.round(fat),
+      hitProteinGoal,
+    });
+  }
+
+  dailySeries.sort((a, b) => compareDateAsc(a.date, b.date));
+
+  const averageOver = (sum: number): number | null =>
+    macroLoggedDays > 0 ? Math.round(sum / macroLoggedDays) : null;
+
+  const proteinAdherenceRate: number | null =
+    macroLoggedDays > 0
+      ? Math.max(
+          0,
+          Math.min(100, Math.round((proteinGoalDays / macroLoggedDays) * 100)),
+        )
+      : null;
+
+  const topStatusTags = Array.from(statusCounts.entries())
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, MAX_TOP_STATUS_TAGS);
+
+  const resolvedTotalDays = Number.isFinite(totalDays)
+    ? Math.max(0, Math.round(totalDays))
+    : 0;
+
+  return {
+    totalDays: resolvedTotalDays,
+    loggedDays,
+    macroLoggedDays,
+    proteinGoalDays,
+    proteinAdherenceRate,
+    avgProtein: averageOver(proteinSum),
+    avgCalories: averageOver(calorieSum),
+    avgCarbs: averageOver(carbSum),
+    avgFat: averageOver(fatSum),
+    topStatusTags,
+    dailySeries,
+  };
+};

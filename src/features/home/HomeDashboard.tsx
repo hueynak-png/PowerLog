@@ -21,7 +21,6 @@ import { useColorScheme } from '@/components/useColorScheme';
 import i18n from '@/src/i18n';
 import { LineChart } from '@/src/components/charts/LineChart';
 import {
-  AnimatedSheet,
   Button,
   Card,
   GeminiBackdrop,
@@ -33,32 +32,32 @@ import {
   SectionHeader,
   SegmentedSlider,
   SlideActionPill,
-  TextField,
 } from '@/src/components/ui';
 import {
   BarbellPlateVisualizer,
   type EquipmentVisualizerMode,
 } from '@/src/components/workout/BarbellPlateVisualizer';
 import { ProgramDayPreviewModal } from '@/src/components/workout/ProgramDayPreviewModal';
+import { TodayNutritionCard } from '@/src/features/home/components/TodayNutritionCard';
 import type {
   BodyweightEntry,
   CurrentCycle,
   NutritionEntry,
+  Profile,
   ProgramDay,
   WorkoutSession,
 } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import {
-  addNutritionEntry,
   deleteWorkoutSession,
   getCurrentE1rmForLift,
   getE1RMHistory,
   getLatestBodyweight,
   getMaxes,
   getNutritionByDate,
+  getProfile,
+  getRecentNutrition,
   getRecentWorkouts,
-  getWorkoutSession,
-  updateNutritionEntry,
 } from '@/src/repositories';
 import {
   getCurrentCycle,
@@ -68,7 +67,6 @@ import {
   removeRestDay,
   type RestDayEntry,
 } from '@/src/repositories/programRepository';
-import { isAIConfigured, requestNutritionTags } from '@/src/services/aiService';
 import { restoreLatestCloudSnapshot } from '@/src/services/cloudSnapshotRestoreService';
 import {
   getLocalSyncStatus,
@@ -84,7 +82,6 @@ import { formatLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
-import { commonFoods } from '@/src/data/foodDatabase';
 
 type BigLiftKey = 'squat' | 'bench' | 'deadlift';
 
@@ -236,16 +233,9 @@ export function HomeDashboard() {
 
   // Nutrition state
   const [todayNutrition, setTodayNutrition] = useState<NutritionEntry | null>(null);
-  const [nutritionNotes, setNutritionNotes] = useState('');
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [isSavingNutrition, setIsSavingNutrition] = useState(false);
-  const [aiTags, setAiTags] = useState<string[]>([]);
-
-  const [selectedFoods, setSelectedFoods] = useState<string[]>([]);
-  const [foodSearch, setFoodSearch] = useState('');
-  const [foodQuantities, setFoodQuantities] = useState<Record<string, number>>({});
-  const [showFoodList, setShowFoodList] = useState(false);
-  const [nutritionExpanded, setNutritionExpanded] = useState(false);
+  const [todayLocalDate, setTodayLocalDate] = useState<string>(() => formatLocalDate(new Date()));
+  const [recentNutrition, setRecentNutrition] = useState<NutritionEntry[]>([]);
+  const [profile, setProfile] = useState<Profile | null>(null);
 
   useEffect(() => {
     setWeightOffset(0);
@@ -270,12 +260,14 @@ export function HomeDashboard() {
       setIsLoading(true);
     }
     try {
-      const todayStr = new Date().toISOString().slice(0, 10);
       const todayLocal = formatLocalDate(new Date());
+      setTodayLocalDate(todayLocal);
       const [
         workouts,
         bodyweight,
         nutrition,
+        recentNutritionEntries,
+        userProfile,
         sqCur,
         bnCur,
         dlCur,
@@ -288,7 +280,9 @@ export function HomeDashboard() {
       ] = await Promise.all([
         getRecentWorkouts(db, 1),
         getLatestBodyweight(db),
-        getNutritionByDate(db, todayStr),
+        getNutritionByDate(db, todayLocal),
+        getRecentNutrition(db, 14),
+        getProfile(db),
         getCurrentE1rmForLift(db, 'squat'),
         getCurrentE1rmForLift(db, 'bench'),
         getCurrentE1rmForLift(db, 'deadlift'),
@@ -409,11 +403,8 @@ export function HomeDashboard() {
       }
 
       setTodayNutrition(nutrition);
-      if (nutrition) {
-        setNutritionNotes(nutrition.notes ?? '');
-        setSelectedTags(nutrition.statusTags);
-        setAiTags(nutrition.aiTags ?? []);
-      }
+      setRecentNutrition(recentNutritionEntries);
+      setProfile(userProfile);
 
       const activeSession = await useActiveWorkoutStore.getState().hydrateActiveWorkout(db);
       setActiveUnfinishedSession(activeSession);
@@ -435,88 +426,13 @@ export function HomeDashboard() {
     }, [db, loadDashboard]),
   );
 
-  const NUTRITION_STATUS_OPTIONS = ['偏少', '正常', '偏多', '高蛋白', '外食多', '饮酒', '不规律'];
-
-  const toggleTag = (tag: string) => {
-    setSelectedTags((prev) => (prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]));
-  };
-
-  const filteredFoods = foodSearch
-    ? commonFoods.filter(
-        (f) =>
-          f.nameEn.toLowerCase().includes(foodSearch.toLowerCase()) ||
-          f.nameZh.includes(foodSearch) ||
-          f.category.toLowerCase().includes(foodSearch.toLowerCase()),
-      )
-    : commonFoods;
-
-  const addFood = (foodId: string) => {
-    setSelectedFoods((prev) => (prev.includes(foodId) ? prev : [...prev, foodId]));
-    setFoodQuantities((prev) => ({ ...prev, [foodId]: prev[foodId] ?? 1 }));
-    setFoodSearch('');
-    setShowFoodList(false);
-  };
-
-  const removeFood = (foodId: string) => {
-    setSelectedFoods((prev) => prev.filter((f) => f !== foodId));
-  };
-
-  const setFoodQty = (foodId: string, qty: number) => {
-    setFoodQuantities((prev) => ({ ...prev, [foodId]: Math.max(0.5, qty) }));
-  };
-
-  const foodTotals = useMemo(() => {
-    let cal = 0;
-    let p = 0;
-    let c = 0;
-    let f = 0;
-    for (const id of selectedFoods) {
-      const food = commonFoods.find((item) => item.id === id);
-      if (!food) continue;
-      const qty = foodQuantities[id] ?? 1;
-      cal += food.calories * qty;
-      p += food.protein * qty;
-      c += food.carbs * qty;
-      f += food.fat * qty;
-    }
-    return {
-      calories: Math.round(cal),
-      protein: Math.round(p),
-      carbs: Math.round(c),
-      fat: Math.round(f),
-    };
-  }, [selectedFoods, foodQuantities]);
-
-  const handleSaveNutrition = async () => {
-    if (!db) return;
-
-    setIsSavingNutrition(true);
-    const todayStr = new Date().toISOString().slice(0, 10);
-
-    if (todayNutrition) {
-      await updateNutritionEntry(db, todayNutrition.id, { statusTags: selectedTags, notes: nutritionNotes });
-    } else {
-      await addNutritionEntry(db, { date: todayStr, statusTags: selectedTags, notes: nutritionNotes });
-    }
-
-    if (isAIConfigured() && nutritionNotes.length > 0) {
-      try {
-        const res = await requestNutritionTags({
-          notes: nutritionNotes,
-          statusTags: selectedTags,
-          bodyweight: latestBodyweight?.bodyweight,
-        });
-        setAiTags(res.data.tags);
-        const updated = await getNutritionByDate(db, todayStr);
-        if (updated) await updateNutritionEntry(db, updated.id, { aiTags: res.data.tags });
-      } catch {
-        /* AI optional */
-      }
-    }
-
-    await loadDashboard();
-    setIsSavingNutrition(false);
-  };
+  const handleNutritionSaved = useCallback((saved: NutritionEntry) => {
+    setTodayNutrition(saved);
+    setRecentNutrition((prev) => {
+      const filtered = prev.filter((item) => item.id !== saved.id && item.date !== saved.date);
+      return [saved, ...filtered].slice(0, 14);
+    });
+  }, []);
 
   const handleStartProgramWorkout = useCallback(async () => {
     if (!db || !todayProgramDay) return;
@@ -1508,202 +1424,21 @@ export function HomeDashboard() {
               )}
             </Card>
 
-            {/* Collapsible Today's Nutrition Capsule */}
-            <Card style={styles.card} variant="glass" padding={spacing.md}>
-              <Pressable
-                onPress={() => setNutritionExpanded((prev) => !prev)}
-                style={styles.nutritionCapsuleHeader}
-                accessibilityRole="button"
-              >
-                <View style={styles.nutritionCapsuleLeft}>
-                  <Text style={styles.nutritionCapsuleTitle}>{t('home.todaysNutrition')}</Text>
-                  <Text style={styles.nutritionCapsuleSummary} numberOfLines={1}>
-                    {foodTotals.calories > 0 || selectedTags.length > 0
-                      ? `${foodTotals.calories} kcal · ${t('home.protein')} ${foodTotals.protein}g${
-                          selectedTags.length > 0 ? ` · ${selectedTags.slice(0, 2).join(' / ')}` : ''
-                        }`
-                      : isZh
-                        ? '点击记录今日饮食与身体状态标签'
-                        : 'Tap to log meals, protein & status tags'}
-                  </Text>
-                </View>
-                <View style={styles.nutritionTogglePill}>
-                  <Text style={styles.nutritionToggleText}>
-                    {nutritionExpanded ? (isZh ? '收起 ▴' : 'Hide ▴') : isZh ? '记录 ▾' : 'Log ▾'}
-                  </Text>
-                </View>
-              </Pressable>
-
-              {nutritionExpanded ? (
-                <View style={styles.nutritionExpandedBody}>
-                  <View style={styles.macroRow}>
-                    <View style={styles.macroItem}>
-                      <Text
-                        style={styles.macroValue}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.75}
-                      >
-                        {foodTotals.calories}
-                      </Text>
-                      <Text style={styles.macroLabel} numberOfLines={1}>
-                        {t('settingsExtras.kcal')}
-                      </Text>
-                    </View>
-                    <View style={styles.macroItem}>
-                      <Text
-                        style={[styles.macroValue, { color: theme.primary }]}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.75}
-                      >
-                        {`${foodTotals.protein}g`}
-                      </Text>
-                      <Text style={styles.macroLabel} numberOfLines={1}>
-                        {t('home.protein')}
-                      </Text>
-                    </View>
-                    <View style={styles.macroItem}>
-                      <Text
-                        style={[styles.macroValue, { color: theme.warning }]}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.75}
-                      >
-                        {`${foodTotals.carbs}g`}
-                      </Text>
-                      <Text style={styles.macroLabel} numberOfLines={1}>
-                        {t('home.carbs')}
-                      </Text>
-                    </View>
-                    <View style={styles.macroItem}>
-                      <Text
-                        style={[styles.macroValue, { color: theme.danger }]}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.75}
-                      >
-                        {`${foodTotals.fat}g`}
-                      </Text>
-                      <Text style={styles.macroLabel} numberOfLines={1}>
-                        {t('home.fat')}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {selectedFoods.length > 0 && (
-                    <View style={styles.foodList}>
-                      {selectedFoods.map((id) => {
-                        const food = commonFoods.find((f) => f.id === id);
-                        if (!food) return null;
-                        const qty = foodQuantities[id] ?? 1;
-                        return (
-                          <View key={id} style={styles.foodRow}>
-                            <Text style={styles.foodName}>
-                              {food.nameZh} {food.serving}
-                            </Text>
-                            <View style={styles.foodQtyRow}>
-                              <Pressable onPress={() => setFoodQty(id, qty - 0.5)} style={styles.qtyBtn}>
-                                <Text style={styles.qtyBtnText}>−</Text>
-                              </Pressable>
-                              <Text style={styles.qtyValue}>{qty}</Text>
-                              <Pressable onPress={() => setFoodQty(id, qty + 0.5)} style={styles.qtyBtn}>
-                                <Text style={styles.qtyBtnText}>+</Text>
-                              </Pressable>
-                            </View>
-                            <Text style={styles.foodKcal}>{Math.round(food.calories * qty)}kcal</Text>
-                            <Pressable onPress={() => removeFood(id)} style={styles.foodRemove}>
-                              <Text style={styles.foodRemoveText}>×</Text>
-                            </Pressable>
-                          </View>
-                        );
-                      })}
-                    </View>
-                  )}
-
-                  <Pressable onPress={() => setShowFoodList(!showFoodList)} style={styles.addFoodBtn}>
-                    <Text style={styles.addFoodText}>{t('home.addFood')}</Text>
-                  </Pressable>
-
-                  <Text style={styles.cardText}>{t('home.statusTags')}</Text>
-                  <View style={styles.tagsRow}>
-                    {NUTRITION_STATUS_OPTIONS.map((tag) => (
-                      <Pressable
-                        key={tag}
-                        onPress={() => toggleTag(tag)}
-                        style={[styles.tag, selectedTags.includes(tag) && styles.tagSelected]}
-                      >
-                        <Text style={[styles.tagText, selectedTags.includes(tag) && styles.tagTextSelected]}>{tag}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                  <TextField
-                    label={t('common.notes')}
-                    value={nutritionNotes}
-                    onChangeText={setNutritionNotes}
-                    placeholder={t('home.notesPlaceholder')}
-                    multiline
-                  />
-                  {aiTags.length > 0 && (
-                    <View style={styles.aiTagsRow}>
-                      <Text style={styles.aiTagsLabel}>{t('home.aiTags')}</Text>
-                      {aiTags.map((tag) => (
-                        <Text key={tag} style={styles.aiTag}>
-                          {tag}
-                        </Text>
-                      ))}
-                    </View>
-                  )}
-                  <Button title={t('home.saveNutrition')} onPress={handleSaveNutrition} loading={isSavingNutrition} size="md" />
-                </View>
-              ) : null}
-            </Card>
+            <TodayNutritionCard
+              db={db}
+              todayDate={todayLocalDate}
+              initialEntry={todayNutrition}
+              recentEntries={recentNutrition}
+              profile={profile}
+              latestBodyweightKg={latestBodyweight?.bodyweight ?? null}
+              isZh={isZh}
+              onEntrySaved={handleNutritionSaved}
+              onProfileUpdated={setProfile}
+            />
           </ScrollView>
           <ScrollCollapseHeader title={isZh ? '训练指挥中心' : 'Command Center'} scrollY={scrollY} />
         </SafeAreaView>
       </ScreenTransition>
-
-      <AnimatedSheet
-        visible={showFoodList}
-        onClose={() => setShowFoodList(false)}
-        maxHeight="86%"
-        contentStyle={styles.sheetContainer}
-      >
-        <View style={styles.sheetHeader}>
-          <Text style={styles.sheetTitle}>{isZh ? '添加食物' : 'Add Food'}</Text>
-          <Pressable onPress={() => setShowFoodList(false)} style={styles.sheetDoneButton}>
-            <Text style={styles.sheetDoneText}>{isZh ? '完成' : 'Done'}</Text>
-          </Pressable>
-        </View>
-        <View style={styles.sheetSearchWrap}>
-          <TextField
-            label={t('home.searchFoods')}
-            value={foodSearch}
-            onChangeText={setFoodSearch}
-            placeholder={t('home.foodSearchPlaceholder')}
-          />
-        </View>
-        <ScrollView
-          style={styles.sheetList}
-          contentContainerStyle={[styles.sheetListContent, { paddingBottom: Math.max(insets.bottom, 20) + 12 }]}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {filteredFoods.map((food) => (
-            <Pressable key={food.id} onPress={() => addFood(food.id)} style={styles.foodPickerItem}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.foodPickerName}>
-                  {food.nameZh} · {food.nameEn}
-                </Text>
-                <Text style={styles.foodPickerMeta}>
-                  {food.serving} · {food.calories}kcal · P{food.protein} C{food.carbs} F{food.fat}
-                </Text>
-              </View>
-              <Text style={styles.foodPickerAdd}>+</Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      </AnimatedSheet>
 
       <ProgramDayPreviewModal
         visible={showTodayPreview}
@@ -2135,53 +1870,6 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       color: theme.primary,
       fontWeight: '700',
     },
-    cardText: {
-      ...typography.callout,
-      color: theme.textSecondary,
-      lineHeight: 20,
-    },
-    nutritionCapsuleHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
-      minHeight: 44,
-    },
-    nutritionCapsuleLeft: {
-      flex: 1,
-      minWidth: 0,
-      gap: 2,
-    },
-    nutritionCapsuleTitle: {
-      ...typography.headline,
-      color: theme.textPrimary,
-    },
-    nutritionCapsuleSummary: {
-      ...typography.footnote,
-      color: theme.textSecondary,
-      fontVariant: ['tabular-nums'],
-    },
-    nutritionTogglePill: {
-      paddingHorizontal: spacing.md,
-      paddingVertical: 6,
-      borderRadius: radius.full,
-      backgroundColor: theme.primarySoft,
-      borderWidth: 1,
-      borderColor: theme.primaryBorder,
-      minHeight: 34,
-      justifyContent: 'center',
-    },
-    nutritionToggleText: {
-      ...typography.caption,
-      color: theme.primary,
-      fontWeight: '700',
-    },
-    nutritionExpandedBody: {
-      marginTop: spacing.md,
-      paddingTop: spacing.md,
-      borderTopWidth: 1,
-      borderTopColor: theme.divider,
-    },
     quickGrid: {
       flexDirection: 'row',
       gap: spacing.sm,
@@ -2265,228 +1953,5 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       lineHeight: 20,
       fontVariant: ['tabular-nums'],
       flexShrink: 1,
-    },
-    tagsRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: spacing.xs,
-      marginTop: spacing.xs,
-      marginBottom: spacing.md,
-    },
-    tag: {
-      minHeight: 40,
-      justifyContent: 'center',
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
-      borderRadius: radius.full,
-      backgroundColor: theme.surfaceMuted,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
-    },
-    tagSelected: {
-      backgroundColor: theme.primary,
-      borderColor: theme.primary,
-    },
-    tagText: {
-      ...typography.footnote,
-      color: theme.textSecondary,
-    },
-    tagTextSelected: {
-      color: theme.primaryText,
-      fontWeight: '700',
-    },
-    aiTagsRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: spacing.xs,
-      marginBottom: spacing.md,
-      alignItems: 'center',
-    },
-    aiTagsLabel: {
-      ...typography.footnote,
-      color: theme.textSecondary,
-      marginRight: spacing.xs,
-    },
-    aiTag: {
-      ...typography.footnote,
-      color: theme.primary,
-      backgroundColor: theme.primarySoft,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: 3,
-      borderRadius: radius.full,
-      overflow: 'hidden',
-    },
-    macroRow: {
-      flexDirection: 'row',
-      gap: spacing.sm,
-      marginBottom: spacing.lg,
-    },
-    macroItem: {
-      flex: 1,
-      minWidth: 0,
-      alignItems: 'center',
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: radius.lg,
-      paddingHorizontal: 6,
-      paddingVertical: 10,
-    },
-    macroValue: {
-      ...typography.title3,
-      color: theme.textPrimary,
-      fontWeight: '800',
-      fontSize: 17,
-      lineHeight: 22,
-      fontVariant: ['tabular-nums'],
-    },
-    macroLabel: {
-      ...typography.caption,
-      color: theme.textSecondary,
-      marginTop: 2,
-    },
-    foodList: {
-      gap: spacing.sm,
-      marginBottom: spacing.md,
-    },
-    foodRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
-      paddingVertical: spacing.sm,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.borderLight,
-    },
-    foodName: {
-      flex: 1,
-      ...typography.subhead,
-      color: theme.textPrimary,
-    },
-    foodQtyRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs,
-    },
-    qtyBtn: {
-      width: 28,
-      height: 28,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: radius.full,
-      backgroundColor: theme.surfaceMuted,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
-    },
-    qtyBtnText: {
-      fontSize: 16,
-      color: theme.primary,
-      fontWeight: '700',
-      lineHeight: 18,
-    },
-    qtyValue: {
-      ...typography.subhead,
-      color: theme.textPrimary,
-      minWidth: 24,
-      textAlign: 'center',
-      fontVariant: ['tabular-nums'],
-    },
-    foodKcal: {
-      ...typography.footnote,
-      color: theme.textSecondary,
-      minWidth: 46,
-      textAlign: 'right',
-      fontVariant: ['tabular-nums'],
-    },
-    foodRemove: {
-      width: 26,
-      height: 26,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: radius.full,
-      backgroundColor: theme.dangerSoft,
-    },
-    foodRemoveText: {
-      fontSize: 14,
-      color: theme.danger,
-      fontWeight: '700',
-    },
-    addFoodBtn: {
-      minHeight: 44,
-      justifyContent: 'center',
-      paddingVertical: spacing.sm,
-      alignItems: 'center',
-      borderRadius: radius.full,
-      borderWidth: 1,
-      borderColor: theme.primaryBorder,
-      borderStyle: 'dashed',
-      marginBottom: spacing.md,
-    },
-    addFoodText: {
-      ...typography.subhead,
-      color: theme.primary,
-      fontWeight: '600',
-    },
-    sheetContainer: {
-      backgroundColor: theme.surface,
-    },
-    sheetHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.xs,
-      paddingBottom: spacing.md,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.divider,
-    },
-    sheetTitle: {
-      ...typography.title3,
-      color: theme.textPrimary,
-      fontWeight: '700',
-    },
-    sheetDoneButton: {
-      minHeight: 36,
-      paddingHorizontal: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: radius.full,
-      backgroundColor: isDark ? theme.surfaceMuted : theme.primarySoft,
-    },
-    sheetDoneText: {
-      ...typography.footnote,
-      color: theme.primary,
-      fontWeight: '700',
-    },
-    sheetSearchWrap: {
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.md,
-    },
-    sheetList: {
-      maxHeight: 420,
-    },
-    sheetListContent: {
-      paddingHorizontal: spacing.lg,
-    },
-    foodPickerItem: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingVertical: spacing.sm + 2,
-      paddingHorizontal: spacing.xs,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.divider,
-    },
-    foodPickerName: {
-      ...typography.subhead,
-      color: theme.textPrimary,
-      fontWeight: '600',
-    },
-    foodPickerMeta: {
-      ...typography.footnote,
-      color: theme.textSecondary,
-      marginTop: 2,
-    },
-    foodPickerAdd: {
-      fontSize: 20,
-      color: theme.primary,
-      fontWeight: '700',
-      paddingHorizontal: spacing.sm,
     },
   });

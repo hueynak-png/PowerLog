@@ -19,6 +19,7 @@ import i18n from '@/src/i18n';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 import { radius } from '@/src/theme/radius';
+import { AnimatedAccordion } from '@/src/components/ui/AnimatedAccordion';
 import { ExerciseDemoModal, ExerciseMediaThumb } from './ExerciseMediaPreview';
 
 const categoryLabelsZh: Record<string, string> = {
@@ -89,7 +90,7 @@ export interface ExerciseCardProps {
 
 type Theme = ReturnType<typeof useThemeColors>;
 
-const POPOVER_DURATION = 180;
+const POPOVER_DURATION = 260;
 const POPOVER_WIDTH = 188;
 
 export function ExerciseCard({
@@ -273,7 +274,9 @@ export function ExerciseCard({
     ? ({
         cursor: 'pointer',
         outlineStyle: 'none',
-        transition: reducedMotion ? 'none' : 'transform 140ms ease, background-color 140ms ease',
+        transition: reducedMotion
+          ? 'none'
+          : `transform 220ms ${MOTION_EASE.spring}, background-color 220ms ${MOTION_EASE.smooth}`,
         boxShadow: isDark
           ? 'inset 0 1px 0 rgba(255,255,255,0.06), 0 4px 12px rgba(0,0,0,0.34)'
           : '0 2px 8px rgba(15,23,42,0.06)',
@@ -287,7 +290,7 @@ export function ExerciseCard({
         transformOrigin: 'top right',
         transition: reducedMotion
           ? 'none'
-          : `transform ${POPOVER_DURATION}ms ${MOTION_EASE.smooth}, opacity ${POPOVER_DURATION}ms ease`,
+          : `transform ${POPOVER_DURATION}ms ${MOTION_EASE.spring}, opacity ${POPOVER_DURATION}ms ${MOTION_EASE.smooth}`,
         boxShadow: isDark
           ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 18px 44px rgba(0,0,0,0.58)'
           : '0 14px 36px rgba(15,23,42,0.14), 0 2px 8px rgba(15,23,42,0.06)',
@@ -396,7 +399,15 @@ export function ExerciseCard({
         </View>
       </View>
 
-      {isExpanded ? <View style={styles.body}>{children}</View> : null}
+      <AnimatedAccordion
+        expanded={isExpanded}
+        openDuration={360}
+        closeDuration={300}
+        unmountOnCollapse
+        contentStyle={styles.body}
+      >
+        {children}
+      </AnimatedAccordion>
 
       {hasMenu && menuMounted ? (
         <Modal

@@ -1,4 +1,5 @@
 import type { PowerLogDatabase } from '@/src/db/types';
+import { isOwnerUser } from '@/src/lib/storageNamespace';
 
 import { archetypePrograms } from './archetypePrograms';
 import { bradExcelProgram } from './bradExcelProgram';
@@ -11,6 +12,8 @@ export { normalizeExerciseName, resolveExerciseId } from './exerciseResolver';
 export type { PlannedExerciseSeed, ProgramDaySeed, ProgramSeed, ProgramWeekSeed } from './types';
 
 const PROGRAM_SEEDS: ProgramSeed[] = [bradExcelProgram];
+
+export const GENERIC_PROGRAM_SEEDS: ProgramSeed[] = archetypePrograms.filter((p) => p.id !== 'seed-program-brad-powerbuilding-8');
 
 const weekId = (programId: string, weekNumber: number): string => `${programId}-week-${String(weekNumber).padStart(2, '0')}`;
 const dayId = (programId: string, weekNumber: number, dayNumber: number): string =>
@@ -145,12 +148,20 @@ const validateProgram = (program: ProgramSeed) => {
 
 export const getProgramSeeds = (): ProgramSeed[] => PROGRAM_SEEDS;
 
-export const seedPrograms = async (db: PowerLogDatabase): Promise<void> => {
+export const seedPrograms = async (
+  db: PowerLogDatabase,
+  options?: { includeOwnerPrograms?: boolean },
+): Promise<void> => {
+  const includeOwner = options?.includeOwnerPrograms ?? isOwnerUser();
+  const targetSeeds: ProgramSeed[] = includeOwner
+    ? [bradExcelProgram, ...GENERIC_PROGRAM_SEEDS]
+    : GENERIC_PROGRAM_SEEDS;
+
   const exerciseMap = await getExerciseIdMap(db);
 
   // Bulk-validate all exercise names against catalog BEFORE seeding
   const allRawNames = new Set<string>();
-  for (const program of PROGRAM_SEEDS) {
+  for (const program of targetSeeds) {
     for (const week of program.weeks) {
       for (const day of week.days) {
         for (const exercise of day.exercises) {
@@ -172,7 +183,7 @@ export const seedPrograms = async (db: PowerLogDatabase): Promise<void> => {
   console.log(`[seedPrograms] Unique exercise names in programs: ${allRawNames.size}`);
   console.log(`[seedPrograms] All ${allRawNames.size} exercise names resolved to canonical catalog ✅`);
 
-  for (const program of PROGRAM_SEEDS) {
+  for (const program of targetSeeds) {
     validateProgram(program);
 
     const existing = await db.getFirstAsync<{ id: string }>('SELECT id FROM programs WHERE id = ? LIMIT 1', [program.id]);

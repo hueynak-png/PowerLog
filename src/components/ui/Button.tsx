@@ -70,7 +70,7 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
   const webMotionStyle: ViewStyle | undefined = isWeb
     ? ({
         transition:
-          'transform 120ms cubic-bezier(0.24, 1.12, 0.44, 1), opacity 120ms ease, background-color 200ms ease',
+          'transform 180ms cubic-bezier(0.28, 1.08, 0.42, 1), opacity 180ms ease, background-color 280ms cubic-bezier(0.32, 0.72, 0, 1)',
         cursor: isDisabled ? 'not-allowed' : 'pointer',
       } as unknown as ViewStyle)
     : undefined;

@@ -1,5 +1,7 @@
 import type { PowerLogDatabase } from './types';
 
+import { isOwnerUser } from '@/src/lib/storageNamespace';
+
 const CREATED_AT = '2026-05-26T00:00:00.000Z';
 
 interface ProgramSummary {
@@ -32,7 +34,14 @@ const PROGRAM_SUMMARIES: ProgramSummary[] = [
   },
 ];
 
-export const seedProgramSummaries = async (db: PowerLogDatabase): Promise<void> => {
+export const seedProgramSummaries = async (
+  db: PowerLogDatabase,
+  options?: { includeOwnerPrograms?: boolean },
+): Promise<void> => {
+  if (!(options?.includeOwnerPrograms ?? isOwnerUser())) {
+    return;
+  }
+
   for (const program of PROGRAM_SUMMARIES) {
     const existing = await db.getFirstAsync<{ id: string }>('SELECT id FROM programs WHERE id = ? LIMIT 1', [program.id]);
     if (existing) continue;

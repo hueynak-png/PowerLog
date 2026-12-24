@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 jest.mock('sql.js', () => ({
   __esModule: true,
@@ -9,6 +9,7 @@ import initSqlJs from 'sql.js';
 
 import { exportDatabaseSnapshot, getDatabase } from '@/src/db/database.web';
 import { scheduleProgramDays } from '@/src/repositories/programRepository';
+import { useAuthStore } from '@/src/stores/useAuthStore';
 
 const storedDatabases = new Map<string, Map<string, Uint8Array>>();
 
@@ -45,6 +46,14 @@ const createIndexedDbMock = () => ({
     });
     return request;
   },
+});
+
+beforeEach(() => {
+  useAuthStore.getState().clearAuthSession();
+});
+
+afterEach(() => {
+  useAuthStore.getState().clearAuthSession();
 });
 
 const seedProgram = async (programId: string, failOnDayId?: string) => {
@@ -132,5 +141,79 @@ describe('web scheduling transaction', () => {
     );
     expect(rows).toHaveLength(6);
     expect(rows.every((row) => row.scheduled_date === null)).toBe(true);
+  });
+});
+
+describe('web database per-user isolation and legacy migration', () => {
+  beforeEach(() => {
+    storedDatabases.clear();
+  });
+
+  it('persists writes under the active user key and isolates other users', async () => {
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: createIndexedDbMock() });
+
+    useAuthStore.getState().setAuthSession({ userId: 'user-a', email: 'a@example.com', role: 'member' });
+    const dbA = await getDatabase();
+    await dbA.execAsync(`
+      CREATE TABLE IF NOT EXISTS user_isolation_probe (
+        id TEXT PRIMARY KEY, note TEXT
+      );
+    `);
+    await dbA.runAsync(
+      'INSERT INTO user_isolation_probe (id, note) VALUES (?, ?)',
+      ['probe-1', 'user-a-secret'],
+    );
+
+    const stores = storedDatabases.get('PowerLogStorage');
+    expect(stores?.has('powerlog-db:user-a')).toBe(true);
+    expect(stores?.has('powerlog-db:user-b')).toBe(false);
+
+    useAuthStore.getState().setAuthSession({ userId: 'user-b', email: 'b@example.com', role: 'member' });
+    const dbB = await getDatabase();
+    const userBTables = await dbB.getAllAsync<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'user_isolation_probe'`,
+    );
+    expect(userBTables).toEqual([]);
+    expect(stores?.has('powerlog-db:user-b')).toBe(false);
+
+    useAuthStore.getState().setAuthSession({ userId: 'user-a', email: 'a@example.com', role: 'member' });
+    const dbAReloaded = await getDatabase();
+    const rows = await dbAReloaded.getAllAsync<{ id: string; note: string }>(
+      'SELECT id, note FROM user_isolation_probe',
+    );
+    expect(rows).toEqual([{ id: 'probe-1', note: 'user-a-secret' }]);
+  });
+
+  it('migrates the legacy owner database into the owner scoped key on first open', async () => {
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: createIndexedDbMock() });
+
+    const SQL = await initSqlJs();
+    const legacyDb = new SQL.Database();
+    legacyDb.run('CREATE TABLE legacy_marker (id TEXT PRIMARY KEY, value TEXT)');
+    legacyDb.run("INSERT INTO legacy_marker (id, value) VALUES ('legacy', 'owner-data')");
+    const legacyBytes = legacyDb.export();
+    legacyDb.close();
+
+    const stores = storedDatabases.get('PowerLogStorage') ?? new Map<string, Uint8Array>();
+    storedDatabases.set('PowerLogStorage', stores);
+    stores.set('powerlog-db', legacyBytes);
+
+    useAuthStore.getState().setAuthSession({ userId: 'owner-1', email: 'hueynak@gmail.com', role: 'owner' });
+    const db = await getDatabase();
+
+    const rows = await db.getAllAsync<{ id: string; value: string }>(
+      'SELECT id, value FROM legacy_marker',
+    );
+    expect(rows).toEqual([{ id: 'legacy', value: 'owner-data' }]);
+
+    const migratedBytes = stores.get('powerlog-db:owner-1');
+    expect(migratedBytes).toBeInstanceOf(Uint8Array);
+
+    const migratedDb = new SQL.Database(migratedBytes as Uint8Array);
+    try {
+      expect(migratedDb.exec('SELECT value FROM legacy_marker')[0]?.values).toEqual([['owner-data']]);
+    } finally {
+      migratedDb.close();
+    }
   });
 });

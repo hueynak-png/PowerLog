@@ -26,6 +26,8 @@ import {
   SectionHeader,
   SegmentedSlider,
 } from '@/src/components/ui';
+import type { NutritionEntry, Profile } from '@/src/domain/types';
+import { NutritionAnalyticsCard } from '@/src/features/analytics/components/NutritionAnalyticsCard';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { formatLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
@@ -36,6 +38,8 @@ import {
   getE1RMHistory,
   getMaxes,
   getMuscleGroupVolume,
+  getProfile,
+  getRecentNutrition,
   getRPEDistribution,
   getWeeklyCompletionRate,
   getWeeklyMuscleHeatmap,
@@ -117,6 +121,8 @@ export function AnalyticsScreen() {
   });
   const [selectedLiftFilter, setSelectedLiftFilter] = useState<LiftFilter>('all');
   const [selectedMuscleGroup, setSelectedMuscleGroup] = useState<string | null>(null);
+  const [recentNutrition, setRecentNutrition] = useState<NutritionEntry[]>([]);
+  const [profile, setProfile] = useState<Profile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -141,6 +147,8 @@ export function AnalyticsScreen() {
         maxes,
         weekSessions,
         activeCycle,
+        nutritionRecent,
+        profileRow,
       ] = await Promise.all([
         getWeeklyVolume(db, 12),
         getE1RMHistory(db, 'squat', 20),
@@ -157,6 +165,8 @@ export function AnalyticsScreen() {
         getMaxes(db),
         getWorkoutsByDateRange(db, weekStart, weekEnd),
         getCurrentCycle(db),
+        getRecentNutrition(db, 30),
+        getProfile(db),
       ]);
 
       // Track the first valid positive oneRm per main lift so the strength board
@@ -203,6 +213,8 @@ export function AnalyticsScreen() {
       setMuscleVolume(mv);
       setMuscleHeatmap(hm);
       setWeeklySessionProgress({ completed: completedThisWeek, total: targetThisWeek });
+      setRecentNutrition(nutritionRecent);
+      setProfile(profileRow);
       setIsLoading(false);
     };
 
@@ -712,6 +724,22 @@ export function AnalyticsScreen() {
                 })}
               />
             </View>
+
+            {/* Nutrition & Recovery — Linked Trend Board */}
+            <SectionHeader
+              title={isChinese ? '营养与恢复趋势' : 'Nutrition & Recovery'}
+              subtitle={
+                isChinese ? '蛋白质达标率、热量摄入与同期体重变化对照' : 'Protein adherence, calories, and bodyweight trend'
+              }
+            />
+            <NutritionAnalyticsCard
+              entries={recentNutrition}
+              bodyweightEntries={bodyweight}
+              profile={profile}
+              latestBodyweightKg={latestBodyweight ?? null}
+              isZh={isChinese}
+              cardStyle={[styles.island24, webBentoShadow]}
+            />
           </ScrollView>
           <ScrollCollapseHeader title={t('nav.analytics')} scrollY={scrollY} />
         </SafeAreaView>

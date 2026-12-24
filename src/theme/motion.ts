@@ -2,19 +2,22 @@ import * as React from 'react';
 import { AccessibilityInfo, Platform } from 'react-native';
 
 export const MOTION_DURATION = {
-  press: 120,
-  tab: 190,
-  dialog: 220,
-  push: 260,
-  sheet: 280,
-  modal: 300,
-  celebrate: 320,
-  ring: 420,
+  press: 160,
+  tab: 280,
+  dialog: 320,
+  push: 360,
+  sheet: 400,
+  sheetExit: 340,
+  modal: 400,
+  accordionOpen: 440,
+  accordionClose: 360,
+  celebrate: 440,
+  ring: 560,
 } as const;
 
 export const MOTION_EASE = {
-  smooth: 'cubic-bezier(0.22, 1, 0.36, 1)',
-  spring: 'cubic-bezier(0.24, 1.12, 0.44, 1)',
+  smooth: 'cubic-bezier(0.32, 0.72, 0, 1)',
+  spring: 'cubic-bezier(0.28, 1.08, 0.42, 1)',
 } as const;
 
 function readInitialWebReducedMotion(): boolean {

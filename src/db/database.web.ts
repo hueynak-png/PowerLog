@@ -1,10 +1,19 @@
 import initSqlJs, { type Database } from 'sql.js';
 
+import { getActiveUserId, isOwnerUser, scopedStorageKey } from '@/src/lib/storageNamespace';
+
 import { runMigrations } from './migrations';
 import { notifyDatabasePersisted } from './persistenceEvents';
 import type { PowerLogDatabase } from './types';
 
-const DB_STORAGE_KEY = 'powerlog-db';
+const LEGACY_DB_STORAGE_KEY = 'powerlog-db';
+const LEGACY_BACKUP_KEY_PREFIX = 'powerlog-db-backup';
+
+const getActiveDbKey = (): string =>
+  scopedStorageKey(LEGACY_DB_STORAGE_KEY, getActiveUserId());
+
+const getActiveBackupPrefix = (): string =>
+  scopedStorageKey(LEGACY_BACKUP_KEY_PREFIX, getActiveUserId());
 
 const getSqlJsConfig = (): { locateFile: () => string } | undefined => {
   const isJest =
@@ -17,7 +26,7 @@ const getSqlJsConfig = (): { locateFile: () => string } | undefined => {
   return undefined;
 };
 
-const loadFromIndexedDB = (key = DB_STORAGE_KEY): Promise<Uint8Array | null> =>
+const loadFromIndexedDB = (key = LEGACY_DB_STORAGE_KEY): Promise<Uint8Array | null> =>
   new Promise((resolve, reject) => {
     const request = indexedDB.open('PowerLogStorage', 1);
     request.onupgradeneeded = () => {
@@ -67,7 +76,7 @@ const loadFromIndexedDB = (key = DB_STORAGE_KEY): Promise<Uint8Array | null> =>
     request.onerror = () => reject(request.error);
   });
 
-const saveToIndexedDB = (data: Uint8Array, key = DB_STORAGE_KEY): Promise<void> =>
+const saveToIndexedDB = (data: Uint8Array, key = LEGACY_DB_STORAGE_KEY): Promise<void> =>
   new Promise((resolve, reject) => {
     const request = indexedDB.open('PowerLogStorage', 1);
     request.onupgradeneeded = () => {
@@ -120,11 +129,20 @@ const saveToIndexedDB = (data: Uint8Array, key = DB_STORAGE_KEY): Promise<void> 
 let activeSqlDb: Database | null = null;
 let swapActiveSqlDb: ((next: Database) => void) | null = null;
 let activeWrapper: PowerLogDatabase | null = null;
+let activeDbKey: string | null = null;
 
-const createWebDatabase = async (): Promise<PowerLogDatabase> => {
+const createWebDatabase = async (targetKey: string): Promise<PowerLogDatabase> => {
   const SQL = await initSqlJs(getSqlJsConfig());
 
-  const savedData = await loadFromIndexedDB();
+  let savedData = await loadFromIndexedDB(targetKey);
+  if (!savedData && targetKey !== LEGACY_DB_STORAGE_KEY && isOwnerUser()) {
+    const legacyData = await loadFromIndexedDB(LEGACY_DB_STORAGE_KEY);
+    if (legacyData) {
+      await saveToIndexedDB(legacyData, targetKey);
+      savedData = legacyData;
+    }
+  }
+
   let db = savedData ? new SQL.Database(savedData) : new SQL.Database();
   db.run('PRAGMA foreign_keys = ON');
 
@@ -133,7 +151,7 @@ const createWebDatabase = async (): Promise<PowerLogDatabase> => {
 
   const persist = async (): Promise<void> => {
     const data = db.export();
-    await saveToIndexedDB(data);
+    await saveToIndexedDB(data, targetKey);
     notifyDatabasePersisted();
   };
 
@@ -243,6 +261,7 @@ const createWebDatabase = async (): Promise<PowerLogDatabase> => {
     activeSqlDb = next;
   };
   activeWrapper = wrapper;
+  activeDbKey = targetKey;
 
   return wrapper;
 };
@@ -258,11 +277,28 @@ const runMigrationsForDatabase = async (db: PowerLogDatabase): Promise<void> => 
 let databasePromise: Promise<PowerLogDatabase> | null = null;
 
 export const getDatabase = async (): Promise<PowerLogDatabase> => {
-  if (databasePromise) {
+  const targetKey = getActiveDbKey();
+
+  if (databasePromise && activeDbKey === targetKey) {
     return databasePromise;
   }
 
-  const pending = createWebDatabase();
+  if (activeDbKey && activeDbKey !== targetKey) {
+    if (activeSqlDb) {
+      try {
+        activeSqlDb.close();
+      } catch {
+        // Ignore close errors while switching between user databases.
+      }
+    }
+    activeSqlDb = null;
+    swapActiveSqlDb = null;
+    activeWrapper = null;
+    databasePromise = null;
+  }
+
+  activeDbKey = targetKey;
+  const pending = createWebDatabase(targetKey);
   databasePromise = pending;
 
   try {
@@ -270,6 +306,7 @@ export const getDatabase = async (): Promise<PowerLogDatabase> => {
   } catch (error) {
     if (databasePromise === pending) {
       databasePromise = null;
+      activeDbKey = null;
     }
     throw error;
   }
@@ -277,7 +314,7 @@ export const getDatabase = async (): Promise<PowerLogDatabase> => {
 
 export const exportDatabaseSnapshot = async (): Promise<Uint8Array> => {
   await getDatabase();
-  const data = await loadFromIndexedDB();
+  const data = await loadFromIndexedDB(getActiveDbKey());
   if (!data) throw new Error('No local database snapshot found.');
   return data;
 };
@@ -285,7 +322,7 @@ export const exportDatabaseSnapshot = async (): Promise<Uint8Array> => {
 export const createDatabaseSnapshotBackup = async (snapshot?: Uint8Array): Promise<{ backupId: string; createdAt: string }> => {
   const data = snapshot ?? await exportDatabaseSnapshot();
   const createdAt = new Date().toISOString();
-  const backupId = `powerlog-db-backup-${createdAt}`;
+  const backupId = `${getActiveBackupPrefix()}-${createdAt}`;
   await saveToIndexedDB(data, backupId);
   return { backupId, createdAt };
 };
@@ -301,9 +338,10 @@ export const replaceDatabaseSnapshot = async (data: Uint8Array): Promise<void> =
     validationDb.close();
   }
 
-  await saveToIndexedDB(data);
+  const targetKey = getActiveDbKey();
+  await saveToIndexedDB(data, targetKey);
 
-  if (activeWrapper && activeSqlDb && swapActiveSqlDb) {
+  if (activeWrapper && activeSqlDb && swapActiveSqlDb && activeDbKey === targetKey) {
     const oldDb = activeSqlDb;
     const nextDb = new SQL.Database(data);
     nextDb.run('PRAGMA foreign_keys = ON');
@@ -314,6 +352,7 @@ export const replaceDatabaseSnapshot = async (data: Uint8Array): Promise<void> =
   }
 
   databasePromise = null;
+  activeDbKey = null;
   const nextDb = await getDatabase();
   await runMigrationsForDatabase(nextDb);
 };

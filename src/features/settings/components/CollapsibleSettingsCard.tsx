@@ -13,9 +13,10 @@ import {
 import Svg, { Path } from 'react-native-svg';
 
 import { useColorScheme } from '@/components/useColorScheme';
+import { AnimatedAccordion } from '@/src/components/ui/AnimatedAccordion';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { radius, spacing, typography, useThemeColors } from '@/src/theme';
-import { MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
+import { MOTION_DURATION, MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
 
 export interface CollapsibleSettingsCardProps {
   title: string;
@@ -28,7 +29,7 @@ export interface CollapsibleSettingsCardProps {
   children: React.ReactNode;
 }
 
-const CHEVRON_DURATION_MS = 200;
+const CHEVRON_DURATION_MS = 380;
 
 export function CollapsibleSettingsCard({
   title,
@@ -48,65 +49,30 @@ export function CollapsibleSettingsCard({
   const [internalExpanded, setInternalExpanded] = useState(defaultExpanded);
   const isExpanded = expanded ?? internalExpanded;
 
-  const [webRevealed, setWebRevealed] = useState(isExpanded);
   const chevronAnim = useRef(new Animated.Value(isExpanded ? 1 : 0)).current;
-  const bodyAnim = useRef(new Animated.Value(isExpanded ? 1 : 0)).current;
 
   useEffect(() => {
     if (isWeb) {
-      if (!isExpanded) {
-        setWebRevealed(false);
-        return;
-      }
-      if (reducedMotion || typeof requestAnimationFrame !== 'function') {
-        setWebRevealed(true);
-        return;
-      }
-      let raf1: number | null = null;
-      let raf2: number | null = null;
-      setWebRevealed(false);
-      raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => {
-          setWebRevealed(true);
-        });
-      });
-      return () => {
-        if (raf1 !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf1);
-        if (raf2 !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf2);
-      };
+      return;
     }
 
     if (reducedMotion) {
       chevronAnim.setValue(isExpanded ? 1 : 0);
-      bodyAnim.setValue(isExpanded ? 1 : 0);
       return;
     }
 
     const chevronTiming = Animated.timing(chevronAnim, {
       toValue: isExpanded ? 1 : 0,
       duration: CHEVRON_DURATION_MS,
-      easing: Easing.out(Easing.cubic),
+      easing: Easing.bezier(0.32, 0.72, 0, 1),
       useNativeDriver: true,
     });
     chevronTiming.start();
 
-    let bodyTiming: Animated.CompositeAnimation | null = null;
-    if (isExpanded) {
-      bodyAnim.setValue(0);
-      bodyTiming = Animated.timing(bodyAnim, {
-        toValue: 1,
-        duration: CHEVRON_DURATION_MS,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      });
-      bodyTiming.start();
-    }
-
     return () => {
       chevronTiming.stop();
-      bodyTiming?.stop();
     };
-  }, [bodyAnim, chevronAnim, isExpanded, isWeb, reducedMotion]);
+  }, [chevronAnim, isExpanded, isWeb, reducedMotion]);
 
   const handleToggle = () => {
     triggerHapticSelection();
@@ -144,6 +110,7 @@ export function CollapsibleSettingsCard({
 
   const webIslandShadow: ViewStyle | undefined = isWeb
     ? ({
+        contain: 'layout style',
         boxShadow: isDark
           ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 8px 24px rgba(0, 0, 0, 0.34)'
           : '0 6px 20px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.03)',
@@ -157,24 +124,9 @@ export function CollapsibleSettingsCard({
       } as unknown as ViewStyle)
     : undefined;
 
-  const webBodyRevealStyle: ViewStyle | undefined = isWeb
-    ? ({
-        opacity: webRevealed ? 1 : 0,
-        transform: webRevealed ? 'translate3d(0, 0, 0)' : 'translate3d(0, -4px, 0)',
-        transition: reducedMotion
-          ? 'none'
-          : `opacity ${CHEVRON_DURATION_MS}ms ${MOTION_EASE.smooth}, transform ${CHEVRON_DURATION_MS}ms ${MOTION_EASE.smooth}`,
-      } as unknown as ViewStyle)
-    : undefined;
-
   const nativeChevronRotate = chevronAnim.interpolate({
     inputRange: [0, 1],
     outputRange: ['0deg', '90deg'],
-  });
-
-  const nativeBodyTranslateY = bodyAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [-4, 0],
   });
 
   const chevronSvg = (
@@ -262,26 +214,14 @@ export function CollapsibleSettingsCard({
         </View>
       </Pressable>
 
-      {isExpanded ? (
-        <>
-          <View style={[styles.divider, { backgroundColor: theme.divider }]} />
-          {isWeb ? (
-            <View style={[styles.body, webBodyRevealStyle]}>{children}</View>
-          ) : (
-            <Animated.View
-              style={[
-                styles.body,
-                {
-                  opacity: bodyAnim,
-                  transform: [{ translateY: nativeBodyTranslateY }],
-                },
-              ]}
-            >
-              {children}
-            </Animated.View>
-          )}
-        </>
-      ) : null}
+      <AnimatedAccordion
+        expanded={isExpanded}
+        openDuration={MOTION_DURATION.accordionOpen}
+        closeDuration={MOTION_DURATION.accordionClose}
+      >
+        <View style={[styles.divider, { backgroundColor: theme.divider }]} />
+        <View style={styles.body}>{children}</View>
+      </AnimatedAccordion>
     </View>
   );
 }

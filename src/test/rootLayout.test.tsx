@@ -18,6 +18,7 @@ jest.mock('expo-router', () => {
 jest.mock('expo-router/head', () => ({ __esModule: true, default: ({ children }: PropsWithChildren) => children ?? null }));
 jest.mock('react-native-reanimated', () => ({}));
 jest.mock('@/components/useColorScheme', () => ({ useColorScheme: () => 'dark' }));
+jest.mock('@/src/components/ui/PwaUpdateBanner', () => ({ PwaUpdateBanner: () => null }));
 jest.mock('@/src/features/auth/WebAccessGate', () => {
   const React = require('react');
   return { WebAccessGate: ({ children }: PropsWithChildren) => mockAuthenticated ? React.createElement(React.Fragment, null, children) : null };
@@ -45,6 +46,7 @@ describe('RootLayout cloud backup lifecycle', () => {
     render(<RootLayout />);
 
     expect(mockInitializeAutoSync).not.toHaveBeenCalled();
+    expect(mockInitializeApp).not.toHaveBeenCalled();
   });
 
   it('initializes automatic sync once after WebAccessGate renders authenticated content', () => {
@@ -52,5 +54,6 @@ describe('RootLayout cloud backup lifecycle', () => {
     render(<RootLayout />);
 
     expect(mockInitializeAutoSync).toHaveBeenCalledTimes(1);
+    expect(mockInitializeApp).toHaveBeenCalledTimes(1);
   });
 });

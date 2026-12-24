@@ -5,6 +5,8 @@ export interface Profile {
   defaultSessionDuration: number;
   preferredTrainingDaysPerWeek: number;
   lastSettingsSavedAt?: string;
+  proteinTargetGrams?: number;
+  calorieTarget?: number;
 }
 
 export type LiftType = 'squat' | 'bench' | 'deadlift' | 'overhead_press';
@@ -85,12 +87,47 @@ export interface BodyweightEntry {
   notes?: string;
 }
 
+export interface NutritionFoodLogItem {
+  id: string;
+  foodId?: string;
+  nameEn: string;
+  nameZh: string;
+  serving: string;
+  quantity: number;
+  unitCalories: number;
+  unitProtein: number;
+  unitCarbs: number;
+  unitFat: number;
+  isCustom?: boolean;
+}
+
+export interface NutritionMacros {
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+}
+
 export interface NutritionEntry {
   id: string;
   date: string;
   statusTags: string[];
   notes?: string;
   aiTags?: string[];
+  foodItems?: NutritionFoodLogItem[];
+  totalCalories?: number;
+  totalProtein?: number;
+  totalCarbs?: number;
+  totalFat?: number;
+  updatedAt?: string;
+}
+
+export interface NutritionPreset {
+  id: string;
+  name: string;
+  foodItems: NutritionFoodLogItem[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface WeeklyReview {

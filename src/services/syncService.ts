@@ -20,6 +20,24 @@ export interface RemoteSnapshotMeta {
   clientId?: string;
 }
 
+export interface UploadSnapshotOptions {
+  expectedSha256?: string | null;
+  force?: boolean;
+}
+
+export class SyncConflictError extends Error {
+  readonly latestSnapshot: RemoteSnapshotMeta | null;
+
+  constructor(message: string, latestSnapshot: RemoteSnapshotMeta | null) {
+    super(message);
+    this.name = 'SyncConflictError';
+    this.latestSnapshot = latestSnapshot;
+  }
+}
+
+export const isSyncConflictError = (error: unknown): error is SyncConflictError =>
+  error instanceof SyncConflictError || (error instanceof Error && error.name === 'SyncConflictError');
+
 interface SyncStatusResponse {
   syncId: string;
   createdAt: string;
@@ -192,14 +210,20 @@ export const uploadSnapshot = async (
   bytes: Uint8Array,
   meta: { sha256: string; schemaVersion: number; appVersion?: string; platform?: string },
   mode: 'manual' | 'auto' = 'manual',
+  options?: UploadSnapshotOptions,
 ): Promise<RemoteSnapshotMeta> => {
   if (!isSyncConfigured()) throw new Error('Cloud Sync is not configured.');
+
+  const expectedSha256 = !options?.force && options?.expectedSha256
+    ? options.expectedSha256.trim()
+    : '';
 
   const response = await fetch(`${config.baseUrl}/sync/snapshot/latest`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.recoveryKey}`,
       'Content-Type': 'application/octet-stream',
+      ...(expectedSha256 ? { 'X-PowerLog-Expected-Sha256': expectedSha256 } : {}),
       'X-PowerLog-App-Version': meta.appVersion ?? '1.0.0',
       'X-PowerLog-Client-Id': config.clientId,
       'X-PowerLog-Platform': meta.platform ?? Platform.OS,
@@ -208,6 +232,18 @@ export const uploadSnapshot = async (
     },
     body: bytes,
   });
+
+  if (response.status === 409) {
+    const payload = await response.json().catch(() => ({})) as {
+      error?: string;
+      message?: string;
+      latestSnapshot?: RemoteSnapshotMeta | null;
+    };
+    throw new SyncConflictError(
+      payload?.error ?? payload?.message ?? 'Remote snapshot has changed',
+      payload?.latestSnapshot ?? null,
+    );
+  }
 
   const uploaded = await readJsonResponse<RemoteSnapshotMeta>(response);
   syncStatus = {

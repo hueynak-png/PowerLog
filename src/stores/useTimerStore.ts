@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import { scopedStorageKey } from '@/src/lib/storageNamespace';
+
 interface TimerState {
   elapsedSeconds: number;
   isRunning: boolean;
@@ -46,10 +48,11 @@ const persistRestEndAt = (value: number | null): void => {
     if (!window.localStorage) {
       return;
     }
+    const storageKey = scopedStorageKey(REST_STORAGE_KEY);
     if (value == null) {
-      window.localStorage.removeItem(REST_STORAGE_KEY);
+      window.localStorage.removeItem(storageKey);
     } else {
-      window.localStorage.setItem(REST_STORAGE_KEY, String(value));
+      window.localStorage.setItem(storageKey, String(value));
     }
   } catch {
     /* storage unavailable / blocked */
@@ -64,7 +67,7 @@ const readRestEndAt = (): number | null => {
     if (!window.localStorage) {
       return null;
     }
-    const raw = window.localStorage.getItem(REST_STORAGE_KEY);
+    const raw = window.localStorage.getItem(scopedStorageKey(REST_STORAGE_KEY));
     if (!raw) {
       return null;
     }

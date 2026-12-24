@@ -2,6 +2,7 @@ import { createSnapshotUploadPayload } from './snapshotBackupService';
 import {
   getLocalSyncStatus,
   getSyncStatus,
+  isSyncConflictError,
   type RemoteSnapshotMeta,
   subscribeToSyncStatus,
   updateCloudBackupStatus,
@@ -98,9 +99,21 @@ export const flushAutoSync = async (): Promise<boolean> => {
         updateCloudBackupStatus({ pending: false, conflict: false, state: 'synced', lastSyncedSha256: payload.meta.sha256, lastSyncedAt: new Date().toISOString() });
         return false;
       }
-      await uploadSnapshot(payload.bytes, payload.meta, 'auto');
+      const currentStatus = getLocalSyncStatus();
+      const expectedSha256 = normalizedHash(currentStatus.lastSyncedSha256) ?? normalizedHash(currentStatus.latestSnapshot?.sha256) ?? 'none';
+      await uploadSnapshot(payload.bytes, payload.meta, 'auto', { expectedSha256 });
       return true;
     } catch (error) {
+      if (isSyncConflictError(error)) {
+        updateCloudBackupStatus({
+          conflict: true,
+          pending: true,
+          state: 'conflict',
+          latestSnapshot: error.latestSnapshot ?? getLocalSyncStatus().latestSnapshot,
+          lastError: undefined,
+        });
+        return false;
+      }
       updateCloudBackupStatus({ state: 'error', lastError: safeSyncError(error, 'Cloud backup upload failed') });
       return false;
     }
@@ -111,7 +124,7 @@ export const flushAutoSync = async (): Promise<boolean> => {
 export const overwriteCloudWithLocal = async (): Promise<RemoteSnapshotMeta> => {
   const payload = await createSnapshotUploadPayload();
   updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
-  return uploadSnapshot(payload.bytes, payload.meta, 'manual');
+  return uploadSnapshot(payload.bytes, payload.meta, 'manual', { force: true });
 };
 
 export const createInitialCloudBackup = async (
@@ -133,8 +146,18 @@ export const createInitialCloudBackup = async (
   updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
   try {
     const payload = await createSnapshotUploadPayload();
-    return await uploadSnapshot(payload.bytes, payload.meta, 'manual');
+    return await uploadSnapshot(payload.bytes, payload.meta, 'manual', { expectedSha256: 'none' });
   } catch (error) {
+    if (isSyncConflictError(error)) {
+      updateCloudBackupStatus({
+        conflict: true,
+        pending: true,
+        state: 'needs-choice',
+        latestSnapshot: error.latestSnapshot ?? getLocalSyncStatus().latestSnapshot,
+        lastError: undefined,
+      });
+      throw new Error('云端已存在备份，请先选择恢复云端版本或用本机覆盖。');
+    }
     const message = safeSyncError(error, 'Cloud backup upload failed');
     updateCloudBackupStatus({ state: 'error', lastError: message });
     throw new Error(message);

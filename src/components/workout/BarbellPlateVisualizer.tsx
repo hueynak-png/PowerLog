@@ -142,8 +142,8 @@ export function BarbellPlateVisualizer({
     isWeb && !reducedMotion
       ? {
           style: {
-            animation: 'ironbasePlateSlide 260ms cubic-bezier(0.22, 1, 0.36, 1) both',
-            animationDelay: `${idx * 34}ms`,
+            animation: 'ironbasePlateSlide 380ms cubic-bezier(0.32, 0.72, 0, 1) both',
+            animationDelay: `${idx * 42}ms`,
           },
         }
       : {};

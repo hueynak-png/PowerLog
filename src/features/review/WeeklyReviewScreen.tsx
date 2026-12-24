@@ -9,7 +9,10 @@ import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import {
   getAllWeeklyReviews,
+  getLatestBodyweight,
   getLatestWeeklyReview,
+  getNutritionByDateRange,
+  getProfile,
   saveWeeklyReview,
   deleteWeeklyReview,
 } from '@/src/repositories';
@@ -17,7 +20,9 @@ import { getWorkoutsByDateRange } from '@/src/repositories/workoutRepository';
 import { getBodyweightByDateRange } from '@/src/repositories/analyticsRepository';
 import { getAllExercises, getWorkoutExercises, getWorkoutSets } from '@/src/repositories';
 import { isAIConfigured, requestWeeklyReview, type WeeklyReviewResponse } from '@/src/services/aiService';
-import type { WeeklyReview } from '@/src/domain/types';
+import type { NutritionEntry, Profile, WeeklyReview } from '@/src/domain/types';
+import { getStatusTagLabel, resolveNutritionTargets } from '@/src/lib/nutrition';
+import { WeeklyNutritionSummaryCard } from '@/src/features/review/components/WeeklyNutritionSummaryCard';
 import { spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 
@@ -59,6 +64,19 @@ function formatSuggestionType(type: string, isZh: boolean): string {
   return SUGGESTION_TYPE_LABELS_EN[key] ?? type.replace(/_/g, ' ');
 }
 
+function resolveLatestBodyweightValue(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (value && typeof value === 'object' && 'bodyweight' in value) {
+    const candidate = (value as { bodyweight?: unknown }).bodyweight;
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function formatPeriodRange(start: string, end: string): string {
   const parseDate = (value: string) => {
     const parts = value.split('-');
@@ -97,6 +115,9 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const [savedReviews, setSavedReviews] = useState<WeeklyReview[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [viewingHistoryId, setViewingHistoryId] = useState<string | null>(null);
+  const [periodNutrition, setPeriodNutrition] = useState<NutritionEntry[]>([]);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [latestBodyweightKg, setLatestBodyweightKg] = useState<number | null>(null);
 
   const getDefaultPeriod = (): { start: string; end: string } => {
     const now = new Date();
@@ -131,6 +152,27 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     });
     return () => { mounted = false; };
   }, [db, initialPeriod]);
+
+  // Load nutrition data for the active period (best-effort, independent of review loading)
+  useEffect(() => {
+    if (!db) return;
+    let mounted = true;
+    Promise.all([
+      getNutritionByDateRange(db, activePeriod.start, activePeriod.end).catch(() => [] as NutritionEntry[]),
+      getProfile(db).catch(() => null),
+      getLatestBodyweight(db).catch(() => null),
+    ])
+      .then(([nutritionEntries, profileData, bodyweightValue]) => {
+        if (!mounted) return;
+        setPeriodNutrition(nutritionEntries);
+        setProfile(profileData);
+        setLatestBodyweightKg(resolveLatestBodyweightValue(bodyweightValue));
+      })
+      .catch(() => {
+        // Nutrition summary is best-effort; never block review history loading
+      });
+    return () => { mounted = false; };
+  }, [db, activePeriod.start, activePeriod.end]);
 
   const handleGenerateReview = useCallback(async () => {
     if (!db) return;
@@ -189,10 +231,39 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         };
       }));
 
-      const bw = await getBodyweightByDateRange(db, periodStart, periodEnd);
+      const [bw, nutritionRows] = await Promise.all([
+        getBodyweightByDateRange(db, periodStart, periodEnd),
+        getNutritionByDateRange(db, periodStart, periodEnd).catch(() => [] as NutritionEntry[]),
+      ]);
       const bodyweightEntries = bw.map((e) => ({ date: e.date, bodyweight: e.bodyweight }));
 
-      const res = await requestWeeklyReview({ sessions, bodyweightEntries });
+      const fallbackBodyweight = bodyweightEntries[bodyweightEntries.length - 1]?.bodyweight ?? null;
+      const targets = resolveNutritionTargets(
+        profile,
+        latestBodyweightKg ?? fallbackBodyweight,
+      );
+
+      const res = await requestWeeklyReview({
+        sessions,
+        bodyweightEntries,
+        nutritionTargets: {
+          proteinTarget: targets.proteinTarget,
+          calorieTarget: targets.calorieTarget,
+        },
+        ...(nutritionRows.length > 0
+          ? {
+              nutritionEntries: nutritionRows.map((entry) => ({
+                date: entry.date,
+                totalCalories: entry.totalCalories,
+                totalProtein: entry.totalProtein,
+                totalCarbs: entry.totalCarbs,
+                totalFat: entry.totalFat,
+                statusTags: entry.statusTags.map((tag) => getStatusTagLabel(tag, isZh)),
+              })),
+            }
+          : {}),
+      });
+      setPeriodNutrition(nutritionRows);
       setReview(res.data);
       setPeriod({ start: periodStart, end: periodEnd });
       const saved = await saveWeeklyReview(db, {
@@ -210,7 +281,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     } finally {
       setIsLoading(false);
     }
-  }, [db, activePeriod, t]);
+  }, [db, activePeriod, t, profile, latestBodyweightKg, isZh]);
 
   const handleViewHistoryReview = useCallback(async (id: string) => {
     if (!db) return;
@@ -319,6 +390,17 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
             {period ? t('reviewExtras.aiAnalysisPeriod', { start: period.start, end: period.end }) : t('reviewExtras.aiPoweredAnalysis')}
           </Text>
           {generatedAt ? <Text style={styles.generatedText}>{t('reviewExtras.savedReview')} {new Date(generatedAt).toLocaleString()}</Text> : null}
+        </View>
+
+        {/* Weekly nutrition & protein adherence summary */}
+        <View style={styles.nutritionSummaryCard}>
+          <WeeklyNutritionSummaryCard
+            entries={periodNutrition}
+            profile={profile}
+            latestBodyweightKg={latestBodyweightKg}
+            totalDays={7}
+            isZh={isZh}
+          />
         </View>
 
         {/* Back to Latest button when viewing historical report */}
@@ -543,6 +625,7 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
     title: { ...typography.largeTitle, color: theme.textPrimary },
     subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.xs, marginBottom: spacing.lg },
     generatedText: { ...typography.footnote, color: theme.textTertiary, marginBottom: spacing.md },
+    nutritionSummaryCard: { marginBottom: spacing.md },
     card: { marginBottom: spacing.md },
     loadingText: { ...typography.callout, color: theme.textSecondary, textAlign: 'center', marginTop: spacing.sm },
     bodyText: { ...typography.callout, color: theme.textPrimary, lineHeight: 20 },

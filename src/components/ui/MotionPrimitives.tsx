@@ -290,7 +290,7 @@ export interface AnimatedSheetProps {
   testID?: string;
 }
 
-const SHEET_EXIT_MS = 260;
+const SHEET_EXIT_MS = MOTION_DURATION.sheetExit;
 const SHEET_DISMISS_THRESHOLD = 84;
 const SHEET_FLICK_VELOCITY = 0.55;
 const SHEET_FLICK_MIN_DISTANCE = 20;
@@ -381,7 +381,7 @@ export function AnimatedSheet({
         Animated.parallel([
           Animated.timing(backdropOpacity, {
             toValue: 1,
-            duration: 220,
+            duration: 320,
             easing: Easing.out(Easing.quad),
             useNativeDriver: true,
           }),
@@ -407,7 +407,7 @@ export function AnimatedSheet({
           Animated.parallel([
             Animated.timing(backdropOpacity, {
               toValue: 0,
-              duration: 200,
+              duration: 280,
               easing: Easing.in(Easing.quad),
               useNativeDriver: true,
             }),
@@ -624,7 +624,7 @@ export function AnimatedSheet({
       }),
       Animated.timing(backdropOpacity, {
         toValue: 1,
-        duration: 180,
+        duration: 280,
         easing: Easing.out(Easing.quad),
         useNativeDriver: true,
       }),
@@ -645,7 +645,7 @@ export function AnimatedSheet({
           Animated.parallel([
             Animated.timing(backdropOpacity, {
               toValue: 0,
-              duration: 200,
+              duration: 280,
               easing: Easing.in(Easing.quad),
               useNativeDriver: true,
             }),
@@ -732,7 +732,7 @@ export function AnimatedSheet({
     ? ({
         opacity: webBackdropOpacity,
         transition:
-          isDragging || reducedMotion ? 'none' : `opacity 220ms ${MOTION_EASE.smooth}`,
+          isDragging || reducedMotion ? 'none' : `opacity 320ms ${MOTION_EASE.smooth}`,
       } as unknown as ViewStyle)
     : undefined;
 
@@ -1150,7 +1150,7 @@ export function SlideActionPill({
       activeAnimRef.current?.stop();
       const anim = Animated.timing(nativeX, {
         toValue: targetX,
-        duration: reducedMotion ? 0 : 140,
+        duration: reducedMotion ? 0 : 220,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: false,
       });
@@ -1192,7 +1192,7 @@ export function SlideActionPill({
       Animated.sequence([
         Animated.timing(nativeX, {
           toValue: nudgeDistance,
-          duration: 120,
+          duration: 180,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: false,
         }),
@@ -1417,7 +1417,9 @@ export function SlideActionPill({
         userSelect: 'none',
         WebkitUserSelect: 'none',
         cursor: isInactive ? 'not-allowed' : isDragging ? 'grabbing' : 'grab',
-        transition: reducedMotion ? 'none' : 'background-color 220ms ease, box-shadow 220ms ease',
+        transition: reducedMotion
+          ? 'none'
+          : `background-color 320ms ${MOTION_EASE.smooth}, box-shadow 320ms ${MOTION_EASE.smooth}`,
         boxShadow: showDisabledStyle
           ? 'none'
           : isDark

@@ -219,7 +219,7 @@ describe('AnimatedSheet', () => {
     );
 
     act(() => {
-      jest.advanceTimersByTime(300);
+      jest.advanceTimersByTime(400);
     });
 
     expect(queryByText('Sheet Body')).toBeNull();

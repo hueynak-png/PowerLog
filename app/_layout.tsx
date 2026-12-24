@@ -9,6 +9,7 @@ import 'react-native-reanimated';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import { WebAccessGate } from '@/src/features/auth/WebAccessGate';
+import { PwaUpdateBanner } from '@/src/components/ui/PwaUpdateBanner';
 import '@/src/i18n';
 import { useAppStore } from '@/src/stores/useAppStore';
 import { initAI } from '@/src/services/aiService';
@@ -31,16 +32,10 @@ export default function RootLayout() {
   const [loaded, error] = useFonts({
     SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
   });
-  const initialize = useAppStore((state) => state.initialize);
 
   useEffect(() => {
     if (error) throw error;
   }, [error]);
-
-  useEffect(() => {
-    void initialize();
-    void initAI();
-  }, [initialize]);
 
   useEffect(() => {
     if (loaded) {
@@ -66,6 +61,12 @@ export default function RootLayout() {
 
 function RootLayoutNav() {
   const colorScheme = useColorScheme();
+  const initialize = useAppStore((state) => state.initialize);
+
+  useEffect(() => {
+    void initialize();
+    void initAI();
+  }, [initialize]);
 
   // WebAccessGate only mounts this component after session authentication.
   useEffect(() => initializeAutoSync(), []);
@@ -97,6 +98,7 @@ function RootLayoutNav() {
             options={{ headerShown: false, animation: 'slide_from_right' }}
           />
         </Stack>
+        <PwaUpdateBanner />
       </View>
     </>
   );

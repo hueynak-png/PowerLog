@@ -31,6 +31,7 @@ export interface GeminiProviderConfig {
   fallbackModels?: string[];
   tier?: 'pro' | 'flash';
   timeoutMs?: number;
+  totalTimeoutMs?: number;
 }
 
 interface GeminiGenerateContentResponse {
@@ -48,7 +49,7 @@ interface GeminiGenerateContentResponse {
   };
 }
 
-const FALLBACK_STATUSES = new Set([400, 404, 429, 500, 502, 503]);
+const FALLBACK_STATUSES = new Set([404, 429, 500, 502, 503]);
 const EXCLUDED_DISCOVERED_MODEL =
   /(embedding|tts|image|audio|veo|imagen|aqa|robotics|computer-use|vision|exp-0827|1\.0|1\.5)/i;
 
@@ -128,9 +129,11 @@ const discoverLiveModels = async (
   apiKey: string,
   tier: 'pro' | 'flash',
   alreadyTried: Set<string>,
+  timeoutBudgetMs = 10_000,
 ): Promise<string[]> => {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10_000);
+  const discoveryTimeoutMs = Math.max(1, Math.min(10_000, timeoutBudgetMs));
+  const timeoutId = setTimeout(() => controller.abort(), discoveryTimeoutMs);
 
   try {
     const response = await fetch(baseUrl, {
@@ -199,6 +202,7 @@ export const createGeminiProvider = (
   const baseUrl = (config.baseUrl ?? DEFAULT_GEMINI_API_BASE).replace(/\/+$/, '');
   const primaryModel = config.model?.trim() || DEFAULT_GEMINI_FLASH_MODEL;
   const timeoutMs = config.timeoutMs ?? 60_000;
+  const totalTimeoutMs = config.totalTimeoutMs ?? (config.tier === 'pro' ? 85_000 : 55_000);
 
   const rawCandidates: string[] = [
     primaryModel,
@@ -218,9 +222,10 @@ export const createGeminiProvider = (
   const callModel = async (
     model: string,
     payload: ReturnType<typeof buildGeminiRequestBody>,
+    attemptTimeoutMs: number,
   ): Promise<{ ok: true; response: AIResponse } | { ok: false; status: number; errorText: string }> => {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const timeoutId = setTimeout(() => controller.abort(), attemptTimeoutMs);
 
     try {
       const endpoint = `${baseUrl}/${encodeURIComponent(model)}:generateContent`;
@@ -273,6 +278,7 @@ export const createGeminiProvider = (
   return {
     async chat(messages, options = {}) {
       const payload = buildGeminiRequestBody(messages, options);
+      const deadlineMs = Date.now() + totalTimeoutMs;
       const tried = new Set<string>();
       const errors: string[] = [];
       let lastErrorText = '';
@@ -280,7 +286,18 @@ export const createGeminiProvider = (
       let stoppedEarly = false;
 
       for (const model of candidates) {
-        const res = await callModel(model, payload);
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs < 3_000) {
+          if (errors.length === 0) {
+            const timeoutError = new Error('Gemini API request timed out');
+            timeoutError.name = 'AbortError';
+            throw timeoutError;
+          }
+          stoppedEarly = true;
+          break;
+        }
+
+        const res = await callModel(model, payload, Math.min(timeoutMs, remainingMs));
         if (res.ok) {
           return res.response;
         }
@@ -297,22 +314,36 @@ export const createGeminiProvider = (
         }
       }
 
-      if (!stoppedEarly && saw404 && errors.length === candidates.length) {
+      const remainingBeforeDiscovery = deadlineMs - Date.now();
+      if (
+        !stoppedEarly &&
+        saw404 &&
+        errors.length === candidates.length &&
+        remainingBeforeDiscovery >= 3_000
+      ) {
         const discovered = await discoverLiveModels(
           baseUrl,
           apiKey,
           config.tier ?? 'flash',
           tried,
+          remainingBeforeDiscovery,
         );
 
         for (const model of discovered) {
+          const remainingMs = deadlineMs - Date.now();
+          if (remainingMs < 3_000) {
+            break;
+          }
           tried.add(model);
-          const res = await callModel(model, payload);
+          const res = await callModel(model, payload, Math.min(timeoutMs, remainingMs));
           if (res.ok) {
             return res.response;
           }
           errors.push(`${model} -> ${res.status}`);
           lastErrorText = res.errorText;
+          if (!FALLBACK_STATUSES.has(res.status)) {
+            break;
+          }
         }
       }
 

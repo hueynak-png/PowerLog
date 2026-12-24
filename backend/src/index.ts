@@ -4,7 +4,6 @@ import { cors } from 'hono/cors';
 import { jsonResponse } from './lib/webAuth';
 import { authMiddleware } from './middleware/auth';
 import { aiRoutes } from './routes/ai';
-import { syncRoutes } from './routes/sync';
 import { webApiRoutes } from './routes/webApi';
 
 export interface Env {
@@ -21,6 +20,10 @@ export interface Env {
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   CF_ACCESS_ALLOWED_EMAIL?: string;
+  ADMIN_EMAIL?: string;
+  AI_RATE_LIMIT_PER_MIN?: string;
+  AI_DAILY_PRO_LIMIT?: string;
+  AI_DAILY_FLASH_LIMIT?: string;
   IRONBASE_SYNC_RECOVERY_KEY?: string;
   GOOGLE_SHEETS_WEBHOOK_URL?: string;
   GOOGLE_SHEETS_WEBHOOK_TOKEN?: string;
@@ -73,7 +76,6 @@ app.use('/ai/*', authMiddleware);
 // Mount AI routes
 app.route('/ai', aiRoutes);
 
-app.route('/sync', syncRoutes);
 app.route('/api', webApiRoutes);
 
 app.all('/api/*', () => jsonResponse({ error: 'Not found' }, 404));

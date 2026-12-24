@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Button, GeminiSparkle, TextField } from '@/src/components/ui';
 import type { PowerLogDatabase } from '@/src/db/types';
@@ -10,6 +10,7 @@ import {
   type AthleteCoachProfile,
 } from '@/src/services/athleteCoachContextService';
 import { importPersonalConfigAndHistory } from '@/src/services/personalMigrationService';
+import { useAuthStore } from '@/src/stores/useAuthStore';
 import { spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
 import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
@@ -25,17 +26,43 @@ type ProfileTextFieldKey =
   | 'whitelistExercises'
   | 'rpeDeloadRules';
 
-const PROFILE_FIELDS: ReadonlyArray<{ key: ProfileTextFieldKey; label: string }> = [
-  { key: 'phaseAndGoal', label: '阶段与周期目标' },
-  { key: 'injuryStatus', label: '下背伤病状态与分级准则' },
-  { key: 'blacklistExercises', label: '严格禁用动作（黑名单）' },
-  { key: 'whitelistExercises', label: '允许替代动作（白名单）' },
-  { key: 'rpeDeloadRules', label: 'RPE 锚点与反应式减载规则' },
+const PROFILE_FIELDS: ReadonlyArray<{
+  key: ProfileTextFieldKey;
+  label: string;
+  placeholder: string;
+}> = [
+  {
+    key: 'phaseAndGoal',
+    label: '阶段与周期目标',
+    placeholder: '例如：体重 75 kg，增肌期，每周练 4 天…',
+  },
+  {
+    key: 'injuryStatus',
+    label: '下背伤病状态与分级准则',
+    placeholder: '例如：无伤病，或左肩推举时不适需控制幅度…',
+  },
+  {
+    key: 'blacklistExercises',
+    label: '严格禁用动作（黑名单）',
+    placeholder: '例如：颈后推举、深蹲架半程蹲…',
+  },
+  {
+    key: 'whitelistExercises',
+    label: '允许替代动作（白名单）',
+    placeholder: '例如：哑铃上斜卧推、胸托划船…',
+  },
+  {
+    key: 'rpeDeloadRules',
+    label: 'RPE 锚点与反应式减载规则',
+    placeholder: '例如：主项控制在 RPE 7–8，连续疲劳时减载…',
+  },
 ];
 
 export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoachSSOTSectionProps) {
   const colors = useThemeColors();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const authRole = useAuthStore((state) => state.role);
+  const isOwner = Platform.OS !== 'web' || authRole === 'owner';
 
   const [profile, setProfile] = useState<AthleteCoachProfile>(() => getAthleteCoachProfile());
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
@@ -132,6 +159,7 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
             <TextField
               key={field.key}
               label={field.label}
+              placeholder={field.placeholder}
               value={profile[field.key]}
               onChangeText={(text: string) => handleFieldChange(field.key, text)}
               multiline
@@ -147,27 +175,29 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
         {savedMessage ? <Text style={styles.successMessage}>{savedMessage}</Text> : null}
       </CollapsibleSettingsCard>
 
-      <CollapsibleSettingsCard
-        title="原表格迁移与初始接管"
-        summary="导入档案、V2 周期与 W19 记录"
-        badge="可重复导入"
-        badgeTone="default"
-      >
-        <Text style={styles.description}>
-          可安全重复导入（不会产生重复记录）：写入体重 90kg、三大项参考 1RM（185/140/240）、激活 V2 减脂保强度三日周期（从 W20 减载磨合开始）并补录 W19 三次收官训练。
-        </Text>
-        <Button
-          title="一键导入档案、V2 周期与 W19 记录"
-          onPress={handleImport}
-          loading={importing}
-          disabled={!db || importing}
-          variant="primary"
-          size="md"
-          fullWidth
-        />
-        {importMessage ? <Text style={styles.successMessage}>{importMessage}</Text> : null}
-        {importError ? <Text style={styles.errorMessage}>{importError}</Text> : null}
-      </CollapsibleSettingsCard>
+      {isOwner ? (
+        <CollapsibleSettingsCard
+          title="原表格迁移与初始接管"
+          summary="导入档案、V2 周期与 W19 记录"
+          badge="可重复导入"
+          badgeTone="default"
+        >
+          <Text style={styles.description}>
+            可安全重复导入（不会产生重复记录）：写入体重 90kg、三大项参考 1RM（185/140/240）、激活 V2 减脂保强度三日周期（从 W20 减载磨合开始）并补录 W19 三次收官训练。
+          </Text>
+          <Button
+            title="一键导入档案、V2 周期与 W19 记录"
+            onPress={handleImport}
+            loading={importing}
+            disabled={!db || importing}
+            variant="primary"
+            size="md"
+            fullWidth
+          />
+          {importMessage ? <Text style={styles.successMessage}>{importMessage}</Text> : null}
+          {importError ? <Text style={styles.errorMessage}>{importError}</Text> : null}
+        </CollapsibleSettingsCard>
+      ) : null}
     </View>
   );
 }

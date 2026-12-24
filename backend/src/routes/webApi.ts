@@ -1,9 +1,18 @@
 import { Hono, type Context } from 'hono';
 import type { Env } from '../index';
 import {
-  parseAllowedEmails,
+  checkAndConsumeAiQuota,
+  getAiQuotaStatus,
+  getAiTierForEndpoint,
+} from '../lib/aiQuota';
+import {
+  type CloudflareAccessFailureReason,
   verifyCloudflareAccessRequest,
 } from '../lib/cloudflareAccess';
+import {
+  type AuthenticatedUser,
+  resolveOrProvisionUser,
+} from '../lib/userProvisioning';
 import {
   clearedSessionCookie,
   jsonResponse,
@@ -14,7 +23,15 @@ import {
   DEFAULT_GEMINI_PRO_MODEL,
 } from '../services/gemini';
 import { aiRoutes } from './ai';
-import { syncRoutes } from './sync';
+import {
+  downloadLatestSnapshotForKey,
+  downloadSnapshotByIdForKey,
+  getLatestSnapshotMetaForKey,
+  getSyncStatusForKey,
+  listSnapshotsForKey,
+  MAX_SNAPSHOT_BYTES,
+  uploadSnapshotForKey,
+} from './sync';
 
 type AppEnv = { Bindings: Env };
 
@@ -22,33 +39,17 @@ export const webApiRoutes = new Hono<AppEnv>();
 
 const MAX_AI_BODY_BYTES = 512 * 1024;
 const MAX_SHEETS_BACKUP_BYTES = 2 * 1024 * 1024;
-const MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
 
 const AI_ENDPOINTS: readonly string[] = [
   'session-summary',
   'daily-strength-analysis',
   'workout-suggestion',
   'nutrition-tags',
+  'nutrition-parse',
   'weekly-review',
   'generate-plan',
   'parse-plan',
 ];
-
-const POWERLOG_REQUEST_HEADERS = [
-  'app-version',
-  'client-id',
-  'platform',
-  'schema-version',
-  'snapshot-sha256',
-  'expected-sha256',
-] as const;
-
-const POWERLOG_RESPONSE_HEADERS = [
-  'snapshot-id',
-  'created-at',
-  'schema-version',
-  'snapshot-sha256',
-] as const;
 
 const optionalExecutionCtx = (c: Context<AppEnv>): ExecutionContext | undefined => {
   try {
@@ -57,6 +58,12 @@ const optionalExecutionCtx = (c: Context<AppEnv>): ExecutionContext | undefined 
     return undefined;
   }
 };
+
+const authErrorResponse = (reason: CloudflareAccessFailureReason): Response =>
+  jsonResponse(
+    { error: reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason },
+    reason === 'forbidden_email' ? 403 : 401,
+  );
 
 const readBodyWithLimit = async (
   request: Request,
@@ -98,66 +105,21 @@ const readBodyWithLimit = async (
   return body;
 };
 
-const dispatchSync = async (
+const requireSyncUser = async (
   c: Context<AppEnv>,
   allowedMethod: 'GET' | 'POST',
-  internalPath: string,
-): Promise<Response> => {
+): Promise<AuthenticatedUser | Response> => {
   const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
   if (!auth.authenticated) {
-    return jsonResponse(
-      { error: auth.reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason: auth.reason },
-      auth.reason === 'forbidden_email' ? 403 : 401,
-    );
+    return authErrorResponse(auth.reason);
   }
   if (c.req.method !== allowedMethod) return methodNotAllowed(allowedMethod);
 
-  const recoveryKey = c.env.IRONBASE_SYNC_RECOVERY_KEY;
-  if (!recoveryKey) {
+  if (!c.env.SYNC_DB || !c.env.SYNC_SNAPSHOTS) {
     return jsonResponse({ error: 'Cloud backup service is temporarily unavailable' }, 503);
   }
 
-  const headers = new Headers();
-  headers.set('Authorization', `Bearer ${recoveryKey}`);
-  const accept = c.req.header('accept');
-  if (accept) headers.set('Accept', accept);
-  const contentType = c.req.header('content-type');
-  if (contentType) headers.set('Content-Type', contentType);
-  for (const name of POWERLOG_REQUEST_HEADERS) {
-    const value = c.req.header(`x-powerlog-${name}`);
-    if (value) headers.set(`x-powerlog-${name}`, value);
-  }
-
-  let body: ArrayBuffer | undefined;
-  if (allowedMethod === 'POST') {
-    const parsed = await readBodyWithLimit(c.req.raw, MAX_SNAPSHOT_BYTES);
-    if (!parsed) return jsonResponse({ error: 'Snapshot is too large' }, 413);
-    body = parsed.buffer.slice(parsed.byteOffset, parsed.byteOffset + parsed.byteLength) as ArrayBuffer;
-  }
-
-  const upstream = await syncRoutes.fetch(
-    new Request(new URL(internalPath, c.req.url), {
-      method: allowedMethod,
-      headers,
-      ...(body ? { body } : {}),
-    }),
-    c.env,
-    optionalExecutionCtx(c),
-  );
-
-  const responseHeaders = new Headers();
-  responseHeaders.set('Cache-Control', 'no-store');
-  responseHeaders.set('X-Content-Type-Options', 'nosniff');
-  for (const name of ['content-type', 'content-length'] as const) {
-    const value = upstream.headers.get(name);
-    if (value) responseHeaders.set(name, value);
-  }
-  for (const name of POWERLOG_RESPONSE_HEADERS) {
-    const value = upstream.headers.get(`x-powerlog-${name}`);
-    if (value) responseHeaders.set(`x-powerlog-${name}`, value);
-  }
-
-  return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
+  return resolveOrProvisionUser(c.env, auth.email);
 };
 
 webApiRoutes.get('/health', () =>
@@ -194,10 +156,13 @@ webApiRoutes.all('/auth/session', async (c) => {
 
   const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
   if (auth.authenticated) {
+    const user = await resolveOrProvisionUser(c.env, auth.email);
     return jsonResponse(
       {
         authenticated: true,
-        email: auth.email,
+        userId: user.id,
+        email: user.email,
+        role: user.role,
         authMode: 'cloudflare-access',
       },
       200,
@@ -209,7 +174,6 @@ webApiRoutes.all('/auth/session', async (c) => {
       authenticated: false,
       authMode: 'cloudflare-access',
       reason: auth.reason,
-      allowedEmail: parseAllowedEmails(c.env.CF_ACCESS_ALLOWED_EMAIL)[0],
     },
     200,
   );
@@ -220,11 +184,11 @@ webApiRoutes.all('/ai/status', async (c) => {
 
   const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
   if (!auth.authenticated) {
-    return jsonResponse(
-      { error: auth.reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason: auth.reason },
-      auth.reason === 'forbidden_email' ? 403 : 401,
-    );
+    return authErrorResponse(auth.reason);
   }
+
+  const user = await resolveOrProvisionUser(c.env, auth.email);
+  const quota = await getAiQuotaStatus(c.env, user.id);
 
   return jsonResponse(
     {
@@ -232,6 +196,7 @@ webApiRoutes.all('/ai/status', async (c) => {
       provider: 'google-ai-studio',
       proModel: c.env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
       flashModel: c.env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
+      quota,
     },
     200,
   );
@@ -242,18 +207,32 @@ webApiRoutes.all('/ai/:endpoint', async (c) => {
 
   const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
   if (!auth.authenticated) {
-    return jsonResponse(
-      { error: auth.reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason: auth.reason },
-      auth.reason === 'forbidden_email' ? 403 : 401,
-    );
+    return authErrorResponse(auth.reason);
   }
 
   const endpoint = c.req.param('endpoint') ?? '';
-  if (!AI_ENDPOINTS.includes(endpoint)) return jsonResponse({ error: 'Not found' }, 404);
+  const tier = getAiTierForEndpoint(endpoint);
+  if (!AI_ENDPOINTS.includes(endpoint) || !tier) {
+    return jsonResponse({ error: 'Not found' }, 404);
+  }
 
-  const rawBody = await c.req.arrayBuffer();
-  if (rawBody.byteLength > MAX_AI_BODY_BYTES) {
+  const rawBody = await readBodyWithLimit(c.req.raw, MAX_AI_BODY_BYTES);
+  if (!rawBody) {
     return jsonResponse({ error: 'Request is too large' }, 413);
+  }
+
+  const user = await resolveOrProvisionUser(c.env, auth.email);
+  const quotaCheck = await checkAndConsumeAiQuota(c.env, user.id, tier);
+  if (!quotaCheck.allowed) {
+    return jsonResponse(
+      {
+        error: quotaCheck.error,
+        reason: quotaCheck.reason,
+        retryAfterSeconds: quotaCheck.retryAfterSeconds,
+      },
+      429,
+      { 'Retry-After': String(quotaCheck.retryAfterSeconds) },
+    );
   }
 
   const upstream = await aiRoutes.fetch(
@@ -263,7 +242,7 @@ webApiRoutes.all('/ai/:endpoint', async (c) => {
         Accept: c.req.header('accept') ?? 'application/json',
         'Content-Type': c.req.header('content-type') ?? 'application/json',
       },
-      body: rawBody,
+      body: rawBody as BodyInit,
     }),
     c.env,
     optionalExecutionCtx(c),
@@ -275,28 +254,66 @@ webApiRoutes.all('/ai/:endpoint', async (c) => {
   return new Response(upstream.body, { status: upstream.status, headers });
 });
 
-webApiRoutes.all('/sync/status', (c) => dispatchSync(c, 'GET', '/status'));
-webApiRoutes.all('/sync/snapshots', (c) => dispatchSync(c, 'GET', '/snapshots'));
-webApiRoutes.all('/sync/snapshots/:snapshotId/download', (c) =>
-  dispatchSync(c, 'GET', `/snapshots/${encodeURIComponent(c.req.param('snapshotId'))}/download`),
-);
-webApiRoutes.all('/sync/snapshot/latest', (c) => dispatchSync(c, 'POST', '/snapshot/latest'));
-webApiRoutes.all('/sync/snapshot/latest/meta', (c) =>
-  dispatchSync(c, 'GET', '/snapshot/latest/meta'),
-);
-webApiRoutes.all('/sync/snapshot/latest/download', (c) =>
-  dispatchSync(c, 'GET', '/snapshot/latest/download'),
-);
+webApiRoutes.all('/sync/status', async (c) => {
+  const userOrResponse = await requireSyncUser(c, 'GET');
+  if (userOrResponse instanceof Response) return userOrResponse;
+  return getSyncStatusForKey(c.env, userOrResponse.syncKeyId);
+});
+
+webApiRoutes.all('/sync/snapshots', async (c) => {
+  const userOrResponse = await requireSyncUser(c, 'GET');
+  if (userOrResponse instanceof Response) return userOrResponse;
+  return listSnapshotsForKey(c.env, userOrResponse.syncKeyId);
+});
+
+webApiRoutes.all('/sync/snapshots/:snapshotId/download', async (c) => {
+  const userOrResponse = await requireSyncUser(c, 'GET');
+  if (userOrResponse instanceof Response) return userOrResponse;
+  return downloadSnapshotByIdForKey(c.env, userOrResponse.syncKeyId, c.req.param('snapshotId') ?? '');
+});
+
+webApiRoutes.all('/sync/snapshot/latest', async (c) => {
+  const userOrResponse = await requireSyncUser(c, 'POST');
+  if (userOrResponse instanceof Response) return userOrResponse;
+
+  const snapshot = await readBodyWithLimit(c.req.raw, MAX_SNAPSHOT_BYTES);
+  if (!snapshot) {
+    return jsonResponse({ error: 'Snapshot is too large' }, 413);
+  }
+
+  return uploadSnapshotForKey(c.env, userOrResponse.syncKeyId, snapshot, {
+    schemaVersion: c.req.header('X-PowerLog-Schema-Version'),
+    sha256: c.req.header('X-PowerLog-Snapshot-Sha256'),
+    expectedSha256: c.req.header('X-PowerLog-Expected-Sha256'),
+    appVersion: c.req.header('X-PowerLog-App-Version'),
+    platform: c.req.header('X-PowerLog-Platform'),
+    clientId: c.req.header('X-PowerLog-Client-Id'),
+  });
+});
+
+webApiRoutes.all('/sync/snapshot/latest/meta', async (c) => {
+  const userOrResponse = await requireSyncUser(c, 'GET');
+  if (userOrResponse instanceof Response) return userOrResponse;
+  return getLatestSnapshotMetaForKey(c.env, userOrResponse.syncKeyId);
+});
+
+webApiRoutes.all('/sync/snapshot/latest/download', async (c) => {
+  const userOrResponse = await requireSyncUser(c, 'GET');
+  if (userOrResponse instanceof Response) return userOrResponse;
+  return downloadLatestSnapshotForKey(c.env, userOrResponse.syncKeyId);
+});
 
 webApiRoutes.all('/backup/sheets/status', async (c) => {
   if (c.req.method !== 'GET') return methodNotAllowed('GET');
 
   const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
   if (!auth.authenticated) {
-    return jsonResponse(
-      { error: auth.reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason: auth.reason },
-      auth.reason === 'forbidden_email' ? 403 : 401,
-    );
+    return authErrorResponse(auth.reason);
+  }
+
+  const user = await resolveOrProvisionUser(c.env, auth.email);
+  if (user.role !== 'owner') {
+    return jsonResponse({ configured: false, ownerOnly: true }, 200);
   }
 
   return jsonResponse(
@@ -312,9 +329,14 @@ webApiRoutes.all('/backup/sheets', async (c) => {
 
   const auth = await verifyCloudflareAccessRequest(c.req.raw, c.env);
   if (!auth.authenticated) {
+    return authErrorResponse(auth.reason);
+  }
+
+  const user = await resolveOrProvisionUser(c.env, auth.email);
+  if (user.role !== 'owner') {
     return jsonResponse(
-      { error: auth.reason === 'forbidden_email' ? 'Forbidden' : 'Unauthorized', reason: auth.reason },
-      auth.reason === 'forbidden_email' ? 403 : 401,
+      { error: 'Google Sheets backup is restricted to the workspace owner' },
+      403,
     );
   }
 

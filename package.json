@@ -43,7 +43,7 @@
   "scripts": {
     "start": "expo start",
     "web": "expo start --web",
-    "build:web": "expo export --platform web",
+    "build:web": "expo export --platform web && node scripts/stamp-sw-cache.mjs",
     "cf:dev": "npm run build:web && npm --prefix backend run dev",
     "cf:deploy": "npm run build:web && npm --prefix backend run deploy",
     "cf:deploy:preview": "npm run build:web && npm --prefix backend exec wrangler deploy -- --env preview",

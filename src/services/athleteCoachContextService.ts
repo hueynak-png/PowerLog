@@ -7,9 +7,14 @@ export interface AthleteCoachProfile {
   rpeDeloadRules: string;
 }
 
+import {
+  getScopedLocalStorageItem,
+  setScopedLocalStorageItem,
+} from '@/src/lib/storageNamespace';
+
 const STORAGE_KEY = 'ironbase-athlete-coach-ssot';
 
-export const DEFAULT_ATHLETE_COACH_PROFILE: AthleteCoachProfile = {
+export const OWNER_PERSONAL_ATHLETE_COACH_PROFILE: AthleteCoachProfile = {
   enabled: true,
   phaseAndGoal:
     '当前约 90 kg（90–93 kg 减脂/体成分重组期），V2 动态三日微周期（W20–W23 减脂保强度版）。热量缺口下优先保主项强度与神经适应，大肌群 8–14 组/周，削减冗余辅助容量；蛋白 165–200 g/天，每日 10,000 步 NEAT。',
@@ -23,22 +28,31 @@ export const DEFAULT_ATHLETE_COACH_PROFILE: AthleteCoachProfile = {
     '主项锚定 RPE 7–8（2–3 RIR），热身组不计入有效组与吨位。若主项连续出现 RPE ≥ 8.5 或疲劳漂移，强制触发反应式减载：有效组数削减 40%–50%，负荷降低 10%–15%，目标 RPE 回调至 5.5–6.5。',
 };
 
+export const DEFAULT_ATHLETE_COACH_PROFILE: AthleteCoachProfile = {
+  enabled: false,
+  phaseAndGoal: '',
+  injuryStatus: '',
+  blacklistExercises: '',
+  whitelistExercises: '',
+  rpeDeloadRules: '',
+};
+
 export function getAthleteCoachProfile(): AthleteCoachProfile {
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return { ...DEFAULT_ATHLETE_COACH_PROFILE };
-  }
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = getScopedLocalStorageItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_ATHLETE_COACH_PROFILE };
     const parsed = JSON.parse(raw) as Partial<AthleteCoachProfile>;
     return {
-      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_ATHLETE_COACH_PROFILE.enabled,
+      enabled:
+        typeof parsed.enabled === 'boolean'
+          ? parsed.enabled
+          : DEFAULT_ATHLETE_COACH_PROFILE.enabled,
       phaseAndGoal:
-        typeof parsed.phaseAndGoal === 'string' && parsed.phaseAndGoal.trim()
+        typeof parsed.phaseAndGoal === 'string'
           ? parsed.phaseAndGoal
           : DEFAULT_ATHLETE_COACH_PROFILE.phaseAndGoal,
       injuryStatus:
-        typeof parsed.injuryStatus === 'string' && parsed.injuryStatus.trim()
+        typeof parsed.injuryStatus === 'string'
           ? parsed.injuryStatus
           : DEFAULT_ATHLETE_COACH_PROFILE.injuryStatus,
       blacklistExercises:
@@ -50,7 +64,7 @@ export function getAthleteCoachProfile(): AthleteCoachProfile {
           ? parsed.whitelistExercises
           : DEFAULT_ATHLETE_COACH_PROFILE.whitelistExercises,
       rpeDeloadRules:
-        typeof parsed.rpeDeloadRules === 'string' && parsed.rpeDeloadRules.trim()
+        typeof parsed.rpeDeloadRules === 'string'
           ? parsed.rpeDeloadRules
           : DEFAULT_ATHLETE_COACH_PROFILE.rpeDeloadRules,
     };
@@ -61,12 +75,10 @@ export function getAthleteCoachProfile(): AthleteCoachProfile {
 
 export function saveAthleteCoachProfile(profile: AthleteCoachProfile): AthleteCoachProfile {
   const next: AthleteCoachProfile = { ...profile };
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore quota/private mode errors
-    }
+  try {
+    setScopedLocalStorageItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota/private mode errors
   }
   return next;
 }
@@ -86,16 +98,26 @@ export function buildAthleteCoachContextPrompt(
   profile: AthleteCoachProfile = getAthleteCoachProfile(),
 ): string | undefined {
   if (!profile.enabled) return undefined;
-  const parts = [
-    `[阶段与周期目标] ${profile.phaseAndGoal.trim()}`,
-    `[伤病状态与分级准则] ${profile.injuryStatus.trim()}`,
-    profile.blacklistExercises.trim()
-      ? `[严格禁用黑名单 — 100% 禁止推荐或编排] ${profile.blacklistExercises.trim()}`
-      : '',
-    profile.whitelistExercises.trim()
-      ? `[优先白名单替代动作] ${profile.whitelistExercises.trim()}`
-      : '',
-    `[RPE 锚点与反应式减载红线] ${profile.rpeDeloadRules.trim()}`,
-  ].filter(Boolean);
+  const parts: string[] = [];
+
+  if (profile.phaseAndGoal.trim()) {
+    parts.push(`[阶段与周期目标] ${profile.phaseAndGoal.trim()}`);
+  }
+  if (profile.injuryStatus.trim()) {
+    parts.push(`[伤病状态与分级准则] ${profile.injuryStatus.trim()}`);
+  }
+  if (profile.blacklistExercises.trim()) {
+    parts.push(
+      `[严格禁用黑名单 — 100% 禁止推荐或编排] ${profile.blacklistExercises.trim()}`,
+    );
+  }
+  if (profile.whitelistExercises.trim()) {
+    parts.push(`[优先白名单替代动作] ${profile.whitelistExercises.trim()}`);
+  }
+  if (profile.rpeDeloadRules.trim()) {
+    parts.push(`[RPE 锚点与反应式减载红线] ${profile.rpeDeloadRules.trim()}`);
+  }
+
+  if (parts.length === 0) return undefined;
   return parts.join('\n').slice(0, 3800);
 }

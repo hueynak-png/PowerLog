@@ -1,0 +1,552 @@
+import React from 'react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from '@testing-library/react-native';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals';
+
+import type { PowerLogDatabase } from '@/src/db/types';
+import type {
+  NutritionEntry,
+  NutritionFoodLogItem,
+} from '@/src/domain/types';
+import { upsertNutritionByDate } from '@/src/repositories/nutritionRepository';
+import { isAIConfigured, requestNutritionParse } from '@/src/services/aiService';
+
+import { TodayNutritionCard } from './TodayNutritionCard';
+import type { TodayNutritionCardProps } from './TodayNutritionCard';
+
+/* -------------------------------------------------------------------------- */
+/* Module mocks                                                               */
+/* -------------------------------------------------------------------------- */
+
+jest.mock('react-i18next', () => {
+  const translations: Record<string, string> = {
+    'home.todaysNutrition': '今日营养',
+    'home.protein': '蛋白',
+    'home.nutritionEmptySummary': '还没有记录今日饮食',
+    'home.aiTags': 'AI 标签',
+    'common.notes': '备注',
+  };
+
+  return {
+    __esModule: true,
+    useTranslation: () => ({
+      t: (key: string) => translations[key] ?? key,
+      i18n: { language: 'zh', changeLanguage: () => Promise.resolve() },
+    }),
+    initReactI18next: { type: '3rdParty', init: () => undefined },
+  };
+});
+
+jest.mock('react-native-safe-area-context', () => {
+  const insets = { top: 0, bottom: 0, left: 0, right: 0 };
+  const frame = { x: 0, y: 0, width: 390, height: 844 };
+  const ReactLib = jest.requireActual('react') as typeof import('react');
+  const { View } = jest.requireActual('react-native') as typeof import('react-native');
+
+  const SafeAreaProvider = ({ children }: { children?: React.ReactNode }) =>
+    ReactLib.createElement(ReactLib.Fragment, null, children);
+  const SafeAreaView = ({ children, ...rest }: any) =>
+    ReactLib.createElement(View, rest, children);
+
+  return {
+    __esModule: true,
+    SafeAreaProvider,
+    SafeAreaView,
+    SafeAreaInsetsContext: ReactLib.createContext(insets),
+    useSafeAreaInsets: () => insets,
+    useSafeAreaFrame: () => frame,
+    initialWindowMetrics: { insets, frame },
+  };
+});
+
+jest.mock('@/src/lib/haptics', () => ({
+  __esModule: true,
+  triggerHapticSelection: jest.fn(),
+  triggerHapticSuccess: jest.fn(),
+  triggerHapticWarning: jest.fn(),
+}));
+
+jest.mock('@/src/repositories/nutritionRepository', () => ({
+  __esModule: true,
+  upsertNutritionByDate: jest.fn(),
+  updateNutritionEntry: jest.fn(),
+  getNutritionPresets: jest.fn(() => Promise.resolve([])),
+  saveNutritionPreset: jest.fn(),
+  deleteNutritionPreset: jest.fn(),
+}));
+
+jest.mock('@/src/repositories/profileRepository', () => ({
+  __esModule: true,
+  updateProfile: jest.fn(),
+}));
+
+jest.mock('@/src/services/aiService', () => ({
+  __esModule: true,
+  isAIConfigured: jest.fn(() => false),
+  requestNutritionTags: jest.fn(),
+  requestNutritionParse: jest.fn(),
+}));
+
+// 手风琴在测试中同步渲染：折叠时不渲染内容，展开时立即渲染。
+jest.mock('@/src/components/ui/AnimatedAccordion', () => {
+  const ReactLib = jest.requireActual('react') as typeof import('react');
+  const { View } = jest.requireActual('react-native') as typeof import('react-native');
+
+  const AnimatedAccordion = ({
+    expanded,
+    children,
+  }: {
+    expanded: boolean;
+    children?: React.ReactNode;
+  }) => (expanded ? ReactLib.createElement(View, null, children) : null);
+
+  return {
+    __esModule: true,
+    AnimatedAccordion,
+    default: AnimatedAccordion,
+  };
+});
+
+// 两个 Sheet 内部依赖 AnimatedSheet / Modal，这里直接简化，聚焦卡片自身交互。
+jest.mock('@/src/features/home/components/FoodPickerSheet', () => ({
+  __esModule: true,
+  FoodPickerSheet: () => null,
+}));
+
+jest.mock('@/src/features/home/components/NutritionTargetSheet', () => ({
+  __esModule: true,
+  NutritionTargetSheet: () => null,
+}));
+
+/* -------------------------------------------------------------------------- */
+/* Fixtures & helpers                                                         */
+/* -------------------------------------------------------------------------- */
+
+type MockFn = ReturnType<typeof jest.fn>;
+
+const mockedUpsertNutritionByDate =
+  upsertNutritionByDate as unknown as MockFn;
+const mockedIsAIConfigured = isAIConfigured as unknown as MockFn;
+const mockedRequestNutritionParse = requestNutritionParse as unknown as MockFn;
+
+const mockDb = { __mock: 'db' } as unknown as PowerLogDatabase;
+
+// 本地日期（由 formatLocalDate 生成），故意选一个固定日期，避免跟随运行时间漂移。
+const TODAY_DATE = '2025-03-10';
+
+const shiftLocalDate = (date: string, offset: number): string => {
+  const [year, month, day] = date.split('-').map((part) => Number(part));
+  const cursor = new Date(Date.UTC(year, month - 1, day));
+  cursor.setUTCDate(cursor.getUTCDate() + offset);
+  return cursor.toISOString().slice(0, 10);
+};
+
+const makeFoodItem = (
+  overrides: Partial<NutritionFoodLogItem> & { id: string },
+): NutritionFoodLogItem => ({
+  foodId: overrides.id,
+  nameZh: '鸡胸肉',
+  nameEn: 'Chicken Breast',
+  serving: '100g',
+  quantity: 1,
+  unitCalories: 200,
+  unitProtein: 30,
+  unitCarbs: 10,
+  unitFat: 5,
+  ...overrides,
+});
+
+const makeEntry = (
+  overrides: Partial<NutritionEntry> & { id: string; date: string },
+): NutritionEntry =>
+  ({
+    statusTags: [],
+    aiTags: [],
+    foodItems: [],
+    createdAt: `${overrides.date}T00:00:00.000Z`,
+    updatedAt: `${overrides.date}T12:00:00.000Z`,
+    ...overrides,
+  }) as NutritionEntry;
+
+// 干净整数：热量 200 / 蛋白 30 / 碳水 10 / 脂肪 5，避免浮点舍入影响断言。
+const chickenItem = makeFoodItem({
+  id: 'food-chicken',
+  foodId: 'chicken-breast',
+  nameZh: '鸡胸肉',
+  nameEn: 'Chicken Breast',
+  serving: '100g',
+  quantity: 1,
+  unitCalories: 200,
+  unitProtein: 30,
+  unitCarbs: 10,
+  unitFat: 5,
+});
+
+const oatsItem = makeFoodItem({
+  id: 'food-oats',
+  foodId: 'oats',
+  nameZh: '燕麦粥',
+  nameEn: 'Oatmeal',
+  serving: '1碗',
+  quantity: 1,
+  unitCalories: 300,
+  unitProtein: 10,
+  unitCarbs: 50,
+  unitFat: 6,
+});
+
+const eggItem = makeFoodItem({
+  id: 'food-egg',
+  foodId: 'egg',
+  nameZh: '鸡蛋',
+  nameEn: 'Egg',
+  serving: '1个',
+  quantity: 1,
+  unitCalories: 70,
+  unitProtein: 6,
+  unitCarbs: 1,
+  unitFat: 5,
+});
+
+const renderCard = async (
+  overrides: Partial<TodayNutritionCardProps> = {},
+) => {
+  const props: TodayNutritionCardProps = {
+    db: mockDb,
+    todayDate: TODAY_DATE,
+    initialEntry: null,
+    recentEntries: [],
+    profile: null,
+    latestBodyweightKg: 70,
+    isZh: true,
+    onEntrySaved: jest.fn(),
+    onProfileUpdated: jest.fn(),
+    ...overrides,
+  };
+
+  const utils = render(<TodayNutritionCard {...props} />);
+
+  // 冲掉 on-mount 的异步套餐加载，避免微任务里的 setState 落在 act 之外。
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  return { ...utils, props };
+};
+
+/* -------------------------------------------------------------------------- */
+/* Tests                                                                      */
+/* -------------------------------------------------------------------------- */
+
+describe('TodayNutritionCard', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedIsAIConfigured.mockReturnValue(false);
+    mockedRequestNutritionParse.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    jest.useRealTimers();
+  });
+
+  it('renders the collapsed header with saved totals and the streak badge', async () => {
+    const todayEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+    });
+
+    // 连续 3 天：今天 + 前两天（insightEntries 会因 id 命中而不重复计入今日）。
+    const recentEntries = [
+      todayEntry,
+      makeEntry({
+        id: 'entry-yesterday',
+        date: shiftLocalDate(TODAY_DATE, -1),
+        foodItems: [oatsItem],
+      }),
+      makeEntry({
+        id: 'entry-two-days-ago',
+        date: shiftLocalDate(TODAY_DATE, -2),
+        foodItems: [eggItem],
+      }),
+    ];
+
+    const { getByText, queryByText } = await renderCard({
+      initialEntry: todayEntry,
+      recentEntries,
+    });
+
+    // 标题
+    expect(getByText('今日营养')).toBeTruthy();
+
+    // 热量 + 蛋白进度摘要直接来自 initialEntry 的 foodItems，而不是归零
+    expect(getByText(/200 kcal · 蛋白 30\/\d+g/)).toBeTruthy();
+    // 蛋白环显示百分比而非占位符
+    expect(getByText(/^\d+%$/)).toBeTruthy();
+
+    // 连击徽章
+    expect(getByText('连续 3 天')).toBeTruthy();
+
+    // 折叠态下不渲染展开内容
+    expect(queryByText('今日目标进度')).toBeNull();
+    expect(queryByText(/已记录食物/)).toBeNull();
+  });
+
+  it('shows the empty summary and a placeholder ring when nothing is logged yet', async () => {
+    const { getByText } = await renderCard();
+
+    expect(getByText('今日营养')).toBeTruthy();
+    expect(getByText('还没有记录今日饮食')).toBeTruthy();
+    expect(getByText('—')).toBeTruthy();
+  });
+
+  it('expands on header press and keeps intake tags exclusive while allowing multi-select', async () => {
+    const todayEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+    });
+
+    const { getByText, getByLabelText, queryByText } = await renderCard({
+      initialEntry: todayEntry,
+    });
+
+    // 折叠态
+    expect(queryByText('今日目标进度')).toBeNull();
+
+    // 点击胶囊头展开
+    fireEvent.press(getByText('今日营养'));
+    expect(getByText('今日目标进度')).toBeTruthy();
+
+    const lessChip = () => getByLabelText(/偏少/);
+    const moreChip = () => getByLabelText(/偏多/);
+    const highProteinChip = () => getByLabelText(/高蛋白/);
+
+    expect(lessChip().props.accessibilityState?.selected).toBe(false);
+    expect(moreChip().props.accessibilityState?.selected).toBe(false);
+
+    // 选中「偏少」
+    fireEvent.press(lessChip());
+    expect(lessChip().props.accessibilityState?.selected).toBe(true);
+    expect(moreChip().props.accessibilityState?.selected).toBe(false);
+
+    // 再选「偏多」→ 自动取消「偏少」
+    fireEvent.press(moreChip());
+    expect(lessChip().props.accessibilityState?.selected).toBe(false);
+    expect(moreChip().props.accessibilityState?.selected).toBe(true);
+
+    // 「高蛋白」可与之多选共存
+    fireEvent.press(highProteinChip());
+    expect(moreChip().props.accessibilityState?.selected).toBe(true);
+    expect(highProteinChip().props.accessibilityState?.selected).toBe(true);
+  });
+
+  it('copies yesterday foods into today when today has nothing logged', async () => {
+    const yesterdayEntry = makeEntry({
+      id: 'entry-yesterday',
+      date: shiftLocalDate(TODAY_DATE, -1),
+      foodItems: [oatsItem, eggItem],
+    });
+
+    const { getByText } = await renderCard({
+      initialEntry: null,
+      recentEntries: [yesterdayEntry],
+    });
+
+    // 今日暂无食物
+    expect(getByText('还没有记录今日饮食')).toBeTruthy();
+
+    fireEvent.press(getByText('今日营养'));
+
+    // 展示「沿用昨日」按钮并一键导入
+    fireEvent.press(getByText(/沿用昨日/));
+
+    // 370 kcal / 蛋白 16g（300+70 kcal，10+6 g）
+    expect(getByText(/370 kcal · 蛋白 16\/\d+g/)).toBeTruthy();
+    expect(getByText('燕麦粥')).toBeTruthy();
+    expect(getByText('鸡蛋')).toBeTruthy();
+  });
+
+  it('persists with the local todayDate and full totals, then notifies the parent', async () => {
+    const todayEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+    });
+    const savedEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+      updatedAt: '2025-03-10T13:00:00.000Z',
+    });
+
+    mockedUpsertNutritionByDate.mockResolvedValueOnce(savedEntry);
+
+    const { getByText, getByTestId, props } = await renderCard({
+      initialEntry: todayEntry,
+    });
+
+    fireEvent.press(getByText('今日营养'));
+    fireEvent.press(getByTestId('save-nutrition-button'));
+
+    await waitFor(() =>
+      expect(mockedUpsertNutritionByDate).toHaveBeenCalledTimes(1),
+    );
+
+    const [dbArg, payload] = mockedUpsertNutritionByDate.mock.calls[0];
+
+    expect(dbArg).toBe(mockDb);
+    // 关键：使用 props.todayDate（本地 YYYY-MM-DD），而不是 new Date().toISOString() 的 UTC 日期
+    expect(payload.date).toBe(TODAY_DATE);
+    expect(payload.totalCalories).toBe(200);
+    expect(payload.totalProtein).toBe(30);
+    expect(payload.totalCarbs).toBe(10);
+    expect(payload.totalFat).toBe(5);
+    expect(payload.foodItems).toHaveLength(1);
+    expect(payload.foodItems[0]).toMatchObject({
+      id: 'food-chicken',
+      foodId: 'chicken-breast',
+      quantity: 1,
+      unitCalories: 200,
+      unitProtein: 30,
+    });
+
+    await waitFor(() =>
+      expect(props.onEntrySaved).toHaveBeenCalledWith(savedEntry),
+    );
+  });
+
+  it('shows an error and re-enables the save button when saving fails', async () => {
+    const todayEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+    });
+    const savedEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+      updatedAt: '2025-03-10T14:00:00.000Z',
+    });
+
+    mockedUpsertNutritionByDate.mockRejectedValueOnce(new Error('sqlite busy'));
+    mockedUpsertNutritionByDate.mockResolvedValueOnce(savedEntry);
+
+    const { getByText, getByTestId } = await renderCard({
+      initialEntry: todayEntry,
+    });
+
+    fireEvent.press(getByText('今日营养'));
+    fireEvent.press(getByTestId('save-nutrition-button'));
+
+    await waitFor(() =>
+      expect(getByText('保存失败，请稍后重试。')).toBeTruthy(),
+    );
+
+    // loading 结束：按钮恢复可点击
+    const retryButton = getByTestId('save-nutrition-button');
+    expect(retryButton.props.accessibilityState?.disabled ?? false).toBe(false);
+
+    // 再次点击可以重新触发保存（证明没有卡在 loading）
+    fireEvent.press(getByTestId('save-nutrition-button'));
+
+    await waitFor(() =>
+      expect(mockedUpsertNutritionByDate).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() => expect(getByText('已保存 ✓')).toBeTruthy());
+  });
+
+  it('parses an AI meal sentence, adds foods, shows undo, and removes the batch on undo', async () => {
+    mockedIsAIConfigured.mockReturnValue(true);
+    mockedRequestNutritionParse.mockResolvedValueOnce({
+      data: {
+        items: [
+          {
+            id: 'ai-chicken-1',
+            foodId: 'ai-chicken',
+            name: '鸡胸肉',
+            foodName: '鸡胸肉',
+            nameZh: '鸡胸肉',
+            nameEn: 'Chicken Breast',
+            grams: 200,
+            amount: 200,
+            amountGrams: 200,
+            weightGrams: 200,
+            unit: 'g',
+            serving: '200g',
+            quantity: 1,
+            calories: 330,
+            kcal: 330,
+            unitCalories: 330,
+            protein: 62,
+            proteinG: 62,
+            unitProtein: 62,
+            carbs: 0,
+            carbsG: 0,
+            unitCarbs: 0,
+            fat: 7,
+            fatG: 7,
+            unitFat: 7,
+            isCustom: true,
+          },
+        ],
+        suggestedTags: ['high_protein'],
+      },
+    });
+
+    const { getByText, getByTestId, queryByText } = await renderCard();
+
+    fireEvent.press(getByText('今日营养'));
+
+    fireEvent.changeText(getByTestId('ai-meal-parse-input'), '200g鸡胸肉');
+    fireEvent.press(getByTestId('ai-meal-parse-button'));
+
+    await waitFor(() => expect(getByText('鸡胸肉')).toBeTruthy());
+    expect(getByText('330 kcal')).toBeTruthy();
+    expect(getByText(/330 kcal · 蛋白 62\//)).toBeTruthy();
+    expect(getByTestId('ai-meal-undo-button')).toBeTruthy();
+
+    fireEvent.press(getByTestId('ai-meal-undo-button'));
+
+    await waitFor(() => expect(queryByText('鸡胸肉')).toBeNull());
+  });
+
+  it('edits quantity inline and doubles calories when selecting the 200g quick value', async () => {
+    const todayEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+    });
+
+    const { getByText, getByLabelText } = await renderCard({
+      initialEntry: todayEntry,
+    });
+
+    fireEvent.press(getByText('今日营养'));
+
+    // 初始 100g / 200 kcal
+    expect(getByText('200 kcal')).toBeTruthy();
+
+    // 点击份量胶囊（100g）展开内联编辑器
+    fireEvent.press(getByText('100g'));
+
+    // 点击快捷 200g 按钮
+    fireEvent.press(getByLabelText('200g'));
+
+    // 份量翻倍，热量由 200 kcal 变为 400 kcal
+    expect(getByText('400 kcal')).toBeTruthy();
+  });
+});

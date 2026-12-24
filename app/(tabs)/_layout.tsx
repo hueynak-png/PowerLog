@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { Tabs } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
@@ -10,9 +11,14 @@ export default function TabLayout() {
   const colorScheme = useColorScheme();
   const themeColors = colorScheme === 'dark' ? darkColors : lightColors;
 
+  const renderTabBar = useCallback(
+    (props: React.ComponentProps<typeof GlassTabBar>) => <GlassTabBar {...props} />,
+    [],
+  );
+
   return (
     <Tabs
-      tabBar={(props) => <GlassTabBar {...props} />}
+      tabBar={renderTabBar}
       screenOptions={{
         sceneStyle: { backgroundColor: 'transparent' },
         headerStyle: {

@@ -203,8 +203,8 @@ export function WorkoutRecordingScreen() {
         setRestBannerVisible(true);
         Animated.timing(restBannerAnim, {
           toValue: 1,
-          duration: 240,
-          easing: Easing.bezier(0.22, 1, 0.36, 1),
+          duration: 380,
+          easing: Easing.bezier(0.32, 0.72, 0, 1),
           useNativeDriver: true,
         }).start();
       }
@@ -217,14 +217,14 @@ export function WorkoutRecordingScreen() {
         if (!isWeb) {
           Animated.timing(restBannerAnim, {
             toValue: 0,
-            duration: 200,
-            easing: Easing.in(Easing.quad),
+            duration: 300,
+            easing: Easing.bezier(0.32, 0.72, 0, 1),
             useNativeDriver: true,
           }).start();
         }
         unmountTimer = setTimeout(() => {
           setRestBannerMounted(false);
-        }, 230);
+        }, 330);
       }
     }
 
@@ -475,7 +475,7 @@ export function WorkoutRecordingScreen() {
         overflow: 'hidden',
         transition: reducedMotion
           ? 'none'
-          : `max-height 240ms ${MOTION_EASE.smooth}, opacity 200ms ease, transform 220ms ${MOTION_EASE.smooth}, margin-top 220ms ease`,
+          : `max-height 380ms ${MOTION_EASE.smooth}, opacity 300ms ${MOTION_EASE.smooth}, transform 360ms ${MOTION_EASE.smooth}, margin-top 360ms ${MOTION_EASE.smooth}`,
       } as unknown as ViewStyle)
     : undefined;
 

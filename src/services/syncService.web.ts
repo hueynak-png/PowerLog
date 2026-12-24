@@ -1,7 +1,14 @@
 import { Platform } from 'react-native';
 
+import {
+  getScopedLocalStorageItem,
+  scopedStorageKey,
+  setScopedLocalStorageItem,
+} from '@/src/lib/storageNamespace';
+
 const LEGACY_CONFIG_KEY = 'powerlog-sync-config';
 const STATUS_KEY = 'ironbase-web-backup-status-v1';
+const WEB_CLIENT_ID_KEY = 'ironbase-web-client-id-v1';
 const API_BASE = '/api/sync';
 
 export interface SyncConfig { baseUrl: string; recoveryKey: string; clientId: string }
@@ -9,6 +16,21 @@ export interface RemoteSnapshotMeta {
   id: string; createdAt: string; sizeBytes: number; sha256: string; schemaVersion: number;
   appVersion?: string; platform?: string; clientId?: string;
 }
+export interface UploadSnapshotOptions {
+  expectedSha256?: string | null;
+  force?: boolean;
+}
+export class SyncConflictError extends Error {
+  readonly latestSnapshot: RemoteSnapshotMeta | null;
+
+  constructor(message: string, latestSnapshot: RemoteSnapshotMeta | null = null) {
+    super(message);
+    this.name = 'SyncConflictError';
+    this.latestSnapshot = latestSnapshot;
+  }
+}
+export const isSyncConflictError = (error: unknown): error is SyncConflictError =>
+  error instanceof SyncConflictError || (error instanceof Error && error.name === 'SyncConflictError');
 interface SyncStatusResponse { syncId: string; createdAt: string; latestSnapshot: RemoteSnapshotMeta | null }
 export type CloudBackupState = 'checking' | 'synced' | 'pending' | 'uploading' | 'offline' | 'remote-update' | 'conflict' | 'needs-choice' | 'initial-backup-required' | 'unavailable' | 'error' | 'idle';
 export interface SyncStatusMeta {
@@ -18,22 +40,109 @@ export interface SyncStatusMeta {
 }
 
 const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((listener) => listener());
-const readStatus = (): SyncStatusMeta => {
-  if (typeof window === 'undefined') return {};
-  try { return JSON.parse(window.localStorage.getItem(STATUS_KEY) ?? '{}') as SyncStatusMeta; } catch { return {}; }
+const notifyListeners = () => listeners.forEach((listener) => listener());
+
+let loadedStatusKey: string | null = null;
+let syncStatus: SyncStatusMeta = {};
+
+const ensureStatusLoaded = () => {
+  const activeKey = scopedStorageKey(STATUS_KEY);
+  if (loadedStatusKey === activeKey) return;
+
+  const raw = getScopedLocalStorageItem(STATUS_KEY);
+  try {
+    syncStatus = raw ? JSON.parse(raw) as SyncStatusMeta : {};
+  } catch {
+    syncStatus = {};
+  }
+  loadedStatusKey = activeKey;
 };
-let syncStatus = readStatus();
+
 const saveStatus = () => {
-  try { window.localStorage.setItem(STATUS_KEY, JSON.stringify(syncStatus)); } catch { /* status is best effort */ }
-  emit();
+  try {
+    setScopedLocalStorageItem(STATUS_KEY, JSON.stringify(syncStatus));
+  } catch {
+    /* status is best effort */
+  }
+  notifyListeners();
 };
-const setStatus = (updates: Partial<SyncStatusMeta>) => { syncStatus = { ...syncStatus, ...updates }; saveStatus(); };
+const setStatus = (updates: Partial<SyncStatusMeta>) => {
+  ensureStatusLoaded();
+  syncStatus = { ...syncStatus, ...updates };
+  saveStatus();
+};
 
 // Old Web-only configuration may contain a Recovery Key. Remove it without reading or reusing it.
 if (typeof window !== 'undefined') {
   try { window.localStorage.removeItem(LEGACY_CONFIG_KEY); } catch { /* ignore */ }
 }
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    const activeKey = scopedStorageKey(STATUS_KEY);
+    if (event.key !== activeKey) return;
+
+    try {
+      syncStatus = event.newValue ? JSON.parse(event.newValue) as SyncStatusMeta : {};
+    } catch {
+      syncStatus = {};
+    }
+    loadedStatusKey = activeKey;
+    notifyListeners();
+  });
+}
+
+let cachedWebClientId: string | null = null;
+
+const generateWebClientId = (): string => {
+  const cryptoApi = typeof globalThis !== 'undefined'
+    ? (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+    : undefined;
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    try {
+      return cryptoApi.randomUUID();
+    } catch {
+      /* fall through to random hex */
+    }
+  }
+
+  let fallback = '';
+  for (let i = 0; i < 32; i += 1) {
+    fallback += Math.floor(Math.random() * 16).toString(16);
+  }
+  return fallback;
+};
+
+const getWebClientId = (): string => {
+  if (cachedWebClientId) return cachedWebClientId;
+
+  let existing: string | null = null;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      existing = window.localStorage.getItem(WEB_CLIENT_ID_KEY);
+    } catch {
+      existing = null;
+    }
+  }
+
+  if (existing && existing.trim()) {
+    cachedWebClientId = existing;
+    return cachedWebClientId;
+  }
+
+  const generated = generateWebClientId();
+  cachedWebClientId = generated;
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(WEB_CLIENT_ID_KEY, generated);
+    } catch {
+      /* best effort */
+    }
+  }
+
+  return generated;
+};
 
 export const subscribeToSyncStatus = (listener: () => void): (() => void) => {
   listeners.add(listener);
@@ -41,8 +150,14 @@ export const subscribeToSyncStatus = (listener: () => void): (() => void) => {
 };
 export const configureSync = (_baseUrl: string, _recoveryKey: string) => undefined;
 export const getSyncConfig = (): SyncConfig => ({ baseUrl: '', recoveryKey: '', clientId: '' });
-export const isSyncConfigured = (): boolean => syncStatus.state !== 'unavailable';
-export const getLocalSyncStatus = (): SyncStatusMeta => syncStatus;
+export const isSyncConfigured = (): boolean => {
+  ensureStatusLoaded();
+  return syncStatus.state !== 'unavailable';
+};
+export const getLocalSyncStatus = (): SyncStatusMeta => {
+  ensureStatusLoaded();
+  return syncStatus;
+};
 export const createRecoveryKey = async (): Promise<never> => { throw new Error('Cloud backup is configured by the server.'); };
 
 const readJsonResponse = async <T>(response: Response): Promise<T> => {
@@ -75,17 +190,42 @@ export const getLatestSnapshotMeta = async (): Promise<RemoteSnapshotMeta | null
   setStatus({ lastCheckAt: new Date().toISOString(), latestSnapshot: meta });
   return meta;
 };
-export const uploadSnapshot = async (bytes: Uint8Array, meta: { sha256: string; schemaVersion: number; appVersion?: string; platform?: string }, mode: 'manual' | 'auto' = 'manual'): Promise<RemoteSnapshotMeta> => {
+export const uploadSnapshot = async (
+  bytes: Uint8Array,
+  meta: { sha256: string; schemaVersion: number; appVersion?: string; platform?: string },
+  mode: 'manual' | 'auto' = 'manual',
+  options?: UploadSnapshotOptions
+): Promise<RemoteSnapshotMeta> => {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/octet-stream',
+    'X-PowerLog-App-Version': meta.appVersion ?? '1.0.0',
+    'X-PowerLog-Platform': meta.platform ?? Platform.OS,
+    'X-PowerLog-Schema-Version': String(meta.schemaVersion),
+    'X-PowerLog-Snapshot-Sha256': meta.sha256,
+    'X-PowerLog-Client-Id': getWebClientId(),
+  };
+  const expectedSha256 = options?.expectedSha256?.trim();
+  if (!options?.force && expectedSha256) {
+    headers['X-PowerLog-Expected-Sha256'] = expectedSha256;
+  }
+
   const response = await fetch(`${API_BASE}/snapshot/latest`, {
     method: 'POST', credentials: 'same-origin', body: bytes,
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'X-PowerLog-App-Version': meta.appVersion ?? '1.0.0',
-      'X-PowerLog-Platform': meta.platform ?? Platform.OS,
-      'X-PowerLog-Schema-Version': String(meta.schemaVersion),
-      'X-PowerLog-Snapshot-Sha256': meta.sha256,
-    },
+    headers,
   });
+
+  if (response.status === 409) {
+    const payload = await response.json().catch(() => null) as {
+      error?: string;
+      message?: string;
+      latestSnapshot?: RemoteSnapshotMeta | null;
+    } | null;
+    throw new SyncConflictError(
+      payload?.error ?? payload?.message ?? 'Remote snapshot has changed',
+      payload?.latestSnapshot ?? null
+    );
+  }
+
   const uploaded = await readJsonResponse<RemoteSnapshotMeta>(response);
   const now = new Date().toISOString();
   setStatus({ latestSnapshot: uploaded, lastSyncedSha256: uploaded.sha256.toLowerCase(), lastSyncedAt: now, pending: false, conflict: false, state: 'synced', ...(mode === 'auto' ? { lastAutoUploadAt: now } : { lastManualUploadAt: now }) });

@@ -164,11 +164,18 @@ function TabIcon({
 /**
  * Floating Liquid Glass tab bar (exclusive functional glass layer per Apple HIG).
  * - expo-blur glass on iOS/Android, CSS backdrop-aware blur on web
- * - Smooth sliding active capsule behind tabs
+ * - Smooth sliding active capsule behind tabs (own compositor layer, zero-overshoot curve)
+ * - Backdrop blur decoupled from the sliding pill for 120Hz ProMotion smoothness
+ * - Optimistic pill launch + concurrent navigation transition
  * - Opaque fallback when the OS requests reduced transparency
  * - Safe-area aware, >= 48pt tap targets, WCAG AA label contrast
+ * - iOS 26 style 1:1 finger-draggable Liquid Glass selection capsule on web
  */
-export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
+export const GlassTabBar = React.memo(function GlassTabBar({
+  state,
+  descriptors,
+  navigation,
+}: TabBarProps) {
   const colorScheme = useColorScheme();
   const theme = useThemeColors();
   const insets = useSafeAreaInsets();
@@ -182,7 +189,29 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
   const [reduceTransparency, setReduceTransparency] = React.useState(false);
   const [keyboardFocusKey, setKeyboardFocusKey] = React.useState<string | null>(null);
   const [tabRowWidth, setTabRowWidth] = React.useState(0);
-  const pointerDownRef = React.useRef(false);
+  const [optimisticIndex, setOptimisticIndex] = React.useState<number | null>(null);
+  const lastInputWasKeyboardRef = React.useRef(false);
+
+  // --- Liquid Glass draggable & tap-gliding capsule state (web) ---
+  const [isDraggingPill, setIsDraggingPill] = React.useState(false);
+  const [isGlidingPill, setIsGlidingPill] = React.useState(false);
+  const [dragHoverIndex, setDragHoverIndex] = React.useState<number | null>(null);
+  const glideTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveTransformRef = React.useRef<string | null>(null);
+  const suppressNextClickRef = React.useRef(false);
+  const dragMetaRef = React.useRef({
+    active: false,
+    engaged: false,
+    pointerId: -1,
+    startClientX: 0,
+    lastClientX: 0,
+    rowLeft: 0,
+    slotW: 0,
+    grabOffset: 0,
+    hoverIdx: 0,
+  });
+  const tabRowRef = React.useRef<View | null>(null);
+  const pillRef = React.useRef<View | null>(null);
 
   React.useEffect(() => {
     if (Platform.OS === 'web') {
@@ -241,18 +270,65 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
   const foundActiveIndex = visibleRoutes.findIndex((route) => route.key === focusedKey);
   const activeIndex = foundActiveIndex >= 0 ? foundActiveIndex : 0;
 
-  const nativeSlideAnim = React.useRef(new Animated.Value(activeIndex)).current;
+  // Keep latest navigation/routes in refs so window drag listeners stay stable while
+  // switching tabs live mid-drag.
+  const visibleRoutesRef = React.useRef(visibleRoutes);
+  visibleRoutesRef.current = visibleRoutes;
+  const focusedKeyRef = React.useRef(focusedKey);
+  focusedKeyRef.current = focusedKey;
+  const navigationRef = React.useRef(navigation);
+  navigationRef.current = navigation;
+
+  React.useEffect(() => {
+    return () => {
+      if (glideTimerRef.current) {
+        clearTimeout(glideTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Track whether the most recent user interaction was keyboard vs pointer/touch so
+  // iOS Safari's delayed post-tap `focus` event never draws a keyboard focus ring.
+  React.useEffect(() => {
+    if (!isWeb || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        lastInputWasKeyboardRef.current = true;
+      }
+    };
+    const onPointerInput = () => {
+      lastInputWasKeyboardRef.current = false;
+      setKeyboardFocusKey(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerInput, true);
+    window.addEventListener('touchstart', onPointerInput, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerInput, true);
+      window.removeEventListener('touchstart', onPointerInput, true);
+    };
+  }, [isWeb]);
+
+  // Clear the optimistic pill position as soon as navigation settles.
+  React.useEffect(() => {
+    setOptimisticIndex(null);
+  }, [focusedKey]);
+
+  const displayIndex = dragHoverIndex ?? optimisticIndex ?? activeIndex;
+
+  const nativeSlideAnim = React.useRef(new Animated.Value(displayIndex)).current;
 
   React.useEffect(() => {
     if (isWeb) {
       return;
     }
     if (reducedMotion) {
-      nativeSlideAnim.setValue(activeIndex);
+      nativeSlideAnim.setValue(displayIndex);
       return;
     }
     const anim = Animated.spring(nativeSlideAnim, {
-      toValue: activeIndex,
+      toValue: displayIndex,
       useNativeDriver: true,
       damping: 20,
       stiffness: 240,
@@ -260,7 +336,7 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
     });
     anim.start();
     return () => anim.stop();
-  }, [activeIndex, isWeb, nativeSlideAnim, reducedMotion]);
+  }, [displayIndex, isWeb, nativeSlideAnim, reducedMotion]);
 
   const handleTabRowLayout = React.useCallback((event: LayoutChangeEvent) => {
     const measured = event.nativeEvent.layout.width;
@@ -269,6 +345,208 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
     }
   }, []);
 
+  // --- Web pointer drag handlers (1:1 finger tracking, zero React re-renders per move) ---
+  const handlePointerDown = React.useCallback(
+    (e: any) => {
+      if (!isWeb) {
+        return;
+      }
+      if (!(e.button === 0 || e.pointerType !== 'mouse')) {
+        return;
+      }
+      const rect = (tabRowRef.current as unknown as HTMLElement | null)?.getBoundingClientRect();
+      if (!rect || rect.width <= 0) {
+        return;
+      }
+      const slotW = rect.width / tabCount;
+      const currentVisualIdx = optimisticIndex ?? activeIndex;
+      const pointerInRow = e.clientX - rect.left;
+      const tappedSlot = Math.max(0, Math.min(tabCount - 1, Math.floor(pointerInRow / slotW)));
+      const startedOnActive = tappedSlot === currentVisualIdx;
+      const grabOffset = startedOnActive ? pointerInRow - currentVisualIdx * slotW : slotW / 2;
+      dragMetaRef.current = {
+        active: true,
+        engaged: false,
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        lastClientX: e.clientX,
+        rowLeft: rect.left,
+        slotW,
+        grabOffset,
+        hoverIdx: currentVisualIdx,
+      };
+    },
+    [isWeb, tabCount, optimisticIndex, activeIndex],
+  );
+
+  const handlePointerMove = React.useCallback(
+    (e: any) => {
+      const meta = dragMetaRef.current;
+      if (!meta.active || e.pointerId !== meta.pointerId) {
+        return;
+      }
+
+      if (!meta.engaged) {
+        // Wait until the gesture is clearly a drag so normal taps remain instant taps.
+        if (Math.abs(e.clientX - meta.startClientX) < 6) {
+          return;
+        }
+        meta.engaged = true;
+        suppressNextClickRef.current = true;
+        try {
+          (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
+        } catch {}
+        if (glideTimerRef.current) {
+          clearTimeout(glideTimerRef.current);
+          glideTimerRef.current = null;
+        }
+        setIsGlidingPill(false);
+        setIsDraggingPill(true);
+        triggerHapticSelection();
+        const pillEl = pillRef.current as unknown as HTMLElement | null;
+        if (pillEl) {
+          pillEl.style.transition = 'none';
+        }
+      }
+
+      // Apple edge rubber-band clamping (±5px max cushion so overflow: hidden never clips).
+      const maxX = (tabCount - 1) * meta.slotW;
+      const rawX = e.clientX - meta.rowLeft - meta.grabOffset;
+      let visualX = rawX;
+      if (rawX < 0) {
+        visualX = Math.max(-5, rawX * 0.22);
+      } else if (rawX > maxX) {
+        visualX = Math.min(maxX + 5, maxX + (rawX - maxX) * 0.22);
+      }
+
+      // Subtle velocity-based Liquid Glass micro-stretch.
+      const dx = Math.max(-18, Math.min(18, e.clientX - meta.lastClientX));
+      meta.lastClientX = e.clientX;
+      const scaleX = reducedMotion ? 1 : 1.04 + Math.min(Math.abs(dx) * 0.0035, 0.055);
+      const scaleY = reducedMotion ? 1 : 1.06 - Math.min(Math.abs(dx) * 0.0018, 0.025);
+      const nextTransform = `translate3d(${visualX.toFixed(2)}px, 0, 0) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`;
+      liveTransformRef.current = nextTransform;
+
+      // Directly mutate the DOM for 0-lag 120Hz tracking (no React re-render).
+      const pillEl = pillRef.current as unknown as HTMLElement | null;
+      if (pillEl) {
+        pillEl.style.transition = 'none';
+        pillEl.style.transform = nextTransform;
+      }
+
+      // Per-slot detent feedback + live icon highlight + instant interruptible tab switch
+      // while hovering mid-drag (before releasing the finger).
+      const nextHover = Math.max(0, Math.min(tabCount - 1, Math.round(rawX / meta.slotW)));
+      if (nextHover !== meta.hoverIdx) {
+        meta.hoverIdx = nextHover;
+        triggerHapticSelection();
+        setDragHoverIndex(nextHover);
+
+        const nextRoute = visibleRoutesRef.current[nextHover];
+        if (nextRoute && nextRoute.key !== focusedKeyRef.current) {
+          const nav = navigationRef.current;
+          const event = nav.emit({
+            type: 'tabPress',
+            target: nextRoute.key,
+            canPreventDefault: true,
+          });
+          if (!event.defaultPrevented) {
+            React.startTransition(() => {
+              nav.navigate(nextRoute.name);
+            });
+          }
+        }
+      }
+    },
+    [tabCount, reducedMotion],
+  );
+
+  const finishDrag = React.useCallback(
+    (e: any, cancelled = false) => {
+      const meta = dragMetaRef.current;
+      if (!meta.active) {
+        return;
+      }
+      const wasEngaged = meta.engaged;
+      // Compute final slot from release coordinates when available (catches fast flicks),
+      // and ALWAYS commit the user's dragged tab even if iOS fired pointercancel near the
+      // bottom home indicator once a drag was engaged.
+      let targetIdx = meta.hoverIdx;
+      if (wasEngaged && !cancelled && e && typeof e.clientX === 'number' && e.clientX > 0 && meta.slotW > 0) {
+        const finalRawX = e.clientX - meta.rowLeft - meta.grabOffset;
+        targetIdx = Math.max(0, Math.min(tabCount - 1, Math.round(finalRawX / meta.slotW)));
+      } else if (cancelled && !wasEngaged) {
+        targetIdx = activeIndex;
+      }
+      meta.active = false;
+      meta.engaged = false;
+      try {
+        (e?.currentTarget as HTMLElement | null)?.releasePointerCapture?.(meta.pointerId);
+      } catch {}
+      if (!wasEngaged) {
+        // Never engaged: let the normal Pressable onPress handle the tap cleanly.
+        return;
+      }
+
+      liveTransformRef.current = null;
+
+      const pillEl = pillRef.current as unknown as HTMLElement | null;
+      if (pillEl) {
+        pillEl.style.transition = reducedMotion
+          ? 'none'
+          : `transform 360ms ${MOTION_EASE.smooth}, box-shadow 260ms ${MOTION_EASE.smooth}, background-color 260ms ${MOTION_EASE.smooth}`;
+        pillEl.style.transform = `translate3d(${(targetIdx * meta.slotW).toFixed(2)}px, 0, 0) scale(1, 1)`;
+      }
+
+      setIsDraggingPill(false);
+      setDragHoverIndex(null);
+      setOptimisticIndex(targetIdx);
+
+      const targetRoute = visibleRoutes[targetIdx];
+      if (targetRoute && targetRoute.key !== focusedKey) {
+        const event = navigation.emit({
+          type: 'tabPress',
+          target: targetRoute.key,
+          canPreventDefault: true,
+        });
+        if (!event.defaultPrevented) {
+          navigation.navigate(targetRoute.name);
+        }
+      }
+
+      // Ignore the trailing synthetic click right after pointerup; later taps work immediately.
+      setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 80);
+    },
+    [activeIndex, tabCount, reducedMotion, visibleRoutes, focusedKey, navigation],
+  );
+
+  // Window-level pointer tracking + non-passive touchmove guard so iOS Safari never
+  // hijacks horizontal Dock scrubbing into scroll or fires pointercancel mid-drag.
+  React.useEffect(() => {
+    if (!isWeb || typeof window === 'undefined') return;
+    const onMove = (e: PointerEvent) => handlePointerMove(e);
+    const onUp = (e: PointerEvent) => finishDrag(e, false);
+    const onCancel = (e: PointerEvent) => finishDrag(e, true);
+    const onTouchMove = (e: TouchEvent) => {
+      if (dragMetaRef.current.active && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    const rowEl = tabRowRef.current as unknown as HTMLElement | null;
+    rowEl?.addEventListener('touchmove', onTouchMove, { passive: false });
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      rowEl?.removeEventListener('touchmove', onTouchMove);
+    };
+  }, [isWeb, handlePointerMove, finishDrag]);
+
   const bottomOffset = insets.bottom > 0 ? Math.max(insets.bottom - 12, 16) : 12;
 
   const fadeGradient = isDark
@@ -276,31 +554,74 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
     : 'linear-gradient(to top, rgba(245,246,250,0.90) 0%, rgba(245,246,250,0.50) 42%, rgba(245,246,250,0) 100%)';
 
   const activeBackground = isDark
-    ? 'rgba(96, 165, 250, 0.16)'
-    : 'rgba(29, 78, 216, 0.10)';
+    ? 'rgba(96, 165, 250, 0.18)'
+    : 'rgba(219, 234, 254, 0.56)';
+  const isLensElevated = isDraggingPill || isGlidingPill;
 
   const glassSurfaceBg = reduceTransparency ? theme.surface : theme.tabBar;
 
+  // Crisp Liquid Glass shell (border + shadow stay on the container; blur/background
+  // live on a dedicated backdrop layer so the sliding pill never re-rasterizes blur).
   const webCapsuleStyle = isWeb
     ? ({
-        ...(reduceTransparency
-          ? {}
-          : {
-              backdropFilter: 'blur(24px) saturate(180%)',
-              WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-            }),
         boxShadow: isDark
           ? '0 14px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
           : '0 12px 34px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
       } as any)
     : null;
 
+  const webBackdropFilterStyle =
+    isWeb && !reduceTransparency
+      ? ({
+          backdropFilter: 'blur(24px) saturate(180%)',
+          WebkitBackdropFilter: 'blur(24px) saturate(180%)',
+        } as any)
+      : null;
+
+  const webBackdropLayerTransform = isWeb
+    ? ({ transform: 'translate3d(0, 0, 0)' } as any)
+    : null;
+
+  const webRootStyle = isWeb
+    ? ({ contain: 'layout style', transform: 'translate3d(0, 0, 0)' } as any)
+    : null;
+
+  const webShadowWrapperStyle = isWeb
+    ? ({
+        contain: 'layout style',
+        transform: 'translate3d(0, 0, 0)',
+        // Promote the dock shell to its own compositing layer, isolated from page
+        // scroll / accordion layout above it.
+        willChange: 'transform',
+      } as any)
+    : null;
+
+  const webGlassIsolationStyle = isWeb ? ({ isolation: 'isolate' } as any) : null;
+
   const tabSlotWidth = tabRowWidth > 0 ? tabRowWidth / tabCount : 0;
+
+  const webTabRowInteractionStyle = isWeb
+    ? ({
+        touchAction: 'none',
+        userSelect: 'none',
+        WebkitUserSelect: 'none',
+      } as any)
+    : null;
+
+  const webTabRowPointerProps = isWeb
+    ? ({
+        onPointerDown: handlePointerDown,
+      } as any)
+    : {};
 
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.root, { height: bottomOffset + (hasActiveWorkout ? 138 : 78) }]}
+      style={[
+        styles.root,
+        webRootStyle,
+        { height: bottomOffset + (hasActiveWorkout ? 138 : 78) },
+      ]}
     >
       {/* Bottom scroll-edge fade so content dissolves under the floating pill */}
       <View
@@ -321,6 +642,7 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
         pointerEvents="box-none"
         style={[
           styles.shadowWrapper,
+          webShadowWrapperStyle,
           {
             bottom: bottomOffset,
             shadowColor: isDark ? '#000000' : '#0B1020',
@@ -331,36 +653,75 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
         <View
           style={[
             styles.glass,
+            webGlassIsolationStyle,
             {
-              backgroundColor: glassSurfaceBg,
               borderColor: theme.tabBarBorder,
             },
             webCapsuleStyle,
           ]}
         >
-          {!reduceTransparency && !isWeb ? (
-            <BlurView
-              intensity={70}
-              tint={isDark ? 'dark' : 'light'}
-              style={StyleSheet.absoluteFill}
-              pointerEvents="none"
-            />
-          ) : null}
+          {/* Dedicated backdrop layer: owns background tint + blur, decoupled from
+              the sliding pill so Safari/WebKit never re-blurs on pill movement. */}
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              styles.glassBackdropLayer,
+              { backgroundColor: glassSurfaceBg },
+              webBackdropLayerTransform,
+              webBackdropFilterStyle,
+            ]}
+          >
+            {!reduceTransparency && !isWeb ? (
+              <BlurView
+                intensity={70}
+                tint={isDark ? 'dark' : 'light'}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
+            ) : null}
+          </View>
 
-          <View style={styles.tabRow} onLayout={handleTabRowLayout}>
+          <View
+            ref={tabRowRef}
+            style={[styles.tabRow, webTabRowInteractionStyle]}
+            onLayout={handleTabRowLayout}
+            {...webTabRowPointerProps}
+          >
             {/* Sliding active pill capsule behind the tabs */}
             {isWeb ? (
               <View
+                ref={pillRef}
                 pointerEvents="none"
                 style={[
                   styles.activePill,
                   {
-                    backgroundColor: activeBackground,
-                    width: `${100 / tabCount}%`,
-                    transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
-                    transition: reducedMotion
-                      ? 'none'
-                      : `transform ${MOTION_DURATION.sheet}ms ${MOTION_EASE.spring}`,
+                    backgroundColor: isLensElevated
+                      ? isDark
+                        ? 'rgba(147, 197, 253, 0.24)'
+                        : 'rgba(219, 234, 254, 0.78)'
+                      : activeBackground,
+                    boxShadow: isLensElevated
+                      ? isDark
+                        ? '0 6px 20px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 0 0 1px rgba(147, 197, 253, 0.36)'
+                        : '0 6px 18px rgba(29, 78, 216, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 0 0 1px rgba(29, 78, 216, 0.18)'
+                      : isDark
+                        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 1px rgba(147, 197, 253, 0.16)'
+                        : 'inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 8px rgba(29, 78, 216, 0.08), 0 0 0 1px rgba(29, 78, 216, 0.10)',
+                    width: tabSlotWidth > 0 ? tabSlotWidth : `${100 / tabCount}%`,
+                    transform:
+                      isDraggingPill && liveTransformRef.current
+                        ? liveTransformRef.current
+                        : tabSlotWidth > 0
+                          ? `translate3d(${displayIndex * tabSlotWidth}px, 0, 0) scale(${isGlidingPill && !reducedMotion ? '1.04, 1.06' : '1, 1'})`
+                          : `translate3d(${displayIndex * 100}%, 0, 0) scale(${isGlidingPill && !reducedMotion ? '1.04, 1.06' : '1, 1'})`,
+                    transition:
+                      reducedMotion || isDraggingPill
+                        ? 'none'
+                        : `transform 360ms ${MOTION_EASE.smooth}, box-shadow 260ms ${MOTION_EASE.smooth}, background-color 260ms ${MOTION_EASE.smooth}`,
+                    willChange: 'transform',
+                    backfaceVisibility: 'hidden',
+                    WebkitBackfaceVisibility: 'hidden',
                   } as any,
                 ]}
               />
@@ -387,21 +748,53 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
 
             {visibleRoutes.map((route) => {
               const options = descriptors[route.key]?.options ?? {};
-              const isFocused = focusedKey === route.key;
-              const color = isFocused ? theme.primary : theme.textTertiary;
+              const isVisualFocused =
+                dragHoverIndex !== null
+                  ? visibleRoutes[dragHoverIndex]?.key === route.key
+                  : optimisticIndex !== null
+                    ? visibleRoutes[optimisticIndex]?.key === route.key
+                    : focusedKey === route.key;
+              const color = isVisualFocused ? theme.primary : theme.textTertiary;
               const label = options.title ?? route.name;
               const showKeyboardFocus = isWeb && keyboardFocusKey === route.key;
 
               const onPress = () => {
+                if (suppressNextClickRef.current) {
+                  return;
+                }
+                const targetIdx = visibleRoutes.findIndex((r) => r.key === route.key);
                 const event = navigation.emit({
                   type: 'tabPress',
                   target: route.key,
                   canPreventDefault: true,
                 });
 
-                if (!isFocused && !event.defaultPrevented) {
+                if (!isVisualFocused && !event.defaultPrevented) {
                   triggerHapticSelection();
-                  navigation.navigate(route.name);
+                  if (targetIdx >= 0) {
+                    setOptimisticIndex(targetIdx);
+                  }
+                  if (isWeb && !reducedMotion) {
+                    if (glideTimerRef.current) {
+                      clearTimeout(glideTimerRef.current);
+                    }
+                    setIsGlidingPill(true);
+                    glideTimerRef.current = setTimeout(() => {
+                      glideTimerRef.current = null;
+                      setIsGlidingPill(false);
+                    }, 300);
+                  }
+                  if (isWeb && typeof requestAnimationFrame === 'function') {
+                    requestAnimationFrame(() => {
+                      React.startTransition(() => {
+                        navigation.navigate(route.name);
+                      });
+                    });
+                  } else {
+                    React.startTransition(() => {
+                      navigation.navigate(route.name);
+                    });
+                  }
                 }
               };
 
@@ -410,33 +803,30 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
                   key={route.key}
                   onPress={onPress}
                   onPressIn={() => {
-                    pointerDownRef.current = true;
+                    lastInputWasKeyboardRef.current = false;
                     setKeyboardFocusKey((current) => (current === route.key ? null : current));
                   }}
-                  onPressOut={() => {
-                    pointerDownRef.current = false;
-                  }}
                   onFocus={() => {
-                    if (isWeb && !pointerDownRef.current) {
+                    if (isWeb && lastInputWasKeyboardRef.current) {
                       setKeyboardFocusKey(route.key);
                     }
                   }}
                   onBlur={() =>
                     setKeyboardFocusKey((current) => (current === route.key ? null : current))
                   }
-                  style={({ pressed }) => [
+                  style={() => [
                     styles.tabItem,
                     isWeb
                       ? ({
                           outlineStyle: 'none',
                           outlineWidth: 0,
                           cursor: 'pointer',
-                          transition: reducedMotion
-                            ? 'none'
-                            : `transform ${MOTION_DURATION.press}ms ${MOTION_EASE.spring}, opacity ${MOTION_DURATION.press}ms ease`,
+                          touchAction: 'none',
+                          userSelect: 'none',
+                          WebkitUserSelect: 'none',
+                          WebkitTapHighlightColor: 'transparent',
                         } as any)
                       : null,
-                    pressed ? styles.tabItemPressed : null,
                     showKeyboardFocus
                       ? ({
                           boxShadow: `0 0 0 2px ${
@@ -447,7 +837,7 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
                   ]}
                   accessibilityRole="tab"
                   accessibilityLabel={label}
-                  accessibilityState={{ selected: isFocused }}
+                  accessibilityState={{ selected: isVisualFocused }}
                   testID={`tab-${route.name}`}
                   {...(isWeb ? { tabIndex: 0 } : {})}
                 >
@@ -456,17 +846,17 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
                       styles.iconWrapper,
                       isWeb
                         ? ({
-                            transform: isFocused && !reducedMotion ? 'scale(1.08)' : 'scale(1)',
+                            transform: isVisualFocused && !reducedMotion ? 'scale(1.08)' : 'scale(1)',
                             transition: reducedMotion
                               ? 'none'
-                              : `transform 240ms ${MOTION_EASE.spring}`,
+                              : `transform 360ms ${MOTION_EASE.smooth}`,
                           } as any)
-                        : isFocused && !reducedMotion
+                        : isVisualFocused && !reducedMotion
                           ? { transform: [{ scale: 1.08 }] }
                           : null,
                     ]}
                   >
-                    <TabIcon name={route.name} color={color} focused={isFocused} />
+                    <TabIcon name={route.name} color={color} focused={isVisualFocused} />
                   </View>
                   {options.title ? (
                     <Text style={[styles.label, { color }]} numberOfLines={1}>
@@ -481,7 +871,7 @@ export function GlassTabBar({ state, descriptors, navigation }: TabBarProps) {
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   root: {
@@ -512,6 +902,9 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderWidth: 1,
     overflow: 'hidden',
+  },
+  glassBackdropLayer: {
+    borderRadius: 999,
   },
   tabRow: {
     flex: 1,

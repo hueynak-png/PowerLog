@@ -7,11 +7,16 @@ import {
 } from '@/src/db/database';
 import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
 import { validateDatabaseSnapshot } from '@/src/db/snapshot';
+import { getActiveUserId, scopedStorageKey } from '@/src/lib/storageNamespace';
 
 const IDB_NAME = 'PowerLogStorage';
 const IDB_STORE = 'databases';
-const CURRENT_DB_KEY = 'powerlog-db';
-const BACKUP_KEY_PREFIX = 'powerlog-db-backup-';
+
+const getCurrentDbKey = (): string =>
+  scopedStorageKey('powerlog-db', getActiveUserId());
+
+const getBackupKeyPrefix = (): string =>
+  `${scopedStorageKey('powerlog-db-backup', getActiveUserId())}-`;
 
 export interface DatabaseSnapshotMeta {
   sizeBytes: number;
@@ -97,6 +102,7 @@ function loadFromIndexedDB(key: string): Promise<Uint8Array | null> {
 
 export async function listBackupKeys(): Promise<string[]> {
   assertWeb();
+  const backupKeyPrefix = getBackupKeyPrefix();
   const idb = await openIndexedDB('readonly');
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -107,7 +113,7 @@ export async function listBackupKeys(): Promise<string[]> {
     req.onsuccess = () => {
       settled = true;
       const keys = (req.result as string[]).filter((k) =>
-        k.startsWith(BACKUP_KEY_PREFIX),
+        k.startsWith(backupKeyPrefix),
       );
       keys.sort((a, b) => b.localeCompare(a));
       resolve(keys);
@@ -133,7 +139,7 @@ export async function getBackupMeta(
   const bytes = await loadFromIndexedDB(key);
   if (!bytes) return null;
 
-  const createdAt = key.replace(BACKUP_KEY_PREFIX, '');
+  const createdAt = key.replace(getBackupKeyPrefix(), '');
   return { createdAt, ...(await getSnapshotMeta(bytes)) };
 }
 
@@ -150,7 +156,7 @@ export async function restoreFromBackup(
   // pre-restore backup so a corrupt/incompatible file cannot clobber state.
   await validateDatabaseSnapshot(bytes, CURRENT_SCHEMA_VERSION);
 
-  const originalBytes = await loadFromIndexedDB(CURRENT_DB_KEY);
+  const originalBytes = await loadFromIndexedDB(getCurrentDbKey());
   const { backupId } = await createDatabaseSnapshotBackup();
 
   try {
@@ -177,7 +183,7 @@ export async function restoreFromBackup(
 
 export async function countCompletedWorkouts(): Promise<number> {
   if (Platform.OS !== 'web') return 0;
-  const bytes = await loadFromIndexedDB(CURRENT_DB_KEY);
+  const bytes = await loadFromIndexedDB(getCurrentDbKey());
   if (!bytes) return 0;
 
   const SQL = await initSqlJs(getSqlJsConfig());
@@ -194,7 +200,7 @@ export async function countCompletedWorkouts(): Promise<number> {
 
 export async function getCurrentDbMeta(): Promise<DatabaseSnapshotMeta | null> {
   assertWeb();
-  const bytes = await loadFromIndexedDB(CURRENT_DB_KEY);
+  const bytes = await loadFromIndexedDB(getCurrentDbKey());
   if (!bytes) return null;
 
   return getSnapshotMeta(bytes);

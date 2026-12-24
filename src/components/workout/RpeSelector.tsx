@@ -25,7 +25,7 @@ export function RpeSelector({ value, onChange, required }: RpeSelectorProps) {
     ? ({
         transition: reducedMotion
           ? 'none'
-          : `background-color 160ms ${MOTION_EASE.smooth}, border-color 160ms ${MOTION_EASE.smooth}, transform 160ms ${MOTION_EASE.spring}`,
+          : `background-color 240ms ${MOTION_EASE.smooth}, border-color 240ms ${MOTION_EASE.smooth}, transform 240ms ${MOTION_EASE.spring}`,
         cursor: 'pointer',
         userSelect: 'none',
         outlineStyle: 'none',

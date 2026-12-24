@@ -261,7 +261,7 @@ export function SetInput({
     ? ({
         transition: reducedMotion
           ? 'none'
-          : `background-color 200ms ${MOTION_EASE.smooth}, border-color 200ms ${MOTION_EASE.smooth}, box-shadow 220ms ${MOTION_EASE.smooth}, opacity 200ms ease`,
+          : `background-color 300ms ${MOTION_EASE.smooth}, border-color 300ms ${MOTION_EASE.smooth}, box-shadow 340ms ${MOTION_EASE.smooth}, opacity 260ms ease`,
         ...(isSpotlight
           ? {
               boxShadow: isDark
@@ -276,14 +276,14 @@ export function SetInput({
     ? ({
         transition: reducedMotion
           ? 'none'
-          : `transform 220ms ${MOTION_EASE.spring}, background-color 180ms ease, border-color 180ms ease`,
+          : `transform 280ms ${MOTION_EASE.spring}, background-color 240ms ${MOTION_EASE.smooth}, border-color 240ms ${MOTION_EASE.smooth}`,
         transform: checkPopping ? 'scale(1.14)' : 'scale(1)',
       } as unknown as ViewStyle)
     : undefined;
 
   const webFooterStyle: ViewStyle | undefined = isWeb
     ? ({
-        animation: reducedMotion ? 'none' : `ironbaseTabEnter 200ms ${MOTION_EASE.smooth} both`,
+        animation: reducedMotion ? 'none' : `ironbaseTabEnter 300ms ${MOTION_EASE.smooth} both`,
       } as unknown as ViewStyle)
     : undefined;
 

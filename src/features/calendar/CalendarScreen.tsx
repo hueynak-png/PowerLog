@@ -125,8 +125,8 @@ function MonthGridTransition({ direction, reducedMotion, children }: MonthGridTr
     anim.setValue(0);
     const animation = Animated.timing(anim, {
       toValue: 1,
-      duration: 180,
-      easing: Easing.out(Easing.cubic),
+      duration: 300,
+      easing: Easing.bezier(0.32, 0.72, 0, 1),
       useNativeDriver: true,
     });
     animation.start();
@@ -140,7 +140,7 @@ function MonthGridTransition({ direction, reducedMotion, children }: MonthGridTr
           opacity: entered ? 1 : 0,
           transform: entered ? 'translate3d(0, 0, 0)' : `translate3d(${startOffset}px, 0, 0)`,
           transition: entered
-            ? `transform 180ms ${MOTION_EASE.smooth}, opacity 180ms ease`
+            ? `transform 300ms ${MOTION_EASE.smooth}, opacity 280ms ${MOTION_EASE.smooth}`
             : 'none',
         } as unknown as ViewStyle)
       : undefined;
@@ -608,7 +608,7 @@ export function CalendarScreen() {
           transform: isHighlighted ? 'scale(1.04)' : 'scale(1)',
           transition: reducedMotion
             ? 'none'
-            : `transform 180ms ${MOTION_EASE.smooth}, background-color 180ms ease, border-color 180ms ease`,
+            : `transform 260ms ${MOTION_EASE.smooth}, background-color 260ms ${MOTION_EASE.smooth}, border-color 260ms ${MOTION_EASE.smooth}`,
         } as unknown as ViewStyle)
       : undefined;
 

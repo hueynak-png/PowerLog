@@ -6,7 +6,7 @@ import { seedPrograms } from './seedPrograms';
 import { formatLocalDate, getWeekStart, parseLocalDate } from '@/src/lib/date';
 import { scheduleProgramFromDate, setRestDay } from '@/src/repositories/programRepository';
 
-export const CURRENT_SCHEMA_VERSION = 15;
+export const CURRENT_SCHEMA_VERSION = 17;
 
 const ensureColumn = async (db: PowerLogDatabase, tableName: string, columnName: string, alterSql: string): Promise<void> => {
   const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${tableName})`);
@@ -132,6 +132,14 @@ CREATE TABLE IF NOT EXISTS schema_version (
   await ensureColumn(db, 'planned_sets', 'adjustment_reason', 'ALTER TABLE planned_sets ADD COLUMN adjustment_reason TEXT');
   await ensureColumn(db, 'planned_sets', 'adjustment_source', 'ALTER TABLE planned_sets ADD COLUMN adjustment_source TEXT');
   await ensureColumn(db, 'planned_sets', 'adjustment_created_at', 'ALTER TABLE planned_sets ADD COLUMN adjustment_created_at TEXT');
+  await ensureColumn(db, 'profile', 'protein_target_grams', 'ALTER TABLE profile ADD COLUMN protein_target_grams REAL');
+  await ensureColumn(db, 'profile', 'calorie_target', 'ALTER TABLE profile ADD COLUMN calorie_target INTEGER');
+  await ensureColumn(db, 'nutrition_entries', 'food_items_json', "ALTER TABLE nutrition_entries ADD COLUMN food_items_json TEXT NOT NULL DEFAULT '[]'");
+  await ensureColumn(db, 'nutrition_entries', 'total_calories', 'ALTER TABLE nutrition_entries ADD COLUMN total_calories INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'nutrition_entries', 'total_protein', 'ALTER TABLE nutrition_entries ADD COLUMN total_protein REAL NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'nutrition_entries', 'total_carbs', 'ALTER TABLE nutrition_entries ADD COLUMN total_carbs REAL NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'nutrition_entries', 'total_fat', 'ALTER TABLE nutrition_entries ADD COLUMN total_fat REAL NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'nutrition_entries', 'updated_at', 'ALTER TABLE nutrition_entries ADD COLUMN updated_at TEXT');
 
   // Performance indexes on frequently-queried FK columns
   await db.execAsync(`
@@ -141,6 +149,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
     CREATE INDEX IF NOT EXISTS idx_exercises_family ON exercises(lift_family);
     CREATE INDEX IF NOT EXISTS idx_exercises_role ON exercises(role);
     CREATE INDEX IF NOT EXISTS idx_bodyweight_date ON bodyweight_entries(date);
+    CREATE INDEX IF NOT EXISTS idx_nutrition_date ON nutrition_entries(date);
+    CREATE INDEX IF NOT EXISTS idx_nutrition_presets_updated ON nutrition_presets(updated_at);
   `);
 
   // ---------------------------------------------------------------------------

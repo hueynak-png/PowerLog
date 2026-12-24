@@ -1,6 +1,8 @@
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { Platform, Text } from 'react-native';
 
+import { useAuthStore } from '@/src/stores/useAuthStore';
+
 let WebAccessGate: typeof import('./WebAccessGate').WebAccessGate;
 
 const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -17,6 +19,10 @@ describe('WebAccessGate (Cloudflare Access)', () => {
     WebAccessGate = require('./WebAccessGate').WebAccessGate;
   });
 
+  beforeEach(() => {
+    useAuthStore.getState().clearAuthSession();
+  });
+
   afterAll(() => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatformOS });
     global.fetch = originalFetch;
@@ -24,7 +30,13 @@ describe('WebAccessGate (Cloudflare Access)', () => {
 
   it('mounts protected children immediately when Cloudflare Access session is valid', async () => {
     global.fetch = jest.fn().mockResolvedValue(
-      jsonResponse({ authenticated: true, email: 'hueynak@gmail.com', authMode: 'cloudflare-access' }),
+      jsonResponse({
+        authenticated: true,
+        userId: 'user-colleague-1',
+        email: 'colleague@example.com',
+        role: 'member',
+        authMode: 'cloudflare-access',
+      }),
     );
 
     const screen = render(
@@ -34,6 +46,12 @@ describe('WebAccessGate (Cloudflare Access)', () => {
     );
 
     await waitFor(() => expect(screen.getByText('Unlocked application')).toBeTruthy());
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: true,
+      userId: 'user-colleague-1',
+      email: 'colleague@example.com',
+      role: 'member',
+    });
   });
 
   it('shows one-click Cloudflare login without password input when unauthenticated', async () => {
@@ -42,7 +60,6 @@ describe('WebAccessGate (Cloudflare Access)', () => {
         authenticated: false,
         authMode: 'cloudflare-access',
         reason: 'missing_token',
-        allowedEmail: 'hueynak@gmail.com',
       }),
     );
 
@@ -53,9 +70,10 @@ describe('WebAccessGate (Cloudflare Access)', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('请使用 Cloudflare Access（hueynak@gmail.com）一键登录。')).toBeTruthy();
+      expect(screen.getByText('请使用已授权的邮箱通过 Cloudflare Access 登录。')).toBeTruthy();
       expect(screen.getByRole('button', { name: '使用 Cloudflare 一键登录' })).toBeTruthy();
     });
+    expect(screen.queryByText(/hueynak@gmail\.com/)).toBeNull();
     expect(screen.queryByLabelText('访问密码')).toBeNull();
   });
 
@@ -65,7 +83,6 @@ describe('WebAccessGate (Cloudflare Access)', () => {
         authenticated: false,
         authMode: 'cloudflare-access',
         reason: 'forbidden_email',
-        allowedEmail: 'hueynak@gmail.com',
       }),
     );
 
@@ -76,9 +93,10 @@ describe('WebAccessGate (Cloudflare Access)', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('当前登录账号无访问权限，请使用 hueynak@gmail.com 登录。')).toBeTruthy();
+      expect(screen.getByText('当前登录账号暂无访问权限，请切换已授权账号或联系管理员开通。')).toBeTruthy();
       expect(screen.getByRole('button', { name: '切换 Cloudflare 账号' })).toBeTruthy();
     });
+    expect(screen.queryByText(/hueynak@gmail\.com/)).toBeNull();
   });
 
   it('shows a concise error on 500 and unlocks when re-check succeeds', async () => {

@@ -10,7 +10,9 @@ CREATE TABLE IF NOT EXISTS profile (
   preferred_unit TEXT NOT NULL DEFAULT 'kg',
   default_session_duration INTEGER NOT NULL DEFAULT 90,
   preferred_training_days_per_week INTEGER NOT NULL DEFAULT 4,
-  last_settings_saved_at TEXT
+  last_settings_saved_at TEXT,
+  protein_target_grams REAL,
+  calorie_target INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS maxes (
@@ -114,7 +116,21 @@ CREATE TABLE IF NOT EXISTS nutrition_entries (
   date TEXT NOT NULL,
   status_tags TEXT NOT NULL DEFAULT '[]',
   notes TEXT,
-  ai_tags TEXT
+  ai_tags TEXT,
+  food_items_json TEXT NOT NULL DEFAULT '[]',
+  total_calories INTEGER NOT NULL DEFAULT 0,
+  total_protein REAL NOT NULL DEFAULT 0,
+  total_carbs REAL NOT NULL DEFAULT 0,
+  total_fat REAL NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS nutrition_presets (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  food_items_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS weekly_reviews (

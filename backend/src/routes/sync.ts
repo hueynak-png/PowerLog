@@ -1,11 +1,9 @@
-import { Hono } from 'hono';
 import { z } from 'zod';
 
 import type { Env } from '../index';
+import { jsonResponse } from '../lib/webAuth';
 
-export const syncRoutes = new Hono<{ Bindings: Env }>();
-
-const MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
+export const MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024;
 const MAX_HISTORY_SNAPSHOTS = 10;
 
 const uploadHeadersSchema = z.object({
@@ -22,6 +20,7 @@ export interface SyncKeyRow {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  latest_sha256?: string | null;
 }
 
 interface SnapshotManifestRow {
@@ -37,92 +36,25 @@ interface SnapshotManifestRow {
   client_id: string | null;
 }
 
+export interface UploadSnapshotHeaders {
+  schemaVersion?: string;
+  sha256?: string;
+  expectedSha256?: string;
+  appVersion?: string;
+  platform?: string;
+  clientId?: string;
+}
+
 const textEncoder = new TextEncoder();
-const recoveryKeyAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const toHex = (buffer: ArrayBuffer): string =>
   Array.from(new Uint8Array(buffer))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('');
 
-const sha256Hex = async (input: string | ArrayBuffer): Promise<string> => {
+const sha256Hex = async (input: string | Uint8Array | ArrayBuffer): Promise<string> => {
   const data = typeof input === 'string' ? textEncoder.encode(input) : input;
-  return toHex(await crypto.subtle.digest('SHA-256', data));
-};
-
-const generateRecoveryKey = (): string => {
-  const random = new Uint8Array(16);
-  crypto.getRandomValues(random);
-  const body = Array.from(random)
-    .map((byte) => recoveryKeyAlphabet[byte % recoveryKeyAlphabet.length])
-    .join('')
-    .match(/.{1,4}/g)
-    ?.join('-');
-
-  return `PL-${body ?? crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()}`;
-};
-
-const normalizeRecoveryKey = (key: string): string => key.trim().toUpperCase();
-
-const readRecoveryKey = (authHeader: string | undefined): string | null => {
-  if (!authHeader?.startsWith('Bearer ')) return null;
-  const key = normalizeRecoveryKey(authHeader.slice(7));
-  return key.length > 0 ? key : null;
-};
-
-const readBodyWithLimit = async (request: Request, maxBytes: number): Promise<ArrayBuffer | 'too_large'> => {
-  const contentLength = Number(request.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) return 'too_large';
-
-  if (request.body) {
-    const reader = request.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        return 'too_large';
-      }
-
-      chunks.push(value);
-    }
-
-    const body = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      body.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-
-    return body.buffer;
-  }
-
-  const body = await request.arrayBuffer();
-  if (body.byteLength > maxBytes) return 'too_large';
-  return body;
-};
-
-export const getAuthorizedSyncKey = async (env: Env, authHeader: string | undefined): Promise<SyncKeyRow | null> => {
-  const recoveryKey = readRecoveryKey(authHeader);
-  if (!recoveryKey) return null;
-
-  const keyHash = await sha256Hex(recoveryKey);
-  const row = await env.SYNC_DB.prepare(
-    'SELECT id, key_hash, created_at, last_used_at, revoked_at FROM sync_keys WHERE key_hash = ? AND revoked_at IS NULL',
-  ).bind(keyHash).first<SyncKeyRow>();
-
-  if (!row) return null;
-
-  await env.SYNC_DB.prepare('UPDATE sync_keys SET last_used_at = ? WHERE id = ?')
-    .bind(new Date().toISOString(), row.id)
-    .run();
-
-  return row;
+  return toHex(await crypto.subtle.digest('SHA-256', data as BufferSource));
 };
 
 const latestSnapshotForKey = async (env: Env, syncKeyId: string): Promise<SnapshotManifestRow | null> =>
@@ -130,7 +62,7 @@ const latestSnapshotForKey = async (env: Env, syncKeyId: string): Promise<Snapsh
     `SELECT id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id
      FROM snapshot_manifests
      WHERE sync_key_id = ?
-     ORDER BY created_at DESC
+     ORDER BY created_at DESC, rowid DESC
      LIMIT 1`,
   ).bind(syncKeyId).first<SnapshotManifestRow>();
 
@@ -145,6 +77,21 @@ const toSnapshotMeta = (row: SnapshotManifestRow) => ({
   clientId: row.client_id ?? undefined,
 });
 
+const snapshotDownloadResponse = (row: SnapshotManifestRow, body: ReadableStream | null): Response =>
+  new Response(body, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(row.size_bytes),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-PowerLog-Created-At': row.created_at,
+      'X-PowerLog-Schema-Version': String(row.schema_version),
+      'X-PowerLog-Snapshot-Id': row.id,
+      'X-PowerLog-Snapshot-Sha256': row.sha256,
+    },
+  });
+
 const pruneOldSnapshots = async (
   env: Env,
   syncKeyId: string,
@@ -154,7 +101,7 @@ const pruneOldSnapshots = async (
     const result = await env.SYNC_DB.prepare(
       `SELECT id, r2_key FROM snapshot_manifests
        WHERE sync_key_id = ?
-       ORDER BY created_at DESC
+       ORDER BY created_at DESC, rowid DESC
        LIMIT 100`,
     ).bind(syncKeyId).all<{ id: string; r2_key: string }>();
 
@@ -171,28 +118,17 @@ const pruneOldSnapshots = async (
   }
 };
 
-syncRoutes.post('/create', async (c) => {
-  const recoveryKey = generateRecoveryKey();
-  const keyHash = await sha256Hex(recoveryKey);
-  const syncId = crypto.randomUUID();
-  const createdAt = new Date().toISOString();
+export const getSyncStatusForKey = async (env: Env, syncKeyId: string): Promise<Response> => {
+  const syncKey = await env.SYNC_DB.prepare(
+    'SELECT id, created_at FROM sync_keys WHERE id = ? AND revoked_at IS NULL LIMIT 1',
+  ).bind(syncKeyId).first<{ id: string; created_at: string }>();
 
-  await c.env.SYNC_DB.prepare(
-    'INSERT INTO sync_keys (id, key_hash, created_at) VALUES (?, ?, ?)',
-  ).bind(syncId, keyHash, createdAt).run();
+  if (!syncKey) {
+    return jsonResponse({ error: 'Sync key not found' }, 404);
+  }
 
-  return c.json({
-    success: true,
-    data: { recoveryKey, syncId, createdAt },
-  }, 201);
-});
-
-syncRoutes.get('/status', async (c) => {
-  const syncKey = await getAuthorizedSyncKey(c.env, c.req.header('Authorization'));
-  if (!syncKey) return c.json({ error: 'Invalid recovery key' }, 401);
-
-  const latest = await latestSnapshotForKey(c.env, syncKey.id);
-  return c.json({
+  const latest = await latestSnapshotForKey(env, syncKeyId);
+  return jsonResponse({
     success: true,
     data: {
       syncId: syncKey.id,
@@ -200,114 +136,132 @@ syncRoutes.get('/status', async (c) => {
       latestSnapshot: latest ? toSnapshotMeta(latest) : null,
     },
   });
-});
+};
 
-syncRoutes.get('/snapshot/latest/meta', async (c) => {
-  const syncKey = await getAuthorizedSyncKey(c.env, c.req.header('Authorization'));
-  if (!syncKey) return c.json({ error: 'Invalid recovery key' }, 401);
+export const getLatestSnapshotMetaForKey = async (env: Env, syncKeyId: string): Promise<Response> => {
+  const latest = await latestSnapshotForKey(env, syncKeyId);
+  return jsonResponse({ success: true, data: latest ? toSnapshotMeta(latest) : null });
+};
 
-  const latest = await latestSnapshotForKey(c.env, syncKey.id);
-  return c.json({ success: true, data: latest ? toSnapshotMeta(latest) : null });
-});
-
-syncRoutes.get('/snapshots', async (c) => {
-  const syncKey = await getAuthorizedSyncKey(c.env, c.req.header('Authorization'));
-  if (!syncKey) return c.json({ error: 'Invalid recovery key' }, 401);
-
-  const result = await c.env.SYNC_DB.prepare(
+export const listSnapshotsForKey = async (env: Env, syncKeyId: string): Promise<Response> => {
+  const result = await env.SYNC_DB.prepare(
     `SELECT id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id
      FROM snapshot_manifests
      WHERE sync_key_id = ?
-     ORDER BY created_at DESC
+     ORDER BY created_at DESC, rowid DESC
      LIMIT ?`,
-  ).bind(syncKey.id, MAX_HISTORY_SNAPSHOTS).all<SnapshotManifestRow>();
+  ).bind(syncKeyId, MAX_HISTORY_SNAPSHOTS).all<SnapshotManifestRow>();
 
-  return c.json({ success: true, data: (result.results ?? []).map(toSnapshotMeta) });
-});
+  return jsonResponse({ success: true, data: (result.results ?? []).map(toSnapshotMeta) });
+};
 
-syncRoutes.get('/snapshots/:snapshotId/download', async (c) => {
-  const syncKey = await getAuthorizedSyncKey(c.env, c.req.header('Authorization'));
-  if (!syncKey) return c.json({ error: 'Invalid recovery key' }, 401);
+export const downloadLatestSnapshotForKey = async (env: Env, syncKeyId: string): Promise<Response> => {
+  const latest = await latestSnapshotForKey(env, syncKeyId);
+  if (!latest) return jsonResponse({ error: 'No snapshot found' }, 404);
 
-  const snapshotId = c.req.param('snapshotId');
+  const object = await env.SYNC_SNAPSHOTS.get(latest.r2_key);
+  if (!object) return jsonResponse({ error: 'Snapshot object missing' }, 404);
+
+  return snapshotDownloadResponse(latest, object.body);
+};
+
+export const downloadSnapshotByIdForKey = async (
+  env: Env,
+  syncKeyId: string,
+  snapshotId: string,
+): Promise<Response> => {
   if (!snapshotId || snapshotId.length === 0 || snapshotId.length > 128) {
-    return c.json({ error: 'Invalid snapshot id' }, 400);
+    return jsonResponse({ error: 'Invalid snapshot id' }, 400);
   }
 
-  const row = await c.env.SYNC_DB.prepare(
+  const row = await env.SYNC_DB.prepare(
     `SELECT id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id
      FROM snapshot_manifests
      WHERE id = ? AND sync_key_id = ?
      LIMIT 1`,
-  ).bind(snapshotId, syncKey.id).first<SnapshotManifestRow>();
+  ).bind(snapshotId, syncKeyId).first<SnapshotManifestRow>();
 
-  if (!row) return c.json({ error: 'No snapshot found' }, 404);
+  if (!row) return jsonResponse({ error: 'No snapshot found' }, 404);
 
-  const object = await c.env.SYNC_SNAPSHOTS.get(row.r2_key);
-  if (!object) return c.json({ error: 'Snapshot object missing' }, 404);
+  const object = await env.SYNC_SNAPSHOTS.get(row.r2_key);
+  if (!object) return jsonResponse({ error: 'Snapshot object missing' }, 404);
 
-  return new Response(object.body, {
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': String(row.size_bytes),
-      'Cache-Control': 'no-store',
-      'X-PowerLog-Created-At': row.created_at,
-      'X-PowerLog-Schema-Version': String(row.schema_version),
-      'X-PowerLog-Snapshot-Id': row.id,
-      'X-PowerLog-Snapshot-Sha256': row.sha256,
-    },
-  });
-});
+  return snapshotDownloadResponse(row, object.body);
+};
 
-syncRoutes.post('/snapshot/latest', async (c) => {
-  const syncKey = await getAuthorizedSyncKey(c.env, c.req.header('Authorization'));
-  if (!syncKey) return c.json({ error: 'Invalid recovery key' }, 401);
-
+export const uploadSnapshotForKey = async (
+  env: Env,
+  syncKeyId: string,
+  snapshot: Uint8Array,
+  rawHeaders: UploadSnapshotHeaders,
+): Promise<Response> => {
   const parsedHeaders = uploadHeadersSchema.safeParse({
-    schemaVersion: c.req.header('X-PowerLog-Schema-Version'),
-    sha256: c.req.header('X-PowerLog-Snapshot-Sha256'),
-    appVersion: c.req.header('X-PowerLog-App-Version') ?? undefined,
-    platform: c.req.header('X-PowerLog-Platform') ?? undefined,
-    clientId: c.req.header('X-PowerLog-Client-Id') ?? undefined,
+    schemaVersion: rawHeaders.schemaVersion,
+    sha256: rawHeaders.sha256?.trim().toLowerCase(),
+    appVersion: rawHeaders.appVersion,
+    platform: rawHeaders.platform,
+    clientId: rawHeaders.clientId,
   });
 
   if (!parsedHeaders.success) {
-    return c.json({ error: 'Invalid snapshot metadata', details: parsedHeaders.error.issues }, 400);
+    return jsonResponse({ error: 'Invalid snapshot metadata', details: parsedHeaders.error.issues }, 400);
   }
 
-  const snapshot = await readBodyWithLimit(c.req.raw, MAX_SNAPSHOT_BYTES);
-  if (snapshot === 'too_large') return c.json({ error: 'Snapshot exceeds 25 MB limit' }, 413);
-  if (snapshot.byteLength === 0) return c.json({ error: 'Snapshot body is empty' }, 400);
+  let expectedSha: string | undefined;
+  if (rawHeaders.expectedSha256 !== undefined) {
+    const normalizedExpected = rawHeaders.expectedSha256.trim().toLowerCase();
+    if (normalizedExpected.length > 0) {
+      if (normalizedExpected !== 'none' && !/^[a-f0-9]{64}$/.test(normalizedExpected)) {
+        return jsonResponse({ error: 'Invalid X-PowerLog-Expected-Sha256 header' }, 400);
+      }
+      expectedSha = normalizedExpected;
+    }
+  }
+
+  if (snapshot.byteLength === 0) {
+    return jsonResponse({ error: 'Snapshot body is empty' }, 400);
+  }
+  if (snapshot.byteLength > MAX_SNAPSHOT_BYTES) {
+    return jsonResponse({ error: 'Snapshot exceeds 10 MB limit' }, 413);
+  }
 
   const actualHash = await sha256Hex(snapshot);
   if (actualHash !== parsedHeaders.data.sha256.toLowerCase()) {
-    return c.json({ error: 'Snapshot checksum mismatch' }, 400);
+    return jsonResponse({ error: 'Snapshot checksum mismatch' }, 400);
   }
 
-  const expectedSha = c.req.header('X-PowerLog-Expected-Sha256')?.trim().toLowerCase();
   if (expectedSha === 'none') {
-    const existing = await latestSnapshotForKey(c.env, syncKey.id);
+    const existing = await latestSnapshotForKey(env, syncKeyId);
     if (existing) {
-      return c.json({
+      return jsonResponse({
         error: 'Remote snapshot already exists',
         latestSnapshot: toSnapshotMeta(existing),
       }, 409);
     }
-  } else if (expectedSha && /^[a-f0-9]{64}$/.test(expectedSha)) {
-    const existing = await latestSnapshotForKey(c.env, syncKey.id);
+  } else if (expectedSha) {
+    const existing = await latestSnapshotForKey(env, syncKeyId);
     if (!existing || existing.sha256.toLowerCase() !== expectedSha) {
-      return c.json({
+      return jsonResponse({
         error: 'Remote snapshot has changed',
         latestSnapshot: existing ? toSnapshotMeta(existing) : null,
       }, 409);
     }
   }
 
+  const syncKeyRow = await env.SYNC_DB.prepare(
+    'SELECT latest_sha256 FROM sync_keys WHERE id = ? AND revoked_at IS NULL LIMIT 1',
+  ).bind(syncKeyId).first<{ latest_sha256: string | null }>();
+
+  if (!syncKeyRow) {
+    return jsonResponse({ error: 'Sync key not found' }, 404);
+  }
+
+  const previousLatestSha256 = syncKeyRow.latest_sha256 ?? null;
   const snapshotId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
-  const r2Key = `snapshots/${syncKey.id}/${snapshotId}.sqlite`;
+  const r2Key = `snapshots/${syncKeyId}/${snapshotId}.sqlite`;
 
-  await c.env.SYNC_SNAPSHOTS.put(r2Key, snapshot, {
+  await env.SYNC_SNAPSHOTS.put(r2Key, snapshot, {
     httpMetadata: { contentType: 'application/octet-stream' },
     customMetadata: {
       sha256: actualHash,
@@ -316,9 +270,38 @@ syncRoutes.post('/snapshot/latest', async (c) => {
     },
   });
 
+  let casResult: D1Result;
+  try {
+    if (expectedSha === 'none') {
+      casResult = await env.SYNC_DB.prepare(
+        'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ? AND latest_sha256 IS NULL',
+      ).bind(actualHash, createdAt, syncKeyId).run();
+    } else if (expectedSha) {
+      casResult = await env.SYNC_DB.prepare(
+        'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ? AND (latest_sha256 = ? OR latest_sha256 IS NULL)',
+      ).bind(actualHash, createdAt, syncKeyId, expectedSha).run();
+    } else {
+      casResult = await env.SYNC_DB.prepare(
+        'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ?',
+      ).bind(actualHash, createdAt, syncKeyId).run();
+    }
+  } catch (error) {
+    await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+    throw error;
+  }
+
+  if ((casResult.meta?.changes ?? 0) === 0) {
+    await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+    const latest = await latestSnapshotForKey(env, syncKeyId);
+    return jsonResponse({
+      error: 'Remote snapshot has changed',
+      latestSnapshot: latest ? toSnapshotMeta(latest) : null,
+    }, 409);
+  }
+
   const inserted: SnapshotManifestRow = {
     id: snapshotId,
-    sync_key_id: syncKey.id,
+    sync_key_id: syncKeyId,
     r2_key: r2Key,
     created_at: createdAt,
     size_bytes: snapshot.byteLength,
@@ -330,7 +313,7 @@ syncRoutes.post('/snapshot/latest', async (c) => {
   };
 
   try {
-    await c.env.SYNC_DB.prepare(
+    await env.SYNC_DB.prepare(
       `INSERT INTO snapshot_manifests
         (id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -347,34 +330,15 @@ syncRoutes.post('/snapshot/latest', async (c) => {
       inserted.client_id,
     ).run();
   } catch (error) {
-    await c.env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+    await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+    await env.SYNC_DB.prepare('UPDATE sync_keys SET latest_sha256 = ? WHERE id = ?')
+      .bind(previousLatestSha256, syncKeyId)
+      .run()
+      .catch(() => undefined);
     throw error;
   }
 
-  await pruneOldSnapshots(c.env, syncKey.id);
+  await pruneOldSnapshots(env, syncKeyId);
 
-  return c.json({ success: true, data: toSnapshotMeta(inserted) }, 201);
-});
-
-syncRoutes.get('/snapshot/latest/download', async (c) => {
-  const syncKey = await getAuthorizedSyncKey(c.env, c.req.header('Authorization'));
-  if (!syncKey) return c.json({ error: 'Invalid recovery key' }, 401);
-
-  const latest = await latestSnapshotForKey(c.env, syncKey.id);
-  if (!latest) return c.json({ error: 'No snapshot found' }, 404);
-
-  const object = await c.env.SYNC_SNAPSHOTS.get(latest.r2_key);
-  if (!object) return c.json({ error: 'Snapshot object missing' }, 404);
-
-  return new Response(object.body, {
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': String(latest.size_bytes),
-      'Cache-Control': 'no-store',
-      'X-PowerLog-Created-At': latest.created_at,
-      'X-PowerLog-Schema-Version': String(latest.schema_version),
-      'X-PowerLog-Snapshot-Id': latest.id,
-      'X-PowerLog-Snapshot-Sha256': latest.sha256,
-    },
-  });
-});
+  return jsonResponse({ success: true, data: toSnapshotMeta(inserted) }, 201);
+};

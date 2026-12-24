@@ -14,6 +14,7 @@ import type { PowerLogDatabase } from '@/src/db/types';
 import {
   buildAthleteCoachContextPrompt,
   DEFAULT_ATHLETE_COACH_PROFILE,
+  OWNER_PERSONAL_ATHLETE_COACH_PROFILE,
   parseBlacklistArray,
 } from './athleteCoachContextService';
 import {
@@ -351,18 +352,33 @@ describe('Athlete SSOT & V2 Cycle migration data', () => {
   });
 
   it('builds mandatory SSOT safety prompt and parses injury blacklist cleanly', () => {
-    const prompt = buildAthleteCoachContextPrompt(DEFAULT_ATHLETE_COACH_PROFILE);
+    const prompt = buildAthleteCoachContextPrompt(OWNER_PERSONAL_ATHLETE_COACH_PROFILE);
     expect(prompt).toBeDefined();
     expect(prompt).toContain('严格禁用黑名单');
     expect(prompt).toContain('RPE ≥ 8.5');
     expect(prompt).toContain('腰带深蹲');
 
-    const blacklist = parseBlacklistArray(DEFAULT_ATHLETE_COACH_PROFILE.blacklistExercises);
+    const blacklist = parseBlacklistArray(
+      OWNER_PERSONAL_ATHLETE_COACH_PROFILE.blacklistExercises,
+    );
     expect(blacklist.length).toBeGreaterThanOrEqual(6);
     expect(blacklist.some((item) => item.includes('传统大重量硬拉'))).toBe(true);
     expect(
-      buildAthleteCoachContextPrompt({ ...DEFAULT_ATHLETE_COACH_PROFILE, enabled: false }),
+      buildAthleteCoachContextPrompt({
+        ...OWNER_PERSONAL_ATHLETE_COACH_PROFILE,
+        enabled: false,
+      }),
     ).toBeUndefined();
+  });
+
+  it('keeps the default athlete coach profile empty and disabled so personal data never leaks to new users', () => {
+    expect(DEFAULT_ATHLETE_COACH_PROFILE.enabled).toBe(false);
+    expect(DEFAULT_ATHLETE_COACH_PROFILE.phaseAndGoal).toBe('');
+    expect(DEFAULT_ATHLETE_COACH_PROFILE.injuryStatus).toBe('');
+    expect(DEFAULT_ATHLETE_COACH_PROFILE.blacklistExercises).toBe('');
+    expect(DEFAULT_ATHLETE_COACH_PROFILE.whitelistExercises).toBe('');
+    expect(DEFAULT_ATHLETE_COACH_PROFILE.rpeDeloadRules).toBe('');
+    expect(buildAthleteCoachContextPrompt(DEFAULT_ATHLETE_COACH_PROFILE)).toBeUndefined();
   });
 
   it('uses external added weights for all V2 Pull-Up and Neutral-Grip Pull-Up planned sets', () => {
@@ -431,7 +447,7 @@ describe('v14 -> v15 pull-up system-weight migration', () => {
     const versionRow = await db.getFirstAsync<{ version: number }>(
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
-    expect(versionRow?.version).toBe(15);
+    expect(versionRow?.version).toBe(17);
 
     const migratedPlannedSets = await db.getAllAsync<{
       target_load: number;

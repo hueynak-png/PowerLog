@@ -7,6 +7,11 @@ import {
   getPrograms,
 } from '@/src/repositories';
 import { getAthleteCoachProfile } from './athleteCoachContextService';
+import {
+  getScopedLocalStorageItem,
+  isOwnerUser,
+  setScopedLocalStorageItem,
+} from '@/src/lib/storageNamespace';
 
 export interface AIProxyStatus {
   configured: boolean;
@@ -80,6 +85,11 @@ const DEFAULT_SHEETS_BACKUP_PREFS: SheetsBackupPrefs = {
   lastRowsWritten: null,
   lastError: null,
 };
+
+const getDefaultSheetsBackupPrefs = (): SheetsBackupPrefs => ({
+  ...DEFAULT_SHEETS_BACKUP_PREFS,
+  autoSyncOnWorkoutComplete: isOwnerUser(),
+});
 
 interface WorkoutSetQueryRow {
   session_id: string;
@@ -178,26 +188,24 @@ export async function getGoogleSheetsBackupStatus(): Promise<SheetsBackupStatus>
 }
 
 export function getSheetsBackupPrefs(): SheetsBackupPrefs {
-  try {
-    if (typeof localStorage === 'undefined') {
-      return { ...DEFAULT_SHEETS_BACKUP_PREFS };
-    }
+  const defaults = getDefaultSheetsBackupPrefs();
 
-    const raw = localStorage.getItem(SHEETS_BACKUP_PREFS_KEY);
+  try {
+    const raw = getScopedLocalStorageItem(SHEETS_BACKUP_PREFS_KEY);
     if (!raw) {
-      return { ...DEFAULT_SHEETS_BACKUP_PREFS };
+      return { ...defaults };
     }
 
     const parsed = JSON.parse(raw) as Partial<SheetsBackupPrefs> | null;
     if (!parsed || typeof parsed !== 'object') {
-      return { ...DEFAULT_SHEETS_BACKUP_PREFS };
+      return { ...defaults };
     }
 
     return {
       autoSyncOnWorkoutComplete:
         typeof parsed.autoSyncOnWorkoutComplete === 'boolean'
           ? parsed.autoSyncOnWorkoutComplete
-          : DEFAULT_SHEETS_BACKUP_PREFS.autoSyncOnWorkoutComplete,
+          : defaults.autoSyncOnWorkoutComplete,
       lastSyncedAt:
         typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
       lastRowsWritten:
@@ -207,7 +215,7 @@ export function getSheetsBackupPrefs(): SheetsBackupPrefs {
       lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
     };
   } catch {
-    return { ...DEFAULT_SHEETS_BACKUP_PREFS };
+    return { ...defaults };
   }
 }
 
@@ -215,9 +223,7 @@ function saveSheetsBackupPrefs(patch: Partial<SheetsBackupPrefs>): SheetsBackupP
   const next = { ...getSheetsBackupPrefs(), ...patch };
 
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(SHEETS_BACKUP_PREFS_KEY, JSON.stringify(next));
-    }
+    setScopedLocalStorageItem(SHEETS_BACKUP_PREFS_KEY, JSON.stringify(next));
   } catch {
     // Ignore storage errors; preferences remain available for this session.
   }
@@ -377,6 +383,10 @@ export async function syncBackupToGoogleSheets(
 export async function triggerAutoSheetsBackupAfterWorkout(
   db: PowerLogDatabase,
 ): Promise<SheetsSyncResult | null> {
+  if (!isOwnerUser()) {
+    return null;
+  }
+
   if (!getSheetsBackupPrefs().autoSyncOnWorkoutComplete) {
     return null;
   }

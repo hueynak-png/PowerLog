@@ -1,10 +1,16 @@
 /** @jest-environment node */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { SqlJsStatic } from 'sql.js';
 
 import app, { type Env } from '../../backend/src/index';
 import { clearCloudflareAccessJwksCache } from '../../backend/src/lib/cloudflareAccess';
 import { SESSION_COOKIE_NAME } from '../../backend/src/lib/webAuth';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
 
 const TEAM_DOMAIN = 'https://ironbase-team.cloudflareaccess.com';
 const AUD_TAG = 'test-aud-tag-1234567890abcdef';
@@ -19,8 +25,154 @@ const toBase64Url = (bytes: Uint8Array): string =>
 const encodeJsonSegment = (value: unknown): string =>
   toBase64Url(encoder.encode(JSON.stringify(value)));
 
+const sha256Hex = async (input: string | Uint8Array): Promise<string> => {
+  const bytes = typeof input === 'string' ? encoder.encode(input) : input;
+  const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+};
+
+let sqlJs: SqlJsStatic;
+let migration0001Sql: string;
+let migration0003Sql: string;
 let rsaKeyPair: CryptoKeyPair;
 let publicJwk: JsonWebKey & { kid: string };
+
+const createMemoryD1 = (): D1Database => {
+  const db = new sqlJs.Database();
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(migration0001Sql);
+  db.exec(migration0003Sql);
+
+  const normalizeArgs = (args: unknown[]) =>
+    args.map((value) => (value === undefined ? null : value)) as (string | number | Uint8Array | null)[];
+
+  const makeStatement = (sql: string, boundArgs: unknown[] = []) => ({
+    bind(...args: unknown[]) {
+      return makeStatement(sql, args);
+    },
+    async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+      const stmt = db.prepare(sql);
+      try {
+        stmt.bind(normalizeArgs(boundArgs));
+        if (!stmt.step()) return null;
+        const row = stmt.getAsObject() as Record<string, unknown>;
+        if (colName !== undefined) {
+          return (row[colName] as T) ?? null;
+        }
+        return row as T;
+      } finally {
+        stmt.free();
+      }
+    },
+    async all<T = Record<string, unknown>>() {
+      const stmt = db.prepare(sql);
+      const results: T[] = [];
+      try {
+        stmt.bind(normalizeArgs(boundArgs));
+        while (stmt.step()) {
+          results.push(stmt.getAsObject() as T);
+        }
+        return { results, success: true, meta: {} };
+      } finally {
+        stmt.free();
+      }
+    },
+    async run() {
+      db.run(sql, normalizeArgs(boundArgs));
+      return {
+        results: [],
+        success: true,
+        meta: {
+          changes: db.getRowsModified(),
+        },
+      };
+    },
+    async raw() {
+      const stmt = db.prepare(sql);
+      const rows: unknown[][] = [];
+      try {
+        stmt.bind(normalizeArgs(boundArgs));
+        while (stmt.step()) {
+          rows.push(stmt.get());
+        }
+        return rows;
+      } finally {
+        stmt.free();
+      }
+    },
+  });
+
+  return {
+    prepare(sql: string) {
+      return makeStatement(sql);
+    },
+    async batch(statements: D1PreparedStatement[]) {
+      const out = [];
+      for (const stmt of statements) {
+        out.push(await stmt.run());
+      }
+      return out;
+    },
+    async exec(sql: string) {
+      db.exec(sql);
+      return { count: 1, duration: 0 };
+    },
+    async dump() {
+      return new ArrayBuffer(0);
+    },
+  } as unknown as D1Database;
+};
+
+const createMemoryR2 = () => {
+  const objects = new Map<string, Uint8Array>();
+
+  const bucket = {
+    async put(key: string, value: ReadableStream | ArrayBuffer | ArrayBufferView | string) {
+      let bytes: Uint8Array;
+      if (value instanceof Uint8Array) {
+        bytes = new Uint8Array(value);
+      } else if (ArrayBuffer.isView(value)) {
+        bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+      } else if (value instanceof ArrayBuffer) {
+        bytes = new Uint8Array(value.slice(0));
+      } else if (typeof value === 'string') {
+        bytes = encoder.encode(value);
+      } else {
+        bytes = new Uint8Array(await new Response(value).arrayBuffer());
+      }
+      objects.set(key, bytes);
+      return { key, size: bytes.byteLength } as unknown as R2Object;
+    },
+    async get(key: string) {
+      const bytes = objects.get(key);
+      if (!bytes) return null;
+      return {
+        key,
+        size: bytes.byteLength,
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+        async arrayBuffer() {
+          return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        },
+      } as unknown as R2ObjectBody;
+    },
+    async delete(key: string | string[]) {
+      if (Array.isArray(key)) {
+        for (const item of key) objects.delete(item);
+      } else {
+        objects.delete(key);
+      }
+    },
+  };
+
+  return { bucket: bucket as unknown as R2Bucket, objects };
+};
 
 const signAccessJwt = async (payloadOverrides: Record<string, unknown> = {}): Promise<string> => {
   const now = Math.floor(Date.now() / 1000);
@@ -75,10 +227,41 @@ const baseEnv = (extra: Partial<Env> = {}): Env =>
     ...extra,
   }) as unknown as Env;
 
+const uploadSnapshotRequest = async (
+  env: Env,
+  jwt: string,
+  bytes: Uint8Array,
+  extraHeaders: Record<string, string> = {},
+): Promise<Response> => {
+  const hash = await sha256Hex(bytes);
+  return app.request(
+    '/api/sync/snapshot/latest',
+    {
+      method: 'POST',
+      headers: {
+        'Cf-Access-Jwt-Assertion': jwt,
+        'Content-Type': 'application/octet-stream',
+        'X-PowerLog-Schema-Version': '3',
+        'X-PowerLog-Snapshot-Sha256': hash,
+        'X-PowerLog-Platform': 'web',
+        'X-PowerLog-App-Version': '2.0.0',
+        ...extraHeaders,
+      },
+      body: bytes as BodyInit,
+    },
+    env,
+  );
+};
+
 describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & Sheets Backup', () => {
   const originalFetch = globalThis.fetch;
 
   beforeAll(async () => {
+    sqlJs = await initSqlJs();
+    const migrationsDir = path.resolve(__dirname, '../../backend/migrations');
+    migration0001Sql = fs.readFileSync(path.join(migrationsDir, '0001_cloud_sync_v1.sql'), 'utf8');
+    migration0003Sql = fs.readFileSync(path.join(migrationsDir, '0003_multi_user_isolation.sql'), 'utf8');
+
     rsaKeyPair = await crypto.subtle.generateKey(
       {
         name: 'RSASSA-PKCS1-v1_5',
@@ -119,12 +302,13 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
 
     const anon = await app.request('/api/auth/session', {}, env);
     expect(anon.status).toBe(200);
-    await expect(anon.json()).resolves.toMatchObject({
+    const anonJson = await anon.json();
+    expect(anonJson).toEqual({
       authenticated: false,
       authMode: 'cloudflare-access',
       reason: 'missing_token',
-      allowedEmail: ALLOWED_EMAIL,
     });
+    expect(anonJson).not.toHaveProperty('allowedEmail');
 
     const validJwt = await signAccessJwt();
 
@@ -134,9 +318,11 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
       env,
     );
     expect(viaHeader.status).toBe(200);
-    await expect(viaHeader.json()).resolves.toEqual({
+    await expect(viaHeader.json()).resolves.toMatchObject({
       authenticated: true,
+      userId: expect.any(String),
       email: ALLOWED_EMAIL,
+      role: 'owner',
       authMode: 'cloudflare-access',
     });
 
@@ -146,9 +332,11 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
       env,
     );
     expect(viaCookie.status).toBe(200);
-    await expect(viaCookie.json()).resolves.toEqual({
+    await expect(viaCookie.json()).resolves.toMatchObject({
       authenticated: true,
+      userId: expect.any(String),
       email: ALLOWED_EMAIL,
+      role: 'owner',
       authMode: 'cloudflare-access',
     });
 
@@ -228,6 +416,13 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
       provider: 'google-ai-studio',
       proModel: 'gemini-2.5-pro',
       flashModel: 'gemini-2.5-flash',
+      quota: {
+        perMinuteLimit: 5,
+        proLimit: 20,
+        flashLimit: 60,
+        proUsed: 0,
+        flashUsed: 0,
+      },
     });
 
     const sheetsStatus = await app.request(
@@ -270,7 +465,6 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
       error: 'Google AI Studio (GEMINI_API_KEY) is not configured',
     });
 
-    // Verify Pro -> Flash automatic fallback on 429
     const geminiCalls: string[] = [];
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -347,7 +541,6 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
       rowsWritten: 12,
     });
 
-    // Reject HTML login page returned with HTTP 200 instead of falsely reporting success
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
@@ -404,5 +597,437 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
 
     const missingAsset = await app.request('/_expo/static/missing-chunk.js', {}, env);
     expect(missingAsset.status).toBe(404);
+  });
+
+  it('isolates cloud sync storage (D1 + R2) across owner and colleagues and removes public /sync/create', async () => {
+    const db = createMemoryD1();
+    const { bucket, objects } = createMemoryR2();
+    const env = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: `${ALLOWED_EMAIL},alice@example.com,bob@example.com`,
+    });
+
+    const publicCreate = await app.request('/sync/create', { method: 'POST', body: '{}' }, env);
+    expect(publicCreate.status).toBe(404);
+
+    const ownerJwt = await signAccessJwt({ email: ALLOWED_EMAIL });
+    const aliceJwt = await signAccessJwt({ email: 'Alice@Example.com' });
+    const bobJwt = await signAccessJwt({ email: 'bob@example.com' });
+
+    const [ownerSession, aliceSession, bobSession] = await Promise.all([
+      app.request('/api/auth/session', { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } }, env),
+      app.request('/api/auth/session', { headers: { 'Cf-Access-Jwt-Assertion': aliceJwt } }, env),
+      app.request('/api/auth/session', { headers: { 'Cf-Access-Jwt-Assertion': bobJwt } }, env),
+    ]);
+
+    const ownerBody = (await ownerSession.json()) as { userId: string; role: string; email: string };
+    const aliceBody = (await aliceSession.json()) as { userId: string; role: string; email: string };
+    const bobBody = (await bobSession.json()) as { userId: string; role: string; email: string };
+
+    expect(ownerBody.role).toBe('owner');
+    expect(aliceBody.role).toBe('member');
+    expect(aliceBody.email).toBe('alice@example.com');
+    expect(bobBody.role).toBe('member');
+    expect(new Set([ownerBody.userId, aliceBody.userId, bobBody.userId]).size).toBe(3);
+
+    const [ownerStatus, aliceStatus, bobStatus] = await Promise.all([
+      app.request('/api/sync/status', { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } }, env),
+      app.request('/api/sync/status', { headers: { 'Cf-Access-Jwt-Assertion': aliceJwt } }, env),
+      app.request('/api/sync/status', { headers: { 'Cf-Access-Jwt-Assertion': bobJwt } }, env),
+    ]);
+
+    const ownerSyncId = ((await ownerStatus.json()) as { data: { syncId: string } }).data.syncId;
+    const aliceSyncId = ((await aliceStatus.json()) as { data: { syncId: string } }).data.syncId;
+    const bobSyncId = ((await bobStatus.json()) as { data: { syncId: string } }).data.syncId;
+    expect(new Set([ownerSyncId, aliceSyncId, bobSyncId]).size).toBe(3);
+
+    const ownerBytes = encoder.encode('owner-sqlite-v1');
+    const aliceBytes = encoder.encode('alice-sqlite-v1');
+    const bobBytes = encoder.encode('bob-sqlite-v1');
+
+    const ownerUp = await uploadSnapshotRequest(env, ownerJwt, ownerBytes);
+    const aliceUp = await uploadSnapshotRequest(env, aliceJwt, aliceBytes);
+    const bobUp = await uploadSnapshotRequest(env, bobJwt, bobBytes);
+    expect(ownerUp.status).toBe(201);
+    expect(aliceUp.status).toBe(201);
+    expect(bobUp.status).toBe(201);
+
+    const ownerSnapId = ((await ownerUp.json()) as { data: { id: string } }).data.id;
+    const aliceSnapId = ((await aliceUp.json()) as { data: { id: string } }).data.id;
+    const bobSnapId = ((await bobUp.json()) as { data: { id: string } }).data.id;
+
+    expect(objects.has(`snapshots/${ownerSyncId}/${ownerSnapId}.sqlite`)).toBe(true);
+    expect(objects.has(`snapshots/${aliceSyncId}/${aliceSnapId}.sqlite`)).toBe(true);
+    expect(objects.has(`snapshots/${bobSyncId}/${bobSnapId}.sqlite`)).toBe(true);
+
+    const aliceList = await app.request(
+      '/api/sync/snapshots',
+      { headers: { 'Cf-Access-Jwt-Assertion': aliceJwt } },
+      env,
+    );
+    expect(aliceList.status).toBe(200);
+    const aliceListJson = (await aliceList.json()) as { data: Array<{ id: string }> };
+    expect(aliceListJson.data.map((item) => item.id)).toEqual([aliceSnapId]);
+
+    const aliceLatest = await app.request(
+      '/api/sync/snapshot/latest/download',
+      { headers: { 'Cf-Access-Jwt-Assertion': aliceJwt } },
+      env,
+    );
+    expect(aliceLatest.status).toBe(200);
+    expect(await aliceLatest.text()).toBe('alice-sqlite-v1');
+
+    const aliceTriesOwner = await app.request(
+      `/api/sync/snapshots/${ownerSnapId}/download`,
+      { headers: { 'Cf-Access-Jwt-Assertion': aliceJwt } },
+      env,
+    );
+    expect(aliceTriesOwner.status).toBe(404);
+
+    const aliceTriesBob = await app.request(
+      `/api/sync/snapshots/${bobSnapId}/download`,
+      { headers: { 'Cf-Access-Jwt-Assertion': aliceJwt } },
+      env,
+    );
+    expect(aliceTriesBob.status).toBe(404);
+
+    // Uploading again as Alice leaves Owner and Bob snapshots untouched
+    const aliceBytes2 = encoder.encode('alice-sqlite-v2');
+    const aliceUp2 = await uploadSnapshotRequest(env, aliceJwt, aliceBytes2);
+    expect(aliceUp2.status).toBe(201);
+
+    const ownerLatest = await app.request(
+      '/api/sync/snapshot/latest/download',
+      { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } },
+      env,
+    );
+    expect(await ownerLatest.text()).toBe('owner-sqlite-v1');
+    const bobLatest = await app.request(
+      '/api/sync/snapshot/latest/download',
+      { headers: { 'Cf-Access-Jwt-Assertion': bobJwt } },
+      env,
+    );
+    expect(await bobLatest.text()).toBe('bob-sqlite-v1');
+  });
+
+  it('seamlessly migrates legacy owner sync_keys and retains existing snapshots', async () => {
+    const db = createMemoryD1();
+    const { bucket } = createMemoryR2();
+    const legacyRecoveryKey = 'PL-LEGACY-OWNER-KEY-0001';
+    const legacyKeyHash = await sha256Hex(legacyRecoveryKey);
+    const legacySyncKeyId = 'legacy-owner-sync-key-1';
+    const legacyBytes = encoder.encode('legacy-owner-sqlite-data');
+    const legacySha = await sha256Hex(legacyBytes);
+    const legacySnapId = 'legacy-snap-1';
+    const legacyR2Key = `snapshots/${legacySyncKeyId}/${legacySnapId}.sqlite`;
+
+    await db.prepare('INSERT INTO sync_keys (id, key_hash, created_at) VALUES (?, ?, ?)')
+      .bind(legacySyncKeyId, legacyKeyHash, '2026-01-01T00:00:00.000Z')
+      .run();
+    await db.prepare(
+      `INSERT INTO snapshot_manifests
+        (id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(legacySnapId, legacySyncKeyId, legacyR2Key, '2026-01-02T00:00:00.000Z', legacyBytes.byteLength, legacySha, 3)
+      .run();
+    await bucket.put(legacyR2Key, legacyBytes);
+
+    const env = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: `${ALLOWED_EMAIL},colleague@example.com`,
+      IRONBASE_SYNC_RECOVERY_KEY: legacyRecoveryKey,
+    });
+
+    const ownerJwt = await signAccessJwt({ email: ALLOWED_EMAIL });
+    const statusRes = await app.request(
+      '/api/sync/status',
+      { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } },
+      env,
+    );
+    expect(statusRes.status).toBe(200);
+    await expect(statusRes.json()).resolves.toMatchObject({
+      success: true,
+      data: {
+        syncId: legacySyncKeyId,
+        latestSnapshot: {
+          id: legacySnapId,
+          sha256: legacySha,
+        },
+      },
+    });
+
+    const downloadRes = await app.request(
+      '/api/sync/snapshot/latest/download',
+      { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } },
+      env,
+    );
+    expect(downloadRes.status).toBe(200);
+    expect(await downloadRes.text()).toBe('legacy-owner-sqlite-data');
+
+    // Subsequent CAS upload referencing legacySha succeeds even though latest_sha256 started NULL
+    const nextBytes = encoder.encode('owner-sqlite-after-migration');
+    const casUpload = await uploadSnapshotRequest(env, ownerJwt, nextBytes, {
+      'X-PowerLog-Expected-Sha256': legacySha,
+    });
+    expect(casUpload.status).toBe(201);
+  });
+
+  it('enforces optimistic lock CAS headers, rejects invalid headers, and allows force-overwrite when omitted', async () => {
+    const db = createMemoryD1();
+    const { bucket } = createMemoryR2();
+    const env = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+    });
+    const jwt = await signAccessJwt();
+
+    const v1 = encoder.encode('snapshot-v1');
+    const v1Sha = await sha256Hex(v1);
+
+    // First upload with expected = 'none' succeeds
+    const first = await uploadSnapshotRequest(env, jwt, v1, {
+      'X-PowerLog-Expected-Sha256': 'none',
+    });
+    expect(first.status).toBe(201);
+
+    // Second upload with expected = 'none' fails with 409 and returns latestSnapshot
+    const v2 = encoder.encode('snapshot-v2');
+    const v2Sha = await sha256Hex(v2);
+    const conflictNone = await uploadSnapshotRequest(env, jwt, v2, {
+      'X-PowerLog-Expected-Sha256': 'none',
+    });
+    expect(conflictNone.status).toBe(409);
+    await expect(conflictNone.json()).resolves.toMatchObject({
+      latestSnapshot: { sha256: v1Sha },
+    });
+
+    // Stale 64-hex expectedSha fails with 409
+    const staleSha = 'a'.repeat(64);
+    const conflictStale = await uploadSnapshotRequest(env, jwt, v2, {
+      'X-PowerLog-Expected-Sha256': staleSha,
+    });
+    expect(conflictStale.status).toBe(409);
+    await expect(conflictStale.json()).resolves.toMatchObject({
+      latestSnapshot: { sha256: v1Sha },
+    });
+
+    // Invalid expectedSha header returns 400
+    const invalidExpected = await uploadSnapshotRequest(env, jwt, v2, {
+      'X-PowerLog-Expected-Sha256': 'not-a-sha',
+    });
+    expect(invalidExpected.status).toBe(400);
+
+    // Matching 64-hex expectedSha succeeds
+    const casSuccess = await uploadSnapshotRequest(env, jwt, v2, {
+      'X-PowerLog-Expected-Sha256': v1Sha,
+    });
+    expect(casSuccess.status).toBe(201);
+
+    // Omitting X-PowerLog-Expected-Sha256 force-overwrites
+    const v3 = encoder.encode('snapshot-v3');
+    const forceOverwrite = await uploadSnapshotRequest(env, jwt, v3);
+    expect(forceOverwrite.status).toBe(201);
+    await expect(forceOverwrite.json()).resolves.toMatchObject({
+      success: true,
+      data: { sha256: await sha256Hex(v3) },
+    });
+    expect(v2Sha).not.toBe(v1Sha);
+  });
+
+  it('restricts Google Sheets backup to owner and hides configuration from members', async () => {
+    const db = createMemoryD1();
+    const { bucket } = createMemoryR2();
+    const env = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: `${ALLOWED_EMAIL},colleague@example.com`,
+      GOOGLE_SHEETS_WEBHOOK_URL: 'https://script.google.com/macros/s/test-deploy/exec',
+      GOOGLE_SHEETS_WEBHOOK_TOKEN: 'sheet-secret',
+    });
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === 'https://script.google.com/macros/s/test-deploy/exec') {
+        return new Response(JSON.stringify({ ok: true, rowsWritten: 5 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const ownerJwt = await signAccessJwt({ email: ALLOWED_EMAIL });
+    const memberJwt = await signAccessJwt({ email: 'colleague@example.com' });
+
+    const ownerStatus = await app.request(
+      '/api/backup/sheets/status',
+      { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } },
+      env,
+    );
+    expect(ownerStatus.status).toBe(200);
+    await expect(ownerStatus.json()).resolves.toEqual({ configured: true });
+
+    const ownerPost = await app.request(
+      '/api/backup/sheets',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': ownerJwt, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workoutRows: [] }),
+      },
+      env,
+    );
+    expect(ownerPost.status).toBe(200);
+
+    const memberStatus = await app.request(
+      '/api/backup/sheets/status',
+      { headers: { 'Cf-Access-Jwt-Assertion': memberJwt } },
+      env,
+    );
+    expect(memberStatus.status).toBe(200);
+    await expect(memberStatus.json()).resolves.toEqual({ configured: false, ownerOnly: true });
+
+    const memberPost = await app.request(
+      '/api/backup/sheets',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': memberJwt, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workoutRows: [] }),
+      },
+      env,
+    );
+    expect(memberPost.status).toBe(403);
+    await expect(memberPost.json()).resolves.toEqual({
+      error: 'Google Sheets backup is restricted to the workspace owner',
+    });
+  });
+
+  it('enforces per-user AI rate limits & daily quotas and stops fallback immediately on Gemini 400', async () => {
+    const db = createMemoryD1();
+    const { bucket } = createMemoryR2();
+
+    const geminiCalls: string[] = [];
+    let geminiStatusToReturn = 200;
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        geminiCalls.push(url);
+        if (geminiStatusToReturn !== 200) {
+          return new Response('bad request', { status: geminiStatusToReturn });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ tags: ['高蛋白'] }) }] } }],
+            modelVersion: 'gemini-2.5-flash',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const rateEnv = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: `${ALLOWED_EMAIL},alice@example.com`,
+      AI_RATE_LIMIT_PER_MIN: '2',
+      AI_DAILY_FLASH_LIMIT: '10',
+      AI_DAILY_PRO_LIMIT: '5',
+    });
+
+    const ownerJwt = await signAccessJwt({ email: ALLOWED_EMAIL });
+    const aliceJwt = await signAccessJwt({ email: 'alice@example.com' });
+
+    const callNutritionTags = (jwt: string, env: Env) =>
+      app.request(
+        '/api/ai/nutrition-tags',
+        {
+          method: 'POST',
+          headers: { 'Cf-Access-Jwt-Assertion': jwt, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes: 'chicken and rice', statusTags: [] }),
+        },
+        env,
+      );
+
+    expect((await callNutritionTags(ownerJwt, rateEnv)).status).toBe(200);
+    expect((await callNutritionTags(ownerJwt, rateEnv)).status).toBe(200);
+
+    const rateLimited = await callNutritionTags(ownerJwt, rateEnv);
+    expect(rateLimited.status).toBe(429);
+    expect(Number(rateLimited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    await expect(rateLimited.json()).resolves.toMatchObject({
+      reason: 'rate_limit',
+      retryAfterSeconds: expect.any(Number),
+    });
+
+    // Alice still has her own independent rate limit
+    expect((await callNutritionTags(aliceJwt, rateEnv)).status).toBe(200);
+
+    // Daily quota check with higher per-minute limit
+    const dailyDb = createMemoryD1();
+    const dailyEnv = baseEnv({
+      SYNC_DB: dailyDb,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: `${ALLOWED_EMAIL},alice@example.com`,
+      AI_RATE_LIMIT_PER_MIN: '20',
+      AI_DAILY_FLASH_LIMIT: '2',
+      AI_DAILY_PRO_LIMIT: '1',
+    });
+
+    expect((await callNutritionTags(ownerJwt, dailyEnv)).status).toBe(200);
+    expect((await callNutritionTags(ownerJwt, dailyEnv)).status).toBe(200);
+
+    const dailyLimited = await callNutritionTags(ownerJwt, dailyEnv);
+    expect(dailyLimited.status).toBe(429);
+    expect(Number(dailyLimited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    await expect(dailyLimited.json()).resolves.toMatchObject({
+      reason: 'daily_quota',
+      retryAfterSeconds: expect.any(Number),
+    });
+
+    const ownerAiStatus = await app.request(
+      '/api/ai/status',
+      { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } },
+      dailyEnv,
+    );
+    await expect(ownerAiStatus.json()).resolves.toMatchObject({
+      quota: {
+        perMinuteLimit: 20,
+        proLimit: 1,
+        flashLimit: 2,
+        proUsed: 0,
+        flashUsed: 2,
+      },
+    });
+
+    // Alice is unaffected by owner's daily quota
+    expect((await callNutritionTags(aliceJwt, dailyEnv)).status).toBe(200);
+
+    // Gemini 400 does not cascade fallbacks
+    geminiCalls.length = 0;
+    geminiStatusToReturn = 400;
+    const badRequestResp = await callNutritionTags(aliceJwt, dailyEnv);
+    expect(badRequestResp.status).toBe(502);
+    expect(geminiCalls).toHaveLength(1);
   });
 });

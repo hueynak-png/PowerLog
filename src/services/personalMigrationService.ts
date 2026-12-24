@@ -15,7 +15,7 @@ import {
   setRestDay,
 } from '@/src/repositories/programRepository';
 import {
-  DEFAULT_ATHLETE_COACH_PROFILE,
+  OWNER_PERSONAL_ATHLETE_COACH_PROFILE,
   saveAthleteCoachProfile,
 } from './athleteCoachContextService';
 import {
@@ -533,7 +533,7 @@ export async function importPersonalConfigAndHistory(
   db: PowerLogDatabase,
 ): Promise<PersonalMigrationResult> {
   await ensureSpecialExercises(db);
-  saveAthleteCoachProfile({ ...DEFAULT_ATHLETE_COACH_PROFILE });
+  saveAthleteCoachProfile({ ...OWNER_PERSONAL_ATHLETE_COACH_PROFILE });
 
   const today = formatLocalDate(new Date());
 

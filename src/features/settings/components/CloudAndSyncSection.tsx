@@ -1,11 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import {
+  Animated,
+  Easing,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
+import Svg, { Path } from 'react-native-svg';
 
 import { Button } from '@/src/components/ui';
+import { AnimatedAccordion } from '@/src/components/ui/AnimatedAccordion';
 import type { PowerLogDatabase } from '@/src/db/types';
+import { triggerHapticSelection } from '@/src/lib/haptics';
 import { getPrograms } from '@/src/repositories';
+import { useAuthStore } from '@/src/stores/useAuthStore';
 import {
   checkSyncState,
   createInitialCloudBackup,
@@ -49,6 +62,7 @@ import {
 } from '@/src/services/syncService';
 import { isWebAccessEnabled, logoutWebAccess } from '@/src/services/webAccessService';
 import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
+import { MOTION_DURATION, MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
 import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
 interface CloudAndSyncSectionProps {
@@ -87,11 +101,19 @@ const showAlert = (title: string, message?: string): void => {
   }
 };
 
+const CHEVRON_ROTATE_DURATION_MS = 380;
+const CHEVRON_ROTATE_EASING = Easing.bezier(0.32, 0.72, 0, 1);
+
 export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   const { t } = useTranslation();
   const router = useRouter();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const reducedMotion = useReducedMotion();
+
+  const authEmail = useAuthStore((state) => state.email);
+  const authRole = useAuthStore((state) => state.role);
+  const isOwner = Platform.OS !== 'web' || authRole === 'owner';
 
   const [webLocking, setWebLocking] = useState(false);
   const [webLockError, setWebLockError] = useState<string | null>(null);
@@ -124,6 +146,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const syncBusyRef = useRef(false);
+  const chevronProgress = useRef(new Animated.Value(advancedExpanded ? 1 : 0)).current;
 
   const refreshLocalDbMeta = async () => {
     try {
@@ -136,15 +159,23 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
 
   useEffect(() => {
     let mounted = true;
-    void Promise.all([getAIProxyStatus(), getGoogleSheetsBackupStatus()]).then(([ai, sheets]) => {
+    void (async () => {
+      const ai = await getAIProxyStatus();
       if (!mounted) return;
       setAiStatus(ai);
+      if (!isOwner) {
+        // Google Sheets backup is restricted to the owner; leave status unconfigured.
+        setSheetsConfigured(null);
+        return;
+      }
+      const sheets = await getGoogleSheetsBackupStatus();
+      if (!mounted) return;
       setSheetsConfigured(sheets.configured);
-    });
+    })();
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [isOwner]);
 
   useEffect(() => {
     return subscribeToSyncStatus(() => {
@@ -178,6 +209,27 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     };
   }, [db]);
 
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+
+    if (reducedMotion) {
+      chevronProgress.setValue(advancedExpanded ? 1 : 0);
+      return;
+    }
+
+    const animation = Animated.timing(chevronProgress, {
+      toValue: advancedExpanded ? 1 : 0,
+      duration: CHEVRON_ROTATE_DURATION_MS,
+      easing: CHEVRON_ROTATE_EASING,
+      useNativeDriver: true,
+    });
+    animation.start();
+
+    return () => {
+      animation.stop();
+    };
+  }, [advancedExpanded, chevronProgress, reducedMotion]);
+
   const loadHistorySnapshots = async () => {
     if (loadingHistory) return;
     setLoadingHistory(true);
@@ -204,6 +256,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   }, [advancedExpanded]);
 
   const handleToggleAdvanced = () => {
+    triggerHapticSelection();
     const next = !advancedExpanded;
     setAdvancedExpanded(next);
     if (next && historySnapshots.length === 0) {
@@ -212,7 +265,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   };
 
   const handleSyncToGoogleSheets = async () => {
-    if (!db || sheetsBusy) return;
+    if (!isOwner || !db || sheetsBusy) return;
     setSheetsBusy(true);
     setSheetsMessage(null);
     setSheetsError(null);
@@ -538,13 +591,74 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
 
   const cloudLatestSha = latestSnapshot?.sha256.slice(0, 8) ?? '—';
 
+  const syncSummary = isOwner
+    ? `Cloudflare 云快照 · Google 表格${
+        sheetsConfigured
+          ? sheetsPrefs.autoSyncOnWorkoutComplete
+            ? '自动同步'
+            : '已连接'
+          : '未配置'
+      }`
+    : 'Cloudflare 云快照';
+
+  const chevronRotate = chevronProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '90deg'],
+  });
+
+  const renderChevron = () => {
+    const chevron = (
+      <Svg width={16} height={16} viewBox="0 0 24 24">
+        <Path
+          d="M9 6l6 6-6 6"
+          stroke={theme.textSecondary}
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+        />
+      </Svg>
+    );
+
+    if (Platform.OS === 'web') {
+      return (
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            transform: `rotate(${advancedExpanded ? 90 : 0}deg)`,
+            transition: reducedMotion
+              ? 'none'
+              : `transform ${CHEVRON_ROTATE_DURATION_MS}ms ${MOTION_EASE.smooth}`,
+            willChange: 'transform',
+          }}
+        >
+          {chevron}
+        </span>
+      );
+    }
+
+    return (
+      <Animated.View
+        style={{
+          alignItems: 'center',
+          justifyContent: 'center',
+          transform: [{ rotate: chevronRotate }],
+        }}
+      >
+        {chevron}
+      </Animated.View>
+    );
+  };
+
   return (
     <View style={styles.container}>
       <CollapsibleSettingsCard
         title="AI 教练与访问安全"
         summary={
           aiStatus?.configured
-            ? `${aiModelDisplay} · hueynak@gmail.com`
+            ? `${aiModelDisplay} · ${authEmail ?? 'Cloudflare Access'}`
             : 'Google AI Studio · Cloudflare Access'
         }
         badge={aiStatus?.configured ? '已连接' : '待配置'}
@@ -555,7 +669,8 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
           <Text style={styles.statusHeadline}>{aiHeadline}</Text>
         </View>
         <Text style={styles.cardText}>
-          API Key 仅保存在 Cloudflare Access（hueynak@gmail.com）后的服务端，浏览器不保存任何密钥。
+          API Key 仅保存在 Cloudflare Access 后的服务端，浏览器不保存任何密钥。当前账号：
+          {authEmail ?? '已认证用户'}。
         </Text>
         {isWebAccessEnabled ? (
           <>
@@ -574,13 +689,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
 
       <CollapsibleSettingsCard
         title="数据同步与多重备份"
-        summary={`Cloudflare 云快照 · Google 表格${
-          sheetsConfigured
-            ? sheetsPrefs.autoSyncOnWorkoutComplete
-              ? '自动同步'
-              : '已连接'
-            : '未配置'
-        }`}
+        summary={syncSummary}
         badge={cloudStatusLabel}
         badgeTone={cloudBadgeTone}
       >
@@ -604,37 +713,41 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
               {cloudTileMeta}
             </Text>
           </View>
-          <View style={styles.statusTile}>
-            <Text style={styles.tileLabel} numberOfLines={1}>
-              Google 表格镜像
-            </Text>
-            <View style={styles.tileValueRow}>
-              <View style={[styles.tileDot, { backgroundColor: sheetsTone }]} />
-              <Text style={styles.tileValue} numberOfLines={1}>
-                {sheetsStatusLabel}
+          {isOwner ? (
+            <View style={styles.statusTile}>
+              <Text style={styles.tileLabel} numberOfLines={1}>
+                Google 表格镜像
+              </Text>
+              <View style={styles.tileValueRow}>
+                <View style={[styles.tileDot, { backgroundColor: sheetsTone }]} />
+                <Text style={styles.tileValue} numberOfLines={1}>
+                  {sheetsStatusLabel}
+                </Text>
+              </View>
+              <Text
+                style={styles.tileMeta}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
+                {sheetsTileMeta}
               </Text>
             </View>
-            <Text
-              style={styles.tileMeta}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.82}
-            >
-              {sheetsTileMeta}
-            </Text>
-          </View>
+          ) : null}
         </View>
 
-        <View style={styles.toggleRow}>
-          <View style={styles.toggleTextWrap}>
-            <Text style={styles.toggleLabel}>练完自动同步 Google 表格</Text>
-            <Text style={styles.toggleSubtitle}>完成训练后静默备份，不阻塞记录</Text>
+        {isOwner ? (
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleTextWrap}>
+              <Text style={styles.toggleLabel}>练完自动同步 Google 表格</Text>
+              <Text style={styles.toggleSubtitle}>完成训练后静默备份，不阻塞记录</Text>
+            </View>
+            <Switch
+              value={sheetsPrefs.autoSyncOnWorkoutComplete}
+              onValueChange={(value) => setSheetsPrefs(setSheetsAutoSyncEnabled(value))}
+            />
           </View>
-          <Switch
-            value={sheetsPrefs.autoSyncOnWorkoutComplete}
-            onValueChange={(value) => setSheetsPrefs(setSheetsAutoSyncEnabled(value))}
-          />
-        </View>
+        ) : null}
 
         <View style={styles.buttonRow}>
           <Button
@@ -645,15 +758,17 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
             size="md"
             style={styles.rowButton}
           />
-          <Button
-            title="立即同步表格"
-            onPress={() => void handleSyncToGoogleSheets()}
-            loading={sheetsBusy}
-            disabled={!db || sheetsBusy}
-            variant="secondary"
-            size="md"
-            style={styles.rowButton}
-          />
+          {isOwner ? (
+            <Button
+              title="立即同步表格"
+              onPress={() => void handleSyncToGoogleSheets()}
+              loading={sheetsBusy}
+              disabled={!db || sheetsBusy}
+              variant="secondary"
+              size="md"
+              style={styles.rowButton}
+            />
+          ) : null}
         </View>
 
         {syncStatusMeta.state === 'error' && syncStatusMeta.lastError ? (
@@ -746,12 +861,17 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
           onPress={handleToggleAdvanced}
           style={styles.accordionHeader}
           accessibilityRole="button"
+          accessibilityState={{ expanded: advancedExpanded }}
         >
           <Text style={styles.accordionTitle}>时光机历史快照与高级恢复</Text>
-          <Text style={styles.expandToggle}>{advancedExpanded ? '▲' : '▼'}</Text>
+          {renderChevron()}
         </Pressable>
 
-        {advancedExpanded ? (
+        <AnimatedAccordion
+          expanded={advancedExpanded}
+          openDuration={MOTION_DURATION.accordionOpen}
+          closeDuration={MOTION_DURATION.accordionClose}
+        >
           <View style={styles.advancedBody}>
             <View style={styles.historyHeaderRow}>
               <Text style={styles.historyTitle}>云端历史快照（保留最近 10 份）</Text>
@@ -874,7 +994,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
               </Text>
             ) : null}
           </View>
-        ) : null}
+        </AnimatedAccordion>
       </CollapsibleSettingsCard>
     </View>
   );

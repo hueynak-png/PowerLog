@@ -6,6 +6,7 @@ import { createAIHandler } from '../lib/aiHandler';
 import { buildDailyStrengthAnalysisPrompt } from '../prompts/dailyStrengthAnalysis';
 import { buildSessionSummaryPrompt } from '../prompts/sessionSummary';
 import { buildWorkoutSuggestionPrompt, buildNutritionTagsPrompt } from '../prompts/workoutSuggestion';
+import { buildNutritionParsePrompt } from '../prompts/nutritionParse';
 import { buildWeeklyReviewPrompt } from '../prompts/weeklyReview';
 import { buildPlanGenerationPrompt } from '../prompts/planGeneration';
 import { buildPlanParsePrompt } from '../prompts/planParse';
@@ -19,8 +20,10 @@ const createFlashProvider = (apiKey: string, env: Env) =>
   createGeminiProvider(apiKey, {
     baseUrl: env.GEMINI_API_BASE_URL,
     model: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
-    fallbackModels: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.1-pro-preview'],
+    fallbackModels: ['gemini-4-hydrogen', 'gemini-flash-latest'],
     tier: 'flash',
+    timeoutMs: 35_000,
+    totalTimeoutMs: 55_000,
   });
 
 const createProProvider = (apiKey: string, env: Env) =>
@@ -28,9 +31,10 @@ const createProProvider = (apiKey: string, env: Env) =>
     baseUrl: env.GEMINI_API_BASE_URL,
     model: env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
     fallbackModel: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
-    fallbackModels: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.1-pro-preview'],
+    fallbackModels: ['gemini-4-hydrogen', 'gemini-3.1-pro-preview'],
     tier: 'pro',
-    timeoutMs: 90_000,
+    timeoutMs: 50_000,
+    totalTimeoutMs: 85_000,
   });
 
 export const aiRoutes = new Hono<{ Bindings: Env }>();
@@ -129,6 +133,14 @@ const nutritionTagsSchema = z.object({
   bodyweight: z.number().optional(),
 });
 
+const nutritionParseSchema = z.object({
+  text: z.string().trim().min(1).max(600),
+  locale: z.enum(['zh', 'en']).optional(),
+  bodyweight: z.number().min(20).max(300).optional(),
+  proteinTarget: z.number().min(20).max(500).optional(),
+  calorieTarget: z.number().min(500).max(10000).optional(),
+});
+
 const weeklyReviewSchema = z.object({
   sessions: z.array(z.object({
     date: z.string(),
@@ -147,10 +159,110 @@ const weeklyReviewSchema = z.object({
     date: z.string(),
     bodyweight: z.number(),
   })),
+  nutritionEntries: z.array(z.object({
+    date: z.string().max(30),
+    totalCalories: z.number().min(0).max(20000).optional(),
+    totalProtein: z.number().min(0).max(1000).optional(),
+    totalCarbs: z.number().min(0).max(3000).optional(),
+    totalFat: z.number().min(0).max(1000).optional(),
+    statusTags: z.array(z.string().max(50)).max(20).optional(),
+  })).max(31).optional(),
+  nutritionTargets: z.object({
+    proteinTarget: z.number().min(20).max(500).optional(),
+    calorieTarget: z.number().min(500).max(10000).optional(),
+  }).optional(),
   currentPhase: z.string().optional(),
   weekNumber: z.number().optional(),
   athleteContext: z.string().max(4000).optional(),
 });
+
+// --- Helpers ---
+
+const VALID_NUTRITION_TAGS = [
+  'low',
+  'normal',
+  'high',
+  'high_protein',
+  'dining_out',
+  'alcohol',
+  'irregular',
+] as const;
+
+const sanitizeNutritionParseResponse = (content: unknown) => {
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+  const toClampedMacro = (v: unknown, max: number): number => {
+    if (v == null || v === '') return 0;
+    const n = typeof v === 'number' ? v : Number(v);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(max, n);
+  };
+
+  const obj = (content && typeof content === 'object' ? content : {}) as Record<string, unknown>;
+
+  const rawItems = Array.isArray(obj.items) ? obj.items : [];
+  const items = rawItems
+    .flatMap((raw) => {
+      if (!raw || typeof raw !== 'object') return [];
+      const r = raw as Record<string, unknown>;
+
+      const nameZh = typeof r.nameZh === 'string' ? r.nameZh.trim().slice(0, 60) : '';
+      const nameEn = typeof r.nameEn === 'string' ? r.nameEn.trim().slice(0, 60) : '';
+      if (!nameZh && !nameEn) return [];
+      const zh = nameZh || nameEn;
+      const en = nameEn || nameZh;
+
+      const servingRaw = typeof r.serving === 'string' ? r.serving.trim().slice(0, 30) : '';
+      const serving = servingRaw || '1份';
+
+      let quantity =
+        r.quantity == null || r.quantity === ''
+          ? 1
+          : typeof r.quantity === 'number'
+            ? r.quantity
+            : Number(r.quantity);
+      if (!Number.isFinite(quantity) || quantity <= 0) quantity = 1;
+      quantity = Math.round(Math.min(20, Math.max(0.1, quantity)) * 100) / 100;
+
+      const unitProtein = round1(toClampedMacro(r.unitProtein, 500));
+      const unitCarbs = round1(toClampedMacro(r.unitCarbs, 500));
+      const unitFat = round1(toClampedMacro(r.unitFat, 500));
+
+      const rawCalories =
+        r.unitCalories == null || r.unitCalories === ''
+          ? 0
+          : typeof r.unitCalories === 'number'
+            ? r.unitCalories
+            : Number(r.unitCalories);
+      const unitCalories =
+        Number.isFinite(rawCalories) && rawCalories > 0
+          ? Math.min(5000, Math.round(rawCalories))
+          : Math.min(5000, Math.round(unitProtein * 4 + unitCarbs * 4 + unitFat * 9));
+
+      return [{
+        nameZh: zh,
+        nameEn: en,
+        serving,
+        quantity,
+        unitCalories,
+        unitProtein,
+        unitCarbs,
+        unitFat,
+      }];
+    })
+    .slice(0, 12);
+
+  const rawTags = Array.isArray(obj.suggestedTags) ? obj.suggestedTags : [];
+  const suggestedTags: string[] = [];
+  for (const tag of rawTags) {
+    if (typeof tag !== 'string') continue;
+    if (!(VALID_NUTRITION_TAGS as readonly string[]).includes(tag)) continue;
+    if (suggestedTags.includes(tag)) continue;
+    suggestedTags.push(tag);
+    if (suggestedTags.length >= 3) break;
+  }
+
+  return { items, suggestedTags };
+};
 
 // --- Routes ---
 
@@ -199,6 +311,20 @@ aiRoutes.post('/nutrition-tags', createAIHandler({
   buildPrompt: buildNutritionTagsPrompt,
   chatOptions: { temperature: 0.35, maxTokens: 300 },
   transformResponse: (content) => ({ tags: content }),
+  envKey: 'GEMINI_API_KEY',
+}));
+
+/**
+ * POST /ai/nutrition-parse
+ * Parse free-form meal descriptions into structured food items.
+ * Provider: Google AI Studio (Gemini Flash)
+ */
+aiRoutes.post('/nutrition-parse', createAIHandler({
+  schema: nutritionParseSchema,
+  createProvider: createFlashProvider,
+  buildPrompt: buildNutritionParsePrompt,
+  chatOptions: { temperature: 0.2, maxTokens: 1024 },
+  transformResponse: sanitizeNutritionParseResponse,
   envKey: 'GEMINI_API_KEY',
 }));
 
