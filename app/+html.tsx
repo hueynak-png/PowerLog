@@ -18,13 +18,15 @@ export default function Root({ children }: { children: ReactNode }) {
         <title>IronBase</title>
 
         {/* PWA manifest */}
-        <link rel="manifest" href="/manifest.json" />
+        <link rel="manifest" href="/pwa/manifest.json?v=2" crossOrigin="use-credentials" />
         <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F5F6FA" />
         <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080A0F" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="IronBase" />
-        <link rel="apple-touch-icon" href="/icon-192.png" />
+        <link rel="icon" type="image/svg+xml" href="/pwa/favicon.svg?v=2" />
+        <link rel="icon" type="image/png" sizes="48x48" href="/pwa/favicon-48.png?v=2" />
+        <link rel="apple-touch-icon" sizes="180x180" href="/pwa/apple-touch-icon.png?v=2" />
 
         <script dangerouslySetInnerHTML={{ __html: initialColorSchemeScript }} />
         <ScrollViewStyleReset />

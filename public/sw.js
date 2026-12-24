@@ -1,10 +1,10 @@
-const CACHE_NAME = 'powerlog-v20';
-const STATIC_ASSETS = ['/', '/manifest.json', '/sql-wasm.wasm', '/icon-192.png', '/icon-512.png'];
+const CACHE_NAME = 'powerlog-v21';
+const STATIC_ASSETS = ['/', '/pwa/manifest.json?v=2', '/sql-wasm.wasm', '/pwa/apple-touch-icon.png?v=2', '/pwa/icon-192.png?v=2', '/pwa/icon-512.png?v=2', '/pwa/favicon.svg?v=2'];
 
 // Install: cache shell
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
+    caches.open(CACHE_NAME).then((cache) => Promise.allSettled(STATIC_ASSETS.map((asset) => cache.add(asset))))
   );
   self.skipWaiting();
 });
@@ -32,6 +32,8 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/auth/') ||
     url.pathname === '/ai' ||
     url.pathname.startsWith('/ai/') ||
+    url.pathname === '/cdn-cgi' ||
+    url.pathname.startsWith('/cdn-cgi/') ||
     event.request.headers.has('authorization') ||
     event.request.headers.has('range')
   ) {
