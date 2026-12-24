@@ -10,7 +10,7 @@ import {
 } from './syncService';
 import { subscribeToDatabasePersisted } from '@/src/db/persistenceEvents';
 
-const UPLOAD_DELAY_MS = 45_000;
+const UPLOAD_DELAY_MS = 8_000;
 const PENDING_CHECK_MS = 15 * 60_000;
 let uploadTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingCheckTimer: ReturnType<typeof setInterval> | undefined;
@@ -81,9 +81,66 @@ export const scheduleAutoUpload = (): void => {
 
 export const flushAutoSync = async (): Promise<boolean> => {
   if (uploadInFlight) return uploadInFlight;
+  if (uploadTimer) {
+    clearTimeout(uploadTimer);
+    uploadTimer = undefined;
+  }
   uploadInFlight = (async () => {
-    if (isOffline()) { updateCloudBackupStatus({ pending: true, state: 'offline' }); return false; }
-    if (isBlockedAutoSyncState(getLocalSyncStatus().state)) return false;
+    if (isOffline()) {
+      updateCloudBackupStatus({ pending: true, state: 'offline' });
+      return false;
+    }
+    const currentStatus = getLocalSyncStatus();
+    if (isBlockedAutoSyncState(currentStatus.state)) return false;
+    if (currentStatus.conflict || currentStatus.state === 'needs-choice' || currentStatus.state === 'remote-update') return false;
+
+    if ((currentStatus.state === 'pending' || currentStatus.state === 'offline') && currentStatus.pending && Boolean(currentStatus.lastSyncedSha256)) {
+      const lastSyncedHash = normalizedHash(currentStatus.lastSyncedSha256)!;
+      let localHash: string | undefined;
+      try {
+        const payload = await createSnapshotUploadPayload();
+        localHash = normalizedHash(payload.meta.sha256)!;
+        if (localHash === lastSyncedHash) {
+          updateCloudBackupStatus({
+            pending: false,
+            conflict: false,
+            state: 'synced',
+            lastSyncedSha256: localHash,
+            lastSyncedAt: new Date().toISOString(),
+          });
+          return false;
+        }
+        updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
+        await uploadSnapshot(payload.bytes, payload.meta, 'auto', { expectedSha256: lastSyncedHash });
+        return true;
+      } catch (error) {
+        if (isSyncConflictError(error)) {
+          if (error.latestSnapshot?.sha256 && normalizedHash(error.latestSnapshot.sha256) === localHash) {
+            updateCloudBackupStatus({
+              pending: false,
+              conflict: false,
+              state: 'synced',
+              latestSnapshot: error.latestSnapshot,
+              lastSyncedSha256: localHash,
+              lastSyncedAt: new Date().toISOString(),
+              lastError: undefined,
+            });
+            return false;
+          }
+          updateCloudBackupStatus({
+            conflict: true,
+            pending: true,
+            state: 'conflict',
+            latestSnapshot: error.latestSnapshot ?? getLocalSyncStatus().latestSnapshot,
+            lastError: undefined,
+          });
+          return false;
+        }
+        updateCloudBackupStatus({ state: 'error', lastError: safeSyncError(error, 'Cloud backup upload failed') });
+        return false;
+      }
+    }
+
     let state: ReturnType<typeof getLocalSyncStatus>;
     try {
       state = await checkSyncState();
@@ -168,16 +225,41 @@ export const initializeAutoSync = (): (() => void) => {
   if (disposePersistence) return disposeAutoSync;
   disposePersistence = subscribeToDatabasePersisted(markSyncDirty);
   void checkSyncState()
-    .then((state) => { if (state.state === 'pending' && state.pending) scheduleAutoUpload(); })
+    .then((state) => { if (state.state === 'pending' && state.pending) void flushAutoSync(); })
     .catch(() => undefined);
   pendingCheckTimer = setInterval(() => { if (getLocalSyncStatus().pending) void flushAutoSync(); }, PENDING_CHECK_MS);
   const onOnline = () => { void flushAutoSync(); };
-  const onVisibility = () => { if (document.visibilityState === 'hidden') void flushAutoSync(); };
-  window.addEventListener('online', onOnline);
-  document.addEventListener('visibilitychange', onVisibility);
+  const onVisibility = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') void flushAutoSync();
+  };
+  const onPageHide = () => { void flushAutoSync(); };
+  const onBeforeUnload = (event: BeforeUnloadEvent) => {
+    const s = getLocalSyncStatus();
+    if (s.state === 'uploading' || (s.state === 'pending' && s.pending)) {
+      void flushAutoSync();
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  };
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', onOnline);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+
   return () => {
-    window.removeEventListener('online', onOnline);
-    document.removeEventListener('visibilitychange', onVisibility);
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
     disposeAutoSync();
   };
 };

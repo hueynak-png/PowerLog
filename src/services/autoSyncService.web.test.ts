@@ -57,6 +57,11 @@ const mockUploadSnapshot = syncServiceMock.uploadSnapshot;
 const mockSubscribeToDatabasePersisted = (jest.requireMock('@/src/db/persistenceEvents') as { subscribeToDatabasePersisted: any }).subscribeToDatabasePersisted;
 
 const tick = async () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const drainMicrotasks = async (): Promise<void> => {
+  for (let index = 0; index < 10; index += 1) {
+    await Promise.resolve();
+  }
+};
 const emptyCloudStatus = () => ({ syncId: 'sync-1', createdAt: '2026-07-24T00:00:00.000Z', latestSnapshot: null });
 const remoteSnapshot = (sha256: string): RemoteSnapshotMeta => ({
   id: 'snapshot-1', createdAt: '2026-07-24T00:00:00.000Z', sizeBytes: 3, sha256, schemaVersion: 11,
@@ -260,5 +265,133 @@ describe('web automatic cloud backup', () => {
     mockGetSyncStatus.mockImplementation(async () => ({ ...emptyCloudStatus(), latestSnapshot: remoteSnapshot('b'.repeat(64)) }));
 
     await expect(checkSyncState()).resolves.toMatchObject({ state: 'needs-choice', pending: false });
+  });
+
+  it('uses the fast pending-path upload without re-reading remote status', async () => {
+    const initialHash = localPayload.meta.sha256;
+    const changedHash = 'e'.repeat(64);
+    mockStatus = {
+      state: 'pending',
+      pending: true,
+      conflict: false,
+      latestSnapshot: remoteSnapshot(initialHash),
+      lastSyncedSha256: initialHash,
+      lastSyncedAt: '2026-07-24T00:00:00.000Z',
+    };
+    mockCreateSnapshotUploadPayload.mockImplementation(async () => ({
+      ...localPayload,
+      meta: { ...localPayload.meta, sha256: changedHash },
+    }));
+
+    await expect(flushAutoSync()).resolves.toBe(true);
+
+    expect(mockGetSyncStatus).not.toHaveBeenCalled();
+    expect(mockCreateSnapshotUploadPayload).toHaveBeenCalledTimes(1);
+    expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
+    expect(mockUploadSnapshot).toHaveBeenCalledWith(
+      localPayload.bytes,
+      expect.objectContaining({ sha256: changedHash }),
+      'auto',
+      { expectedSha256: initialHash },
+    );
+  });
+
+  it('flushes immediately on pagehide without waiting for a timer and removes exit listeners on dispose', async () => {
+    jest.useFakeTimers();
+    let dispose: (() => void) | undefined;
+    try {
+      const windowMock = globalThis.window as unknown as {
+        addEventListener: any;
+        removeEventListener: any;
+      };
+      dispose = initializeAutoSync();
+      await drainMicrotasks();
+
+      const initialHash = localPayload.meta.sha256;
+      const changedHash = 'f'.repeat(64);
+      mockStatus = {
+        state: 'pending',
+        pending: true,
+        conflict: false,
+        latestSnapshot: remoteSnapshot(initialHash),
+        lastSyncedSha256: initialHash,
+        lastSyncedAt: '2026-07-24T00:00:00.000Z',
+      };
+      mockCreateSnapshotUploadPayload.mockImplementation(async () => ({
+        ...localPayload,
+        meta: { ...localPayload.meta, sha256: changedHash },
+      }));
+
+      const pageHideCall = windowMock.addEventListener.mock.calls.find((call: any[]) => call[0] === 'pagehide');
+      expect(pageHideCall).toBeDefined();
+      const pageHideHandler = pageHideCall![1] as () => void;
+
+      pageHideHandler();
+      await drainMicrotasks();
+
+      expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
+      expect(mockUploadSnapshot).toHaveBeenCalledWith(
+        localPayload.bytes,
+        expect.objectContaining({ sha256: changedHash }),
+        'auto',
+        { expectedSha256: initialHash },
+      );
+
+      dispose();
+      expect(windowMock.removeEventListener).toHaveBeenCalledWith('pagehide', pageHideHandler);
+      expect(windowMock.removeEventListener).toHaveBeenCalledWith('beforeunload', expect.any(Function));
+      dispose = undefined;
+    } finally {
+      dispose?.();
+      disposeAutoSync();
+      jest.useRealTimers();
+    }
+  });
+
+  it('guards beforeunload only while local changes are pending', async () => {
+    jest.useFakeTimers();
+    let dispose: (() => void) | undefined;
+    try {
+      const windowMock = globalThis.window as unknown as {
+        addEventListener: any;
+      };
+      dispose = initializeAutoSync();
+      await drainMicrotasks();
+
+      const beforeUnloadCall = windowMock.addEventListener.mock.calls.find(
+        (call: any[]) => call[0] === 'beforeunload',
+      );
+      expect(beforeUnloadCall).toBeDefined();
+      const beforeUnloadHandler = beforeUnloadCall![1] as (event: BeforeUnloadEvent) => void;
+
+      mockStatus = { state: 'synced', pending: false };
+      const syncedEvent = {
+        preventDefault: jest.fn(),
+        returnValue: 'unchanged',
+      } as unknown as BeforeUnloadEvent;
+      beforeUnloadHandler(syncedEvent);
+
+      expect(syncedEvent.preventDefault).not.toHaveBeenCalled();
+      expect(syncedEvent.returnValue).toBe('unchanged');
+
+      const initialHash = localPayload.meta.sha256;
+      mockStatus = { state: 'pending', pending: true, lastSyncedSha256: initialHash };
+      const pendingEvent = {
+        preventDefault: jest.fn(),
+        returnValue: 'unchanged',
+      } as unknown as BeforeUnloadEvent;
+      beforeUnloadHandler(pendingEvent);
+
+      expect(pendingEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(pendingEvent.returnValue).toBe('');
+
+      await drainMicrotasks();
+      dispose();
+      dispose = undefined;
+    } finally {
+      dispose?.();
+      disposeAutoSync();
+      jest.useRealTimers();
+    }
   });
 });
