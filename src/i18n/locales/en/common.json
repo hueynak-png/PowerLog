@@ -6,7 +6,8 @@
     "program": "Program",
     "formCheck": "VBT",
     "analytics": "Analytics",
-    "settings": "Settings"
+    "settings": "Settings",
+    "achievements": "Milestones"
   },
   "common": {
     "loading": "Loading…",
@@ -221,6 +222,215 @@
     "volumeHigh": "High",
     "bw7dTrend": "7-Day Avg Bodyweight",
     "bw7dDelta": "7d avg {{recent}} kg ({{delta}} kg / {{pct}}% vs prior 7d)"
+  },
+  "achievements": {
+    "title": "Strength Milestones",
+    "subtitle": "Derived from real training logs · Tap any medal for 3D view",
+    "unlockedCount": "{{unlocked}} / {{total}} Unlocked",
+    "completionRate": "Completion",
+    "weeklyStreak": "Weekly Rhythm",
+    "bestStreak": "Best {{weeks}} wk",
+    "totalTonnage": "Working Tonnage",
+    "completedSessions": "Sessions",
+    "peakSbd": "Peak SBD",
+    "peakDots": "Peak DOTS",
+    "tabs": {
+      "all": "All",
+      "strength": "Core Strength",
+      "discipline": "Discipline"
+    },
+    "statusFilter": {
+      "all": "All",
+      "unlocked": "Unlocked",
+      "inProgress": "In Progress"
+    },
+    "status": {
+      "unlocked": "Unlocked",
+      "locked": "In Progress",
+      "needBodyweight": "Log bodyweight first"
+    },
+    "achievedOn": "Achieved {{date}}",
+    "remaining": "{{delta}} to go",
+    "nextTargetsTitle": "Next Targets",
+    "nextTargetsSubtitle": "Closest milestones and your pinned focus goals",
+    "pinnedBadge": "Pinned",
+    "pinAction": "Pin goal",
+    "unpinAction": "Unpin goal",
+    "pinLimitHint": "Pin up to 3 locked targets",
+    "allUnlockedTitle": "All Phase 1 Milestones Unlocked",
+    "allUnlockedBody": "Keep pushing your training blocks — specialized milestones will arrive in future releases.",
+    "emptyTitle": "No Milestones Logged Yet",
+    "emptyBody": "Complete your first training session to start tracking plate clubs, SBD totals, and weekly rhythm.",
+    "startWorkoutCta": "Start Workout",
+    "analyticsSectionTitle": "Strength Milestones",
+    "analyticsHeaderPill": "Medals",
+    "analyticsViewAll": "View all ›",
+    "analyticsNextLabel": "Next target",
+    "analyticsAllClear": "All core milestones unlocked",
+    "summaryBannerTitle": "New Milestone Unlocked",
+    "summaryBannerSubtitle": "{{count}} milestone(s) earned this session",
+    "summaryViewAll": "View milestones ›",
+    "showcase": {
+      "verifiedStamp": "VERIFIED",
+      "lockedStamp": "IN PROGRESS",
+      "dragHint": "Drag to spin 360° · Double-tap or click Flip for reverse",
+      "flipToBack": "Flip to Reverse",
+      "flipToFront": "Flip to Front",
+      "earnedDateLabel": "Earned Date",
+      "recordedValueLabel": "Recorded Value"
+    },
+    "units": {
+      "kg": "kg",
+      "tonnes": "t",
+      "bw_ratio": "× BW",
+      "dots": "DOTS",
+      "sessions": "sessions",
+      "weeks": "wk"
+    },
+    "groups": {
+      "plate_club": "Barbell Load Milestones",
+      "sbd_total": "SBD Total",
+      "relative_strength": "Relative Strength",
+      "dots_tier": "DOTS Strength Rating",
+      "sessions": "Training Sessions",
+      "tonnage": "Lifetime Tonnage",
+      "consistency": "Weekly Consistency"
+    },
+    "tags": {
+      "plate1": "1 Plate",
+      "plate2": "2 Plates",
+      "plate3": "3 Plates",
+      "plate4": "4 Plates",
+      "plate5": "5 Plates",
+      "sbd300": "300 kg",
+      "club1000lb": "1000 lb",
+      "sbd600": "600 kg",
+      "bw10": "1.0× BW",
+      "bw15": "1.5× BW",
+      "bw20": "2.0× BW",
+      "dotsNovice": "250+",
+      "dotsIntermediate": "325+",
+      "dotsAdvanced": "400+",
+      "dotsElite": "475+"
+    },
+    "items": {
+      "bench_60": {
+        "title": "60 kg Bench Press",
+        "desc": "Complete a working bench press set at 60 kg or above (1 plate per side)"
+      },
+      "bench_100": {
+        "title": "100 kg Bench Club",
+        "desc": "Complete a working bench press set at 100 kg or above (2 plates per side)"
+      },
+      "bench_140": {
+        "title": "140 kg Bench Press",
+        "desc": "Complete a working bench press set at 140 kg or above (3 plates per side)"
+      },
+      "squat_100": {
+        "title": "100 kg Squat Club",
+        "desc": "Complete a working squat set at 100 kg or above (2 plates per side)"
+      },
+      "squat_140": {
+        "title": "140 kg Squat",
+        "desc": "Complete a working squat set at 140 kg or above (3 plates per side)"
+      },
+      "squat_180": {
+        "title": "180 kg Squat",
+        "desc": "Complete a working squat set at 180 kg or above (4 plates per side)"
+      },
+      "deadlift_140": {
+        "title": "140 kg Deadlift",
+        "desc": "Complete a working deadlift set at 140 kg or above (3 plates per side)"
+      },
+      "deadlift_180": {
+        "title": "180 kg Deadlift",
+        "desc": "Complete a working deadlift set at 180 kg or above (4 plates per side)"
+      },
+      "deadlift_220": {
+        "title": "220 kg Deadlift",
+        "desc": "Complete a working deadlift set at 220 kg or above (5 plates per side)"
+      },
+      "sbd_300": {
+        "title": "300 kg Total",
+        "desc": "Reach a 300 kg combined reliable e1RM across squat, bench, and deadlift"
+      },
+      "sbd_454": {
+        "title": "1,000 lb Club",
+        "desc": "Surpass a 454 kg (1,000 lb) combined reliable e1RM across all three lifts"
+      },
+      "sbd_600": {
+        "title": "600 kg Total",
+        "desc": "Reach a 600 kg combined reliable e1RM across squat, bench, and deadlift"
+      },
+      "rel_bench_1_0": {
+        "title": "Bodyweight Bench",
+        "desc": "Reach a competition bench reliable e1RM of 1.0× your bodyweight"
+      },
+      "rel_squat_1_5": {
+        "title": "1.5× BW Squat",
+        "desc": "Reach a competition squat reliable e1RM of 1.5× your bodyweight"
+      },
+      "rel_deadlift_2_0": {
+        "title": "2.0× BW Deadlift",
+        "desc": "Reach a competition deadlift reliable e1RM of 2.0× your bodyweight"
+      },
+      "dots_250": {
+        "title": "DOTS 250 · Novice",
+        "desc": "Reach a DOTS strength rating of 250 from your SBD total and bodyweight"
+      },
+      "dots_325": {
+        "title": "DOTS 325 · Intermediate",
+        "desc": "Reach a DOTS strength rating of 325 from your SBD total and bodyweight"
+      },
+      "dots_400": {
+        "title": "DOTS 400 · Advanced",
+        "desc": "Reach a DOTS strength rating of 400 from your SBD total and bodyweight"
+      },
+      "dots_475": {
+        "title": "DOTS 475 · Elite",
+        "desc": "Reach a DOTS strength rating of 475 from your SBD total and bodyweight"
+      },
+      "sessions_1": {
+        "title": "First Session",
+        "desc": "Complete and save your first full training session"
+      },
+      "sessions_10": {
+        "title": "10 Sessions",
+        "desc": "Log 10 completed training sessions"
+      },
+      "sessions_50": {
+        "title": "50 Sessions",
+        "desc": "Log 50 completed training sessions"
+      },
+      "sessions_100": {
+        "title": "100 Sessions",
+        "desc": "Log 100 completed training sessions"
+      },
+      "tonnage_10t": {
+        "title": "10-Tonne Milestone",
+        "desc": "Lift 10 tonnes (10,000 kg) in cumulative working-set tonnage"
+      },
+      "tonnage_100t": {
+        "title": "100-Tonne Club",
+        "desc": "Lift 100 tonnes (100,000 kg) in cumulative working-set tonnage"
+      },
+      "tonnage_500t": {
+        "title": "500-Tonne Milestone",
+        "desc": "Lift 500 tonnes (500,000 kg) in cumulative working-set tonnage"
+      },
+      "streak_weeks_4": {
+        "title": "4-Week Rhythm",
+        "desc": "Train at least twice per week for 4 consecutive weeks (rest weeks protected)"
+      },
+      "streak_weeks_12": {
+        "title": "12-Week Block",
+        "desc": "Train at least twice per week for 12 consecutive weeks (rest weeks protected)"
+      },
+      "streak_weeks_26": {
+        "title": "26-Week Half-Year",
+        "desc": "Train at least twice per week for 26 consecutive weeks (rest weeks protected)"
+      }
+    }
   },
   "program": {
     "programBuilder": "Program builder",

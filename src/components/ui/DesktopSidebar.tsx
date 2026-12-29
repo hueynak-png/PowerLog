@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
-import { useRouter, type Href } from 'expo-router';
+import { usePathname, useRouter, type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
 import { useColorScheme } from '@/components/useColorScheme';
@@ -42,12 +42,13 @@ const PRIMARY_TABS: Array<{ name: PrimaryTabName; labelKey: PrimaryLabelKey }> =
 
 const SECONDARY_LINKS: Array<{
   href: string;
-  name: 'review' | 'recovery';
+  name: 'review' | 'recovery' | 'achievements';
   zh: string;
   en: string;
   badge?: string;
 }> = [
   { href: '/review', name: 'review', zh: 'AI 周报', en: 'AI Review' },
+  { href: '/achievements', name: 'achievements', zh: '成就与里程碑', en: 'Milestones' },
   { href: '/recovery', name: 'recovery', zh: '本地备份恢复', en: 'Local Backups' },
 ];
 
@@ -65,6 +66,7 @@ export function DesktopSidebar({
 }: DesktopSidebarProps) {
   const { t, i18n } = useTranslation();
   const router = useRouter();
+  const pathname = usePathname();
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
   const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
@@ -196,30 +198,42 @@ export function DesktopSidebar({
           </Text>
         ) : null}
         <View style={styles.navList}>
-          {SECONDARY_LINKS.map((item) => (
-            <Pressable
-              key={item.href}
-              onPress={() => router.push(item.href as Href)}
-              style={({ pressed }) => [
-                styles.navItem,
-                collapsed && styles.navItemCentered,
-                pressed && styles.pressed,
-              ]}
-              accessibilityRole="button"
-            >
-              <NavIcon name={item.name} size={18} strokeWidth={1.75} color={theme.textSecondary} />
-              {!collapsed ? (
-                <View style={styles.secondaryLabelRow}>
-                  <Text style={styles.navLabel}>{isZh ? item.zh : item.en}</Text>
-                  {item.badge ? (
-                    <View style={styles.miniBadge}>
-                      <Text style={styles.miniBadgeText}>{item.badge}</Text>
-                    </View>
-                  ) : null}
-                </View>
-              ) : null}
-            </Pressable>
-          ))}
+          {SECONDARY_LINKS.map((item) => {
+            const isSecondaryActive = pathname === item.href;
+            return (
+              <Pressable
+                key={item.href}
+                onPress={() => router.push(item.href as Href)}
+                style={({ pressed }) => [
+                  styles.navItem,
+                  isSecondaryActive && styles.navItemActive,
+                  collapsed && styles.navItemCentered,
+                  pressed && styles.pressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSecondaryActive }}
+              >
+                <NavIcon
+                  name={item.name}
+                  size={18}
+                  strokeWidth={1.75}
+                  color={isSecondaryActive ? '#FFFFFF' : theme.textSecondary}
+                />
+                {!collapsed ? (
+                  <View style={styles.secondaryLabelRow}>
+                    <Text style={[styles.navLabel, isSecondaryActive && styles.navLabelActive]}>
+                      {isZh ? item.zh : item.en}
+                    </Text>
+                    {item.badge ? (
+                      <View style={styles.miniBadge}>
+                        <Text style={styles.miniBadgeText}>{item.badge}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
@@ -407,7 +421,7 @@ const createStyles = (theme: ColorPalette, isDark: boolean) =>
       gap: spacing.xs,
     },
     miniBadge: {
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       backgroundColor: theme.primarySoft,
       borderWidth: 1,
       borderColor: theme.primaryBorder,

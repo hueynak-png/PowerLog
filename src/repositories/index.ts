@@ -1,3 +1,4 @@
+export * from './achievementsRepository';
 export * from './analyticsRepository';
 export * from './bodyweightRepository';
 export * from './exerciseRepository';

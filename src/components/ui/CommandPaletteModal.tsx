@@ -119,6 +119,16 @@ export function CommandPaletteModal({ visible, onClose }: CommandPaletteModalPro
         run: go('/review'),
       },
       {
+        id: 'achievements',
+        icon: '◆',
+        labelZh: '成就与里程碑（配片俱乐部 · 三大项总重 · 周节律）',
+        labelEn: 'Strength Milestones (Plate Club · SBD Total · Consistency)',
+        keywords:
+          'achievement milestone badge trophy plate club sbd dots streak 成就 里程碑 勋绩 配片 总成绩 连续',
+        hint: 'Goals',
+        run: go('/achievements'),
+      },
+      {
         id: 'recovery',
         icon: '💾',
         labelZh: '本地备份恢复（恢复前自动留底）',

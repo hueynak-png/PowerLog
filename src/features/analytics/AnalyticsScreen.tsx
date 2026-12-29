@@ -28,10 +28,12 @@ import {
   SectionHeader,
   SegmentedSlider,
 } from '@/src/components/ui';
+import { NavIcon } from '@/src/components/ui/NavIcons';
 import type { NutritionEntry, Profile, SetFormAnalysisRecord } from '@/src/domain/types';
 import { NutritionAnalyticsCard } from '@/src/features/analytics/components/NutritionAnalyticsCard';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
+import type { AchievementEvaluationResult } from '@/src/lib/achievements';
 import { formatLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { computeBodyweightTrend } from '@/src/lib/nutrition';
@@ -47,6 +49,7 @@ import {
   getCurrentCycle,
   getCurrentE1rmForLift,
   getE1RMHistory,
+  getEvaluatedAchievements,
   getMaxes,
   getMuscleGroupVolume,
   getProfile,
@@ -114,8 +117,9 @@ function getCurrentWeekBounds(): { weekStart: string; weekEnd: string } {
 
 export function AnalyticsScreen() {
   const db = useDatabase();
-  const { isDesktop, isTablet } = useResponsiveLayout();
+  const { width: viewportWidth, isDesktop, isTablet } = useResponsiveLayout();
   const isWideLayout = isDesktop || isTablet;
+  const isNarrowPhone = viewportWidth < 430;
   const { t, i18n } = useTranslation();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -180,6 +184,8 @@ export function AnalyticsScreen() {
   const [personalRecords, setPersonalRecords] = useState<ExercisePersonalRecord[]>([]);
   const [recentVbtRecords, setRecentVbtRecords] = useState<SetFormAnalysisRecord[]>([]);
   const [athleteSex, setAthleteSexState] = useState<AthleteSex>(() => getAthleteSex());
+  const [achievementsResult, setAchievementsResult] =
+    useState<AchievementEvaluationResult | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -221,6 +227,7 @@ export function AnalyticsScreen() {
           profileRow,
           prRows,
           vbtRows,
+          achievementEval,
         ] = await Promise.all([
           getWeeklyVolume(db, rangeCfg.weeks),
           getE1RMHistory(db, 'squat', rangeCfg.e1rmLimit),
@@ -242,6 +249,9 @@ export function AnalyticsScreen() {
           getProfile(db),
           getPersonalRecords(db, 10),
           getRecentSetFormAnalyses(db, 3).catch(() => [] as SetFormAnalysisRecord[]),
+          getEvaluatedAchievements(db, { athleteSex }).catch(
+            () => null as AchievementEvaluationResult | null,
+          ),
         ]);
 
         if (seq !== loadSeqRef.current) return;
@@ -296,6 +306,7 @@ export function AnalyticsScreen() {
         setProfile(profileRow);
         setPersonalRecords(prRows);
         setRecentVbtRecords(vbtRows);
+        setAchievementsResult(achievementEval);
         hasLoadedOnceRef.current = true;
       } catch (err) {
         if (seq === loadSeqRef.current) {
@@ -307,7 +318,7 @@ export function AnalyticsScreen() {
         }
       }
     },
-    [db, dateRange],
+    [db, dateRange, athleteSex],
   );
 
   useFocusEffect(
@@ -554,6 +565,11 @@ export function AnalyticsScreen() {
   };
 
   const visiblePersonalRecords = prExpanded ? personalRecords : personalRecords.slice(0, 5);
+
+  const achievementsUnlocked = achievementsResult?.summary.unlockedCount ?? 0;
+  const achievementsTotal = achievementsResult?.summary.totalCount ?? 0;
+  const achievementsCountLabel = `${achievementsUnlocked}/${achievementsTotal}`;
+  const achievementsPillA11yLabel = `${t('achievements.analyticsHeaderPill')} ${achievementsCountLabel}`;
 
   const bentoSummarySection = (
     <View style={[styles.bentoRow, isWideLayout && styles.bentoRowDesktop]}>
@@ -1609,10 +1625,9 @@ export function AnalyticsScreen() {
             {/* Open A2 Frameless Large Title Header */}
             <View style={[styles.hero, { paddingTop: insets.top + spacing.sm }]}>
               <View style={styles.heroHeaderRow}>
-                <View style={styles.heroTitleBlock}>
-                  <Text style={styles.pageTitle}>{t('nav.analytics')}</Text>
-                  <Text style={styles.subtitle}>{t('analytics.strengthTrendsWorkload')}</Text>
-                </View>
+                <Text style={styles.pageTitle} numberOfLines={1}>
+                  {t('nav.analytics')}
+                </Text>
 
                 <View style={styles.heroActions}>
                   <Pressable
@@ -1625,12 +1640,13 @@ export function AnalyticsScreen() {
                     testID="analytics-export-csv"
                     style={({ pressed }) => [
                       styles.actionPill,
+                      isNarrowPhone && styles.compactActionPill,
                       webSoftTileShadow,
                       pressed && styles.pressed,
                       isExporting && { opacity: 0.6 },
                     ]}
                   >
-                    <Text style={styles.actionPillText}>
+                    <Text style={styles.actionPillText} numberOfLines={1}>
                       {isExporting
                         ? isChinese
                           ? '导出中…'
@@ -1641,6 +1657,37 @@ export function AnalyticsScreen() {
                     </Text>
                   </Pressable>
 
+                  {achievementsResult ? (
+                    <Pressable
+                      onPress={() => {
+                        triggerHapticSelection();
+                        router.push('/achievements' as Href);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={achievementsPillA11yLabel}
+                      testID="analytics-milestones-entry"
+                      style={({ pressed }) => [
+                        styles.reviewPill,
+                        styles.milestonesPill,
+                        isNarrowPhone && styles.compactActionPill,
+                        webSoftTileShadow,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <NavIcon
+                        name="achievements"
+                        size={15}
+                        strokeWidth={1.85}
+                        color={theme.primary}
+                      />
+                      <Text style={styles.milestonesPillText} numberOfLines={1}>
+                        {isNarrowPhone
+                          ? `${achievementsCountLabel} ›`
+                          : `${t('achievements.analyticsHeaderPill')} ${achievementsCountLabel} ›`}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+
                   <Pressable
                     onPress={() => {
                       triggerHapticSelection();
@@ -1650,16 +1697,19 @@ export function AnalyticsScreen() {
                     accessibilityLabel={isChinese ? 'AI 周报' : 'AI Review'}
                     style={({ pressed }) => [
                       styles.reviewPill,
+                      isNarrowPhone && styles.compactActionPill,
                       webSoftTileShadow,
                       pressed && styles.pressed,
                     ]}
                   >
-                    <Text style={styles.reviewPillText}>
+                    <Text style={styles.reviewPillText} numberOfLines={1}>
                       {isChinese ? 'AI 周报 ›' : 'AI Review ›'}
                     </Text>
                   </Pressable>
                 </View>
               </View>
+
+              <Text style={styles.subtitle}>{t('analytics.strengthTrendsWorkload')}</Text>
 
               {/* Global Date-Range Selector (30D / 90D / 1Y / ALL) */}
               <View style={styles.dateRangeRow}>
@@ -1823,19 +1873,20 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
     hero: { paddingBottom: 2, gap: spacing.sm },
     heroHeaderRow: {
       flexDirection: 'row',
-      alignItems: 'flex-end',
+      alignItems: 'center',
       justifyContent: 'space-between',
       gap: spacing.sm,
-    },
-    heroTitleBlock: {
-      flex: 1,
-      minWidth: 0,
     },
     heroActions: {
       flexDirection: 'row',
       alignItems: 'center',
+      justifyContent: 'flex-end',
+      flexWrap: 'wrap',
       gap: spacing.xs + 2,
-      flexShrink: 0,
+      flexShrink: 1,
+    },
+    compactActionPill: {
+      paddingHorizontal: spacing.sm + 2,
     },
     dateRangeRow: {
       marginTop: 2,
@@ -1882,6 +1933,17 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
       shadowOpacity: 1,
       shadowRadius: 8,
       elevation: 1,
+    },
+    milestonesPill: {
+      flexDirection: 'row',
+      gap: spacing.xs + 1,
+      paddingHorizontal: spacing.sm + 2,
+    },
+    milestonesPillText: {
+      ...typography.footnote,
+      color: theme.primary,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
     },
     reviewPillText: {
       ...typography.footnote,

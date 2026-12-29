@@ -12,7 +12,9 @@ export type NavIconName =
   | 'recovery'
   | 'search'
   | 'collapse'
-  | 'expand';
+  | 'expand'
+  | 'achievements'
+  | 'pin';
 
 export interface NavIconProps {
   name: NavIconName | string;
@@ -193,6 +195,35 @@ export function NavIcon({
           />
           <Path d="M9.7 13.6 11.4 15.3 14.5 11.8" {...outline} />
         </>
+      );
+      break;
+
+    case 'achievements':
+      // Achievements — geometric trophy / milestone cup in linear outline style
+      content = (
+        <>
+          <Path d="M7.2 3.8h7.6v3.6a3.8 3.8 0 0 1-7.6 0V3.8Z" {...outline} />
+          <Path d="M7.2 5H5.1a1.6 1.6 0 0 0 0 3.2h2.1" {...outline} />
+          <Path d="M14.8 5h2.1a1.6 1.6 0 0 1 0 3.2h-2.1" {...outline} />
+          <Path d="M11 11.2v3.6" {...outline} />
+          <Path d="M7.8 18.2h6.4" {...outline} />
+          <Path d="M9.2 14.8h3.6l.6 3.4H8.6l.6-3.4Z" {...outline} />
+        </>
+      );
+      break;
+
+    case 'pin':
+      // Pin — minimal bookmark / target flag, solid when focused, linear when not
+      content = focused ? (
+        <Path
+          d="M6.5 3.8h9a1 1 0 0 1 1 1v13.4l-5.5-3.4-5.5 3.4V4.8a1 1 0 0 1 1-1Z"
+          fill={color}
+        />
+      ) : (
+        <Path
+          d="M6.5 3.8h9a1 1 0 0 1 1 1v13.4l-5.5-3.4-5.5 3.4V4.8a1 1 0 0 1 1-1Z"
+          {...outline}
+        />
       );
       break;
 

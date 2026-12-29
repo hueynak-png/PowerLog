@@ -4,25 +4,32 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-n
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useColorScheme } from '@/components/useColorScheme';
+import { AchievementMedalArt, MedalShowcaseModal, getMedalDesignSpec } from '@/src/components/achievements';
 import { GeminiBackdrop, SafeAreaView, ScreenTransition } from '@/src/components/ui';
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
 import { MetricCard } from '@/src/components/ui/MetricCard';
+import { NavIcon } from '@/src/components/ui/NavIcons';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { PostWorkoutAiReportCard } from '@/src/components/workout/PostWorkoutAiReportCard';
 import type { CyclePhase, SetFormAnalysisRecord } from '@/src/domain/types';
+import { formatMilestoneValue } from '@/src/features/achievements/formatters';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import i18n from '@/src/i18n';
+import { markAchievementsSeen, type EvaluatedAchievement } from '@/src/lib/achievements';
 import {
   normalizeDailyStrengthAnalysis,
   type NormalizedDailyAnalysis,
 } from '@/src/lib/aiReportNormalizer';
 import { formatDurationLocale } from '@/src/lib/date';
+import { triggerHapticSuccess } from '@/src/lib/haptics';
 import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
 import {
   getCurrentCycle,
   getFormAnalysesBySession,
+  getNewlyUnlockedAchievementsForSession,
   getProgramDayContext,
   getRecentExerciseHistory,
   updateWorkoutSession,
@@ -59,6 +66,7 @@ export function WorkoutSummaryScreen() {
   const isWideLayout = isDesktop || isTablet;
   const horizontalPadding = isDesktop ? spacing.xxl : isTablet ? spacing.xl : spacing.lg;
   const theme = useThemeColors();
+  const isDark = useColorScheme() === 'dark';
   const styles = useMemo(() => createStyles(theme), [theme]);
   const currentLocale = i18n.language;
   const session = useActiveWorkoutStore((state) => state.session);
@@ -71,7 +79,10 @@ export function WorkoutSummaryScreen() {
   const [currentPhase, setCurrentPhase] = useState<CyclePhase | undefined>(undefined);
   const [weekNumber, setWeekNumber] = useState<number | undefined>(undefined);
   const [formAnalyses, setFormAnalyses] = useState<SetFormAnalysisRecord[]>([]);
+  const [newlyUnlocked, setNewlyUnlocked] = useState<EvaluatedAchievement[]>([]);
+  const [selectedMilestone, setSelectedMilestone] = useState<EvaluatedAchievement | null>(null);
   const analyzingRef = useRef(false);
+  const celebratedSessionIdRef = useRef<string | null>(null);
   const isZh = (currentLocale ?? 'zh').toLowerCase().startsWith('zh');
 
   useFocusEffect(
@@ -80,14 +91,28 @@ export function WorkoutSummaryScreen() {
         setFormAnalyses([]);
         return undefined;
       }
+      const sessionId = session.id;
       let cancelled = false;
-      getFormAnalysesBySession(db, session.id)
+      getFormAnalysesBySession(db, sessionId)
         .then((records) => {
           if (!cancelled) {
             setFormAnalyses(records);
           }
         })
         .catch(() => undefined);
+      getNewlyUnlockedAchievementsForSession(db, sessionId)
+        .catch(() => [] as EvaluatedAchievement[])
+        .then((items) => {
+          if (cancelled) {
+            return;
+          }
+          setNewlyUnlocked(items);
+          if (items.length > 0 && celebratedSessionIdRef.current !== sessionId) {
+            celebratedSessionIdRef.current = sessionId;
+            triggerHapticSuccess();
+            markAchievementsSeen(items.map((item) => item.definition.id));
+          }
+        });
       return () => {
         cancelled = true;
       };
@@ -349,6 +374,59 @@ export function WorkoutSummaryScreen() {
               <MetricCard label={t('common.volume')} value={`${Math.round(summary.totalVolume)}`} unit="kg" color={theme.textPrimary} />
             </View>
 
+            {newlyUnlocked.length > 0 ? (
+              <View style={styles.milestoneBanner}>
+                <View style={styles.milestoneBannerHeader}>
+                  <View style={styles.milestoneBannerTitleRow}>
+                    <NavIcon name="achievements" size={18} strokeWidth={1.75} color={theme.success} />
+                    <Text style={styles.milestoneBannerTitle}>
+                      {t('achievements.summaryBannerTitle')}
+                    </Text>
+                  </View>
+                  <Pressable
+                    hitSlop={6}
+                    onPress={() => router.push('/achievements' as Href)}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.milestoneBannerLink}>
+                      {t('achievements.summaryViewAll')}
+                    </Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.milestoneBannerSubtitle}>
+                  {t('achievements.summaryBannerSubtitle', { count: newlyUnlocked.length })}
+                </Text>
+                <View style={styles.milestoneRows}>
+                  {newlyUnlocked.slice(0, 3).map((item, index) => (
+                    <Pressable
+                      key={item.definition.id}
+                      onPress={() => setSelectedMilestone(item)}
+                      accessibilityRole="button"
+                      style={[
+                        styles.milestoneRow,
+                        index > 0 && styles.milestoneRowDivider,
+                      ]}
+                    >
+                      <AchievementMedalArt
+                        spec={getMedalDesignSpec(item.definition.id)}
+                        unlocked={true}
+                        mode="flat"
+                        size={38}
+                        isDark={isDark}
+                        uidPrefix="summary"
+                      />
+                      <Text style={styles.milestoneRowTitle} numberOfLines={1}>
+                        {t(item.definition.titleKey)}
+                      </Text>
+                      <Text style={styles.milestoneRowValue}>
+                        {formatMilestoneValue(item.currentValue, item.definition.unit, t)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
             <SectionHeader title={t('workout.mainLifts')} />
             {summary.mainLiftPerformance.length > 0 ? (
               summary.mainLiftPerformance.map((lift, index) => (
@@ -592,6 +670,11 @@ export function WorkoutSummaryScreen() {
             </View>
             </View>
           </ScrollView>
+          <MedalShowcaseModal
+            achievement={selectedMilestone}
+            visible={selectedMilestone !== null}
+            onClose={() => setSelectedMilestone(null)}
+          />
         </SafeAreaView>
       </ScreenTransition>
     </GeminiBackdrop>
@@ -609,6 +692,52 @@ function createStyles(theme: ColorPalette) {
     title: { ...typography.largeTitle, color: theme.textPrimary, marginTop: spacing.sm },
     subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.sm, lineHeight: 22 },
     metricsRow: { flexDirection: 'row', gap: spacing.sm, justifyContent: 'space-between', minWidth: 0 },
+    milestoneBanner: {
+      borderRadius: radius.lg,
+      backgroundColor: theme.successSoft,
+      borderWidth: 1,
+      borderColor: theme.successBorder,
+      padding: spacing.lg,
+      marginBottom: spacing.lg,
+    },
+    milestoneBannerHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    milestoneBannerTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      flex: 1,
+    },
+    milestoneBannerTitle: { ...typography.subhead, fontWeight: '600', color: theme.success },
+    milestoneBannerLink: { ...typography.footnote, fontWeight: '600', color: theme.primary },
+    milestoneBannerSubtitle: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      marginTop: spacing.xs,
+    },
+    milestoneRows: { marginTop: spacing.md },
+    milestoneRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingVertical: spacing.sm,
+    },
+    milestoneRowDivider: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.successBorder,
+    },
+    milestoneRowTitle: { ...typography.subhead, fontWeight: '600', color: theme.textPrimary, flex: 1 },
+    milestoneRowValue: {
+      ...typography.footnote,
+      fontWeight: '600',
+      color: theme.success,
+      fontVariant: ['tabular-nums'],
+    },
     card: { gap: spacing.sm },
     cardTitle: { ...typography.headline, color: theme.textPrimary },
     cardSubtitle: { ...typography.footnote, color: theme.textSecondary },

@@ -6,7 +6,217 @@
     "program": "计划",
     "formCheck": "测速",
     "analytics": "分析",
+    "achievements": "里程碑",
     "settings": "设置"
+  },
+  "achievements": {
+    "title": "力量里程碑",
+    "subtitle": "基于真实训练记录自动评定 · 点击任意勋章 3D 检视",
+    "unlockedCount": "已达成 {{unlocked}} / {{total}}",
+    "completionRate": "完成度",
+    "weeklyStreak": "当前周节律",
+    "bestStreak": "历史最长 {{weeks}} 周",
+    "totalTonnage": "累计有效吨位",
+    "completedSessions": "有效完赛",
+    "peakSbd": "三大项峰值",
+    "peakDots": "峰值 DOTS",
+    "tabs": {
+      "all": "全部",
+      "strength": "核心力量",
+      "discipline": "长期纪律"
+    },
+    "statusFilter": {
+      "all": "全部状态",
+      "unlocked": "已达成",
+      "inProgress": "待解锁"
+    },
+    "status": {
+      "unlocked": "已达成",
+      "locked": "进行中",
+      "needBodyweight": "需先记录体重"
+    },
+    "achievedOn": "达成于 {{date}}",
+    "remaining": "距目标还差 {{delta}}",
+    "nextTargetsTitle": "下一冲击目标",
+    "nextTargetsSubtitle": "距离达成最近的里程碑与你的置顶聚焦",
+    "pinnedBadge": "已置顶",
+    "pinAction": "置顶目标",
+    "unpinAction": "取消置顶",
+    "pinLimitHint": "最多可置顶 3 个待解锁目标",
+    "allUnlockedTitle": "当前阶段里程碑已全部达成",
+    "allUnlockedBody": "继续保持周期训练，更多专项里程碑将在后续版本扩展。",
+    "emptyTitle": "尚未开始积累里程碑",
+    "emptyBody": "完成你的第一场正式训练后，配片俱乐部、三大项总重与周节律数据将自动点亮。",
+    "startWorkoutCta": "开始训练",
+    "analyticsSectionTitle": "力量里程碑",
+    "analyticsHeaderPill": "勋章",
+    "analyticsViewAll": "查看全部 ›",
+    "analyticsNextLabel": "下一目标",
+    "analyticsAllClear": "核心阶段全部达成",
+    "summaryBannerTitle": "本次训练解锁新里程碑",
+    "summaryBannerSubtitle": "共达成 {{count}} 项新里程碑",
+    "summaryViewAll": "查看里程碑 ›",
+    "showcase": {
+      "verifiedStamp": "已认证",
+      "lockedStamp": "待铸造",
+      "dragHint": "左右拖拽 360° 旋转检视 · 双击或点击翻转背面",
+      "flipToBack": "翻看背面雕刻",
+      "flipToFront": "返回正面徽章",
+      "earnedDateLabel": "达成日期",
+      "recordedValueLabel": "实测记录"
+    },
+    "units": {
+      "kg": "kg",
+      "tonnes": "吨",
+      "bw_ratio": "× BW",
+      "dots": "DOTS",
+      "sessions": "场",
+      "weeks": "周"
+    },
+    "groups": {
+      "plate_club": "主项大重量里程碑",
+      "sbd_total": "三大项总成绩",
+      "relative_strength": "相对力量（体重倍数）",
+      "dots_tier": "DOTS 力量等级",
+      "sessions": "累计训练场次",
+      "tonnage": "累计有效总吨位",
+      "consistency": "周训练节律"
+    },
+    "tags": {
+      "plate1": "每侧 1 片",
+      "plate2": "每侧 2 片",
+      "plate3": "每侧 3 片",
+      "plate4": "每侧 4 片",
+      "plate5": "每侧 5 片",
+      "sbd300": "300 kg",
+      "club1000lb": "1000 lb",
+      "sbd600": "600 kg",
+      "bw10": "1.0× 体重",
+      "bw15": "1.5× 体重",
+      "bw20": "2.0× 体重",
+      "dotsNovice": "250+",
+      "dotsIntermediate": "325+",
+      "dotsAdvanced": "400+",
+      "dotsElite": "475+"
+    },
+    "items": {
+      "bench_60": {
+        "title": "卧推 60 kg",
+        "desc": "正式卧推组实测推起 60 kg（每侧 1 片 20 kg 杠片）"
+      },
+      "bench_100": {
+        "title": "卧推破百",
+        "desc": "正式卧推组实测推起 100 kg（每侧 2 片 20 kg 杠片）"
+      },
+      "bench_140": {
+        "title": "卧推 140 kg",
+        "desc": "正式卧推组实测推起 140 kg（每侧 3 片 20 kg 杠片）"
+      },
+      "squat_100": {
+        "title": "深蹲破百",
+        "desc": "正式深蹲组实测蹲起 100 kg（每侧 2 片 20 kg 杠片）"
+      },
+      "squat_140": {
+        "title": "深蹲 140 kg",
+        "desc": "正式深蹲组实测蹲起 140 kg（每侧 3 片 20 kg 杠片）"
+      },
+      "squat_180": {
+        "title": "深蹲 180 kg",
+        "desc": "正式深蹲组实测蹲起 180 kg（每侧 4 片 20 kg 杠片）"
+      },
+      "deadlift_140": {
+        "title": "硬拉 140 kg",
+        "desc": "正式硬拉组实测拉起 140 kg（每侧 3 片 20 kg 杠片）"
+      },
+      "deadlift_180": {
+        "title": "硬拉 180 kg",
+        "desc": "正式硬拉组实测拉起 180 kg（每侧 4 片 20 kg 杠片）"
+      },
+      "deadlift_220": {
+        "title": "硬拉 220 kg",
+        "desc": "正式硬拉组实测拉起 220 kg（每侧 5 片 20 kg 杠片）"
+      },
+      "sbd_300": {
+        "title": "三大项 300 kg",
+        "desc": "深蹲、卧推、硬拉可靠预估 1RM 总和达到 300 kg"
+      },
+      "sbd_454": {
+        "title": "千磅俱乐部",
+        "desc": "三大项可靠预估 1RM 总和突破 454 kg（1,000 lb）"
+      },
+      "sbd_600": {
+        "title": "三大项 600 kg",
+        "desc": "深蹲、卧推、硬拉可靠预估 1RM 总和达到 600 kg"
+      },
+      "rel_bench_1_0": {
+        "title": "自重卧推",
+        "desc": "卧推可靠预估 1RM 达到自身体重的 1.0 倍"
+      },
+      "rel_squat_1_5": {
+        "title": "1.5 倍体重深蹲",
+        "desc": "深蹲可靠预估 1RM 达到自身体重的 1.5 倍"
+      },
+      "rel_deadlift_2_0": {
+        "title": "2 倍体重硬拉",
+        "desc": "硬拉可靠预估 1RM 达到自身体重的 2.0 倍"
+      },
+      "dots_250": {
+        "title": "DOTS 250 · 入门突破",
+        "desc": "结合三大项总重与体重，DOTS 评分达到 250 分"
+      },
+      "dots_325": {
+        "title": "DOTS 325 · 进阶力量",
+        "desc": "结合三大项总重与体重，DOTS 评分达到 325 分"
+      },
+      "dots_400": {
+        "title": "DOTS 400 · 赛级门槛",
+        "desc": "结合三大项总重与体重，DOTS 评分达到 400 分"
+      },
+      "dots_475": {
+        "title": "DOTS 475 · 精英级",
+        "desc": "结合三大项总重与体重，DOTS 评分达到 475 分"
+      },
+      "sessions_1": {
+        "title": "首次完训",
+        "desc": "完整记录并结束第 1 场有效训练"
+      },
+      "sessions_10": {
+        "title": "累计 10 训",
+        "desc": "累计完成 10 场有效训练"
+      },
+      "sessions_50": {
+        "title": "累计 50 训",
+        "desc": "累计完成 50 场有效训练"
+      },
+      "sessions_100": {
+        "title": "百场铁馆",
+        "desc": "累计完成 100 场有效训练"
+      },
+      "tonnage_10t": {
+        "title": "举重 10 吨",
+        "desc": "正式组累计有效总吨位达到 10 吨（10,000 kg）"
+      },
+      "tonnage_100t": {
+        "title": "百吨俱乐部",
+        "desc": "正式组累计有效总吨位达到 100 吨（100,000 kg）"
+      },
+      "tonnage_500t": {
+        "title": "五百吨里程碑",
+        "desc": "正式组累计有效总吨位达到 500 吨（500,000 kg）"
+      },
+      "streak_weeks_4": {
+        "title": "连续 4 周",
+        "desc": "连续 4 周保持每周至少 2 次有效训练（标记休息周自动保护）"
+      },
+      "streak_weeks_12": {
+        "title": "连续 12 周",
+        "desc": "连续 12 周保持每周至少 2 次有效训练（标记休息周自动保护）"
+      },
+      "streak_weeks_26": {
+        "title": "连续 26 周",
+        "desc": "连续 26 周保持每周至少 2 次有效训练（标记休息周自动保护）"
+      }
+    }
   },
   "common": {
     "loading": "加载中…",
