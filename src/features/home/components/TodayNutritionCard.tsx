@@ -1652,14 +1652,11 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
                         </Text>
                       </View>
 
-                      <View style={styles.foodBottomRow}>
-                        <Text
-                          style={styles.foodMeta}
-                          numberOfLines={1}
-                        >
-                          {item.serving} · P{protein} C{carbs} F{fat}
-                        </Text>
+                      <Text style={styles.foodMeta}>
+                        {item.serving} · P{protein} C{carbs} F{fat}
+                      </Text>
 
+                      <View style={styles.foodBottomRow}>
                         <View style={styles.stepper}>
                           <Pressable
                             onPress={() =>
@@ -2537,9 +2534,9 @@ const createStyles = (theme: ColorPalette) =>
       minHeight: 32,
       paddingHorizontal: spacing.md,
       borderRadius: radius.sm,
-      backgroundColor: theme.accentSoft,
+      backgroundColor: theme.primarySoft,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.accentBorder,
+      borderColor: theme.primaryBorder,
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
@@ -2547,7 +2544,7 @@ const createStyles = (theme: ColorPalette) =>
     presetHeaderButtonText: {
       ...typography.caption,
       fontWeight: '500',
-      color: theme.accent,
+      color: theme.primary,
     },
     copyButton: {
       minHeight: 32,
@@ -2637,16 +2634,16 @@ const createStyles = (theme: ColorPalette) =>
       paddingHorizontal: 6,
       paddingVertical: 1,
       borderRadius: radius.xs,
-      backgroundColor: theme.accentSoft,
+      backgroundColor: theme.surface,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.accentBorder,
+      borderColor: theme.border,
       flexShrink: 0,
     },
     customBadgeText: {
       fontSize: 11,
       lineHeight: 14,
       fontWeight: '500',
-      color: theme.accent,
+      color: theme.textSecondary,
     },
     foodCalories: {
       ...typography.caption,
@@ -2658,14 +2655,13 @@ const createStyles = (theme: ColorPalette) =>
     foodBottomRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: spacing.sm,
+      justifyContent: 'flex-end',
+      marginTop: 2,
     },
     foodMeta: {
       ...typography.caption,
       fontWeight: '400',
       color: theme.textTertiary,
-      flex: 1,
-      minWidth: 0,
       fontVariant: ['tabular-nums'],
     },
     stepper: {

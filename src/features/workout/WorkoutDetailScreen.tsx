@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -315,6 +315,23 @@ export function WorkoutDetailScreen() {
 
   const isCompleted = !!session?.endedAt;
 
+  if (!db || !session) {
+    return (
+      <GeminiBackdrop>
+        <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator color={theme.primary} />
+            <Text style={styles.loadingText}>
+              {t('common.loading', {
+                defaultValue: i18n.language?.startsWith('zh') ? '加载训练详情…' : 'Loading workout…',
+              })}
+            </Text>
+          </View>
+        </SafeAreaView>
+      </GeminiBackdrop>
+    );
+  }
+
   return (
     <GeminiBackdrop>
       <ScreenTransition variant="push">
@@ -591,6 +608,16 @@ export function WorkoutDetailScreen() {
 function createStyles(theme: ColorPalette) {
   return StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: 'transparent' },
+    loadingContainer: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.sm,
+    },
+    loadingText: {
+      ...typography.subhead,
+      color: theme.textSecondary,
+    },
     content: { paddingVertical: spacing.lg },
     innerContent: { gap: spacing.md },
     contentWide: { maxWidth: 860, width: '100%', alignSelf: 'center' },

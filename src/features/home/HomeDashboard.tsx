@@ -760,9 +760,7 @@ export function HomeDashboard() {
     const rpeVal = latestFormAnalysis.actualRpeAtSave ?? latestFormAnalysis.suggestedRpe;
     const rpeStr = rpeVal != null ? `RPE ${rpeVal}` : null;
     const details = [mcvStr, vlStr, rpeStr].filter(Boolean).join(' · ');
-    return isZh
-      ? `上次 · ${liftName}${weightStr}${details ? ` · ${details}` : ''}`
-      : `Last · ${liftName}${weightStr}${details ? ` · ${details}` : ''}`;
+    return `${liftName}${weightStr}${details ? ` · ${details}` : ''}`;
   }, [isZh, latestFormAnalysis]);
 
   const offsetSubtitle =
@@ -1186,7 +1184,7 @@ export function HomeDashboard() {
         </Pressable>
       </View>
 
-      <Text style={styles.heroTitle}>{heroTitle}</Text>
+      <Text style={[styles.heroTitle, isWideLayout && styles.heroTitleWide]}>{heroTitle}</Text>
       {!topPlateWellNode && heroFocusLine ? (
         <Text style={styles.heroSubtitle}>{heroFocusLine}</Text>
       ) : null}
@@ -1264,7 +1262,7 @@ export function HomeDashboard() {
               <Text style={styles.vbtBadgeText}>VBT</Text>
             </View>
           </View>
-          <Text style={styles.vbtSubtitle} numberOfLines={1}>
+          <Text style={styles.vbtSubtitle} numberOfLines={2}>
             {vbtSpotlightSubtitle}
           </Text>
         </View>
@@ -1722,7 +1720,9 @@ export function HomeDashboard() {
               </>
             )}
           </ScrollView>
-          <ScrollCollapseHeader title={isZh ? '训练指挥中心' : 'Command Center'} scrollY={scrollY} />
+          {!isDesktop ? (
+            <ScrollCollapseHeader title={isZh ? '训练指挥中心' : 'Command Center'} scrollY={scrollY} />
+          ) : null}
         </SafeAreaView>
       </ScreenTransition>
 
@@ -1973,11 +1973,15 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       fontWeight: '600',
     },
     heroTitle: {
-      fontSize: 21,
+      fontSize: 20,
       lineHeight: 27,
       fontWeight: '700',
       letterSpacing: -0.35,
       color: theme.textPrimary,
+    },
+    heroTitleWide: {
+      fontSize: 22,
+      lineHeight: 29,
     },
     heroSubtitle: {
       ...typography.subhead,

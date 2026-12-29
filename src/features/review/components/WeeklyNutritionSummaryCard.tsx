@@ -316,7 +316,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     paddingHorizontal: spacing.sm,
     paddingVertical: 3,
-    borderRadius: radius.full,
+    borderRadius: radius.xs,
     borderWidth: StyleSheet.hairlineWidth,
   },
   badgeText: {
@@ -358,7 +358,7 @@ const styles = StyleSheet.create({
   statValue: {
     fontSize: 19,
     lineHeight: 24,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: -0.3,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
@@ -387,7 +387,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: spacing.sm,
     paddingVertical: 3,
-    borderRadius: radius.full,
+    borderRadius: radius.xs,
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: '100%',
   },

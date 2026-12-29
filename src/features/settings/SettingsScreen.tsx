@@ -423,7 +423,7 @@ export function SettingsScreen() {
               <AboutAndVersionSection />
             </View>
       </ScrollView>
-          <ScrollCollapseHeader title={t('nav.settings')} scrollY={scrollY} />
+          {!isDesktop ? <ScrollCollapseHeader title={t('nav.settings')} scrollY={scrollY} /> : null}
         </SafeAreaView>
       </ScreenTransition>
     </GeminiBackdrop>

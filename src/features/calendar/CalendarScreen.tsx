@@ -979,8 +979,8 @@ export function CalendarScreen() {
                           <View style={[styles.badgeDot, { backgroundColor: theme.success }]} />
                           <Text style={[styles.weekStatusBadgeText, { color: theme.success }]} numberOfLines={1}>
                             {isZh
-                              ? `${dayCompleted.length} 练已完成${dayVolume > 0 ? ` · ${Math.round(dayVolume)}kg` : ''}`
-                              : `${dayCompleted.length} done${dayVolume > 0 ? ` · ${Math.round(dayVolume)}kg` : ''}`}
+                              ? `${dayCompleted.length} 练已完成${dayVolume > 0 ? ` · ${Math.round(dayVolume).toLocaleString()} kg` : ''}`
+                              : `${dayCompleted.length} done${dayVolume > 0 ? ` · ${Math.round(dayVolume).toLocaleString()} kg` : ''}`}
                           </Text>
                         </View>
                       ) : null}
@@ -1118,7 +1118,7 @@ export function CalendarScreen() {
       <View
         key={sd.id}
         testID="scheduled-card"
-        style={[styles.sculptedIsland, webCardShadow]}
+        style={[styles.sculptedIsland, isWideLayout && styles.rightPaneWide, webCardShadow]}
       >
         <Pressable
           onPress={() => {
@@ -1255,7 +1255,7 @@ export function CalendarScreen() {
   });
 
   const restDayBlock = selectedRestDay ? (
-    <View style={[styles.sculptedIsland, webCardShadow]}>
+    <View style={[styles.sculptedIsland, isWideLayout && styles.rightPaneWide, webCardShadow]}>
       <View style={styles.workoutRow}>
         <View style={styles.workoutRowCopy}>
           <View style={styles.restHeaderInline}>
@@ -1289,7 +1289,7 @@ export function CalendarScreen() {
       dayWorkouts.map((workout) => {
         const isInProgress = !workout.endedAt && !workout.durationSeconds;
         return (
-          <View key={workout.id} style={[styles.sculptedIsland, webCardShadow]}>
+          <View key={workout.id} style={[styles.sculptedIsland, isWideLayout && styles.rightPaneWide, webCardShadow]}>
             <View style={styles.workoutRow}>
               <View style={styles.workoutRowCopy}>
                 <View style={styles.completedHeaderInline}>
@@ -1517,7 +1517,7 @@ export function CalendarScreen() {
               </>
             )}
           </ScrollView>
-          <ScrollCollapseHeader title={t('nav.calendar')} scrollY={scrollY} />
+          {!isDesktop ? <ScrollCollapseHeader title={t('nav.calendar')} scrollY={scrollY} /> : null}
         </SafeAreaView>
       </ScreenTransition>
 
@@ -2087,7 +2087,11 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       padding: spacing.lg,
     },
     emptyDayCardWide: {
-      maxWidth: 440,
+      maxWidth: 480,
+      width: '100%',
+    },
+    rightPaneWide: {
+      maxWidth: 480,
       width: '100%',
     },
     scheduledCopyWrap: {
@@ -2267,7 +2271,7 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       marginTop: 2,
     },
     bottomCtaStackWide: {
-      maxWidth: 440,
+      maxWidth: 480,
       width: '100%',
     },
     emptyText: { ...typography.callout, fontWeight: '400', color: theme.textSecondary, lineHeight: 20 },

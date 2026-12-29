@@ -785,7 +785,7 @@ export function AnalyticsScreen() {
 
   const prWallSection =
     personalRecords.length > 0 ? (
-      <View style={isWideLayout ? styles.desktopGridCol : undefined}>
+      <View>
         <SectionHeader
           title={isChinese ? 'PR 荣誉墙' : 'PR Wall'}
           subtitle={
@@ -849,7 +849,7 @@ export function AnalyticsScreen() {
   };
 
   const vbtRecentSection = (
-    <View style={isWideLayout && !prWallSection ? styles.desktopGridCol : undefined}>
+    <View>
       <View style={styles.vbtSectionHeaderRow}>
         <Text style={styles.vbtSectionTitle} numberOfLines={1}>
           {isChinese ? '最近 VBT 测速档案' : 'Recent VBT Velocity Log'}
@@ -988,7 +988,7 @@ export function AnalyticsScreen() {
   );
 
   const rpeSection = (
-    <View style={isWideLayout ? styles.desktopGridCol : undefined}>
+    <View>
       <SectionHeader
         title={
           isChinese
@@ -1053,9 +1053,7 @@ export function AnalyticsScreen() {
             <View style={styles.rpeReadoutItem}>
               <View style={styles.rpeReadoutLabelRow}>
                 <View style={[styles.rpeDot, { backgroundColor: theme.coach }]} />
-                <Text style={styles.rpeReadoutLabel} numberOfLines={1}>
-                  {t('analytics.recoveryRpe')}
-                </Text>
+                <Text style={styles.rpeReadoutLabel}>{t('analytics.recoveryRpe')}</Text>
               </View>
               <Text
                 style={[styles.rpeReadoutValue, { color: theme.coach }]}
@@ -1069,17 +1067,10 @@ export function AnalyticsScreen() {
             </View>
           ) : null}
 
-          <View
-            style={[
-              styles.rpeReadoutItem,
-              hasRecoveryRpe && styles.rpeReadoutDivider,
-            ]}
-          >
+          <View style={styles.rpeReadoutItem}>
             <View style={styles.rpeReadoutLabelRow}>
               <View style={[styles.rpeDot, { backgroundColor: theme.rpeLow }]} />
-              <Text style={styles.rpeReadoutLabel} numberOfLines={1}>
-                {t('analytics.low67')}
-              </Text>
+              <Text style={styles.rpeReadoutLabel}>{t('analytics.low67')}</Text>
             </View>
             <Text
               style={[styles.rpeReadoutValue, { color: theme.rpeLow }]}
@@ -1092,12 +1083,10 @@ export function AnalyticsScreen() {
             </Text>
           </View>
 
-          <View style={[styles.rpeReadoutItem, styles.rpeReadoutDivider]}>
+          <View style={styles.rpeReadoutItem}>
             <View style={styles.rpeReadoutLabelRow}>
               <View style={[styles.rpeDot, { backgroundColor: theme.rpeMedium }]} />
-              <Text style={styles.rpeReadoutLabel} numberOfLines={1}>
-                {t('analytics.med7585')}
-              </Text>
+              <Text style={styles.rpeReadoutLabel}>{t('analytics.med7585')}</Text>
             </View>
             <Text
               style={[styles.rpeReadoutValue, { color: theme.rpeMedium }]}
@@ -1110,12 +1099,10 @@ export function AnalyticsScreen() {
             </Text>
           </View>
 
-          <View style={[styles.rpeReadoutItem, styles.rpeReadoutDivider]}>
+          <View style={styles.rpeReadoutItem}>
             <View style={styles.rpeReadoutLabelRow}>
               <View style={[styles.rpeDot, { backgroundColor: theme.rpeHigh }]} />
-              <Text style={styles.rpeReadoutLabel} numberOfLines={1}>
-                {t('analytics.high9plus')}
-              </Text>
+              <Text style={styles.rpeReadoutLabel}>{t('analytics.high9plus')}</Text>
             </View>
             <Text
               style={[styles.rpeReadoutValue, { color: theme.rpeHigh }]}
@@ -1714,17 +1701,17 @@ export function AnalyticsScreen() {
                 {estimated1rmSection}
                 {isWideLayout ? (
                   prWallSection ? (
-                    <>
-                      <View style={styles.desktopGridRow}>
-                        {prWallSection}
+                    <View style={styles.desktopGridRow}>
+                      <View style={styles.desktopGridCol}>{prWallSection}</View>
+                      <View style={[styles.desktopGridCol, styles.desktopStackedCol]}>
                         {rpeSection}
+                        {vbtRecentSection}
                       </View>
-                      {vbtRecentSection}
-                    </>
+                    </View>
                   ) : (
                     <View style={styles.desktopGridRow}>
-                      {vbtRecentSection}
-                      {rpeSection}
+                      <View style={styles.desktopGridCol}>{vbtRecentSection}</View>
+                      <View style={styles.desktopGridCol}>{rpeSection}</View>
                     </View>
                   )
                 ) : (
@@ -1777,7 +1764,7 @@ export function AnalyticsScreen() {
               )
             ) : null}
           </ScrollView>
-          <ScrollCollapseHeader title={t('nav.analytics')} scrollY={scrollY} />
+          {!isDesktop ? <ScrollCollapseHeader title={t('nav.analytics')} scrollY={scrollY} /> : null}
         </SafeAreaView>
       </ScreenTransition>
     </GeminiBackdrop>
@@ -1940,6 +1927,9 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
     desktopGridCol: {
       flex: 1,
       minWidth: 0,
+    },
+    desktopStackedCol: {
+      gap: spacing.lg,
     },
     bentoLeftIsland: {
       flex: 1.28,
@@ -2424,18 +2414,18 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
     },
     rpeReadoutRow: {
       flexDirection: 'row',
-      alignItems: 'stretch',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
     },
     rpeReadoutItem: {
-      flex: 1,
-      minWidth: 0,
+      flexGrow: 1,
+      flexBasis: '47%',
+      minWidth: 120,
       gap: 3,
-      paddingRight: spacing.xs + 2,
-    },
-    rpeReadoutDivider: {
-      borderLeftWidth: StyleSheet.hairlineWidth,
-      borderLeftColor: theme.divider,
-      paddingLeft: spacing.sm + 2,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surfaceMuted,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
     },
     rpeReadoutLabelRow: {
       flexDirection: 'row',

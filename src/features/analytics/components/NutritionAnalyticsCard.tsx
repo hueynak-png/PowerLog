@@ -275,13 +275,13 @@ export function NutritionAnalyticsCard({
             ]}
           >
             <Text style={[styles.warningText, { color: theme.warning }]}>
-              {t('nutrition.lowCoverageHint', {
-                logged: summary.macroLoggedDays,
-                total: summary.totalDays,
-                defaultValue: isZh
+              {isZh
+                ? summary.totalDays === 7
                   ? `本周仅记录 ${summary.macroLoggedDays}/${summary.totalDays} 天，达标率仅供参考`
-                  : `Only ${summary.macroLoggedDays}/${summary.totalDays} days logged — adherence may not reflect full week`,
-              })}
+                  : `近 ${summary.totalDays} 天仅记录 ${summary.macroLoggedDays}/${summary.totalDays} 天，达标率仅供参考`
+                : summary.totalDays === 7
+                  ? `Only ${summary.macroLoggedDays}/${summary.totalDays} days logged this week; adherence is indicative only`
+                  : `Only ${summary.macroLoggedDays}/${summary.totalDays} days logged in the last ${summary.totalDays} days; adherence is indicative only`}
             </Text>
           </View>
         ) : null}

@@ -1254,7 +1254,7 @@ export function ProgramScreen() {
               </Pressable>
             </View>
           </ScrollView>
-          <ScrollCollapseHeader title={t('nav.program')} scrollY={scrollY} />
+          {!isDesktop ? <ScrollCollapseHeader title={t('nav.program')} scrollY={scrollY} /> : null}
 
       <ProgramEditorModal
         visible={showEditorModal}
