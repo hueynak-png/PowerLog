@@ -15,10 +15,10 @@ not_found_handling = "none"
 ENVIRONMENT = "production"
 CF_ACCESS_TEAM_DOMAIN = "https://polished-shape-8458.cloudflareaccess.com"
 CF_ACCESS_AUD = "783395b3c71273b6f4b7e0384cd55b7ee630befe59cf17ad7a51e70864c9ce86"
-CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com,orangejiang6@gmail.com,elliotwang001104@gmail.com,deepakikgptu@gmail.com"
+CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com,orangejiang6@gmail.com,elliotwang001104@gmail.com,deepakikgptu@gmail.com,qinjiazhou12@gmail.com"
 ADMIN_EMAIL = "hueynak@gmail.com"
 GEMINI_PRO_MODEL = "gemini-helium"
-GEMINI_FLASH_MODEL = "gemini-helium"
+GEMINI_FLASH_MODEL = "gemini-4-hydrogen"
 AI_RATE_LIMIT_PER_MIN = "5"
 AI_DAILY_PRO_LIMIT = "20"
 AI_DAILY_FLASH_LIMIT = "60"
@@ -32,6 +32,17 @@ database_id = "6588916a-e6eb-43ec-812e-4036df7e9d83"
 binding = "SYNC_SNAPSHOTS"
 bucket_name = "powerlog-sync-snapshots"
 
+[[durable_objects.bindings]]
+name = "REST_TIMER_DO"
+class_name = "RestTimerAlarmDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RestTimerAlarmDO"]
+
+[triggers]
+crons = ["* * * * *"]
+
 [env.preview]
 name = "powerlog-backend-preview"
 
@@ -39,10 +50,10 @@ name = "powerlog-backend-preview"
 ENVIRONMENT = "preview"
 CF_ACCESS_TEAM_DOMAIN = "https://polished-shape-8458.cloudflareaccess.com"
 CF_ACCESS_AUD = "783395b3c71273b6f4b7e0384cd55b7ee630befe59cf17ad7a51e70864c9ce86"
-CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com,orangejiang6@gmail.com,elliotwang001104@gmail.com,deepakikgptu@gmail.com"
+CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com,orangejiang6@gmail.com,elliotwang001104@gmail.com,deepakikgptu@gmail.com,qinjiazhou12@gmail.com"
 ADMIN_EMAIL = "hueynak@gmail.com"
 GEMINI_PRO_MODEL = "gemini-helium"
-GEMINI_FLASH_MODEL = "gemini-helium"
+GEMINI_FLASH_MODEL = "gemini-4-hydrogen"
 AI_RATE_LIMIT_PER_MIN = "5"
 AI_DAILY_PRO_LIMIT = "20"
 AI_DAILY_FLASH_LIMIT = "60"
@@ -56,12 +67,19 @@ database_id = "9c469939-fc85-4a70-935f-65ec3aec3b42"
 binding = "SYNC_SNAPSHOTS"
 bucket_name = "powerlog-sync-snapshots-preview"
 
+[[env.preview.durable_objects.bindings]]
+name = "REST_TIMER_DO"
+class_name = "RestTimerAlarmDO"
+
 # Active Secrets (set via `wrangler secret put` in backend/):
 # 1. GEMINI_API_KEY               - Google AI Studio API key (powers all Gemini AI endpoints)
 # 2. IRONBASE_SYNC_RECOVERY_KEY   - Legacy owner binding used for zero-migration upgrades with the
 #                                   personal cloud backup recovery key (D1 sync_keys lookup)
 # 3. GOOGLE_SHEETS_WEBHOOK_URL    - Optional Google Apps Script Web App URL for Sheets backup
 # 4. GOOGLE_SHEETS_WEBHOOK_TOKEN  - Optional shared token verified by your Apps Script Web App
+# 5. VAPID_PUBLIC_KEY             - Base64url-encoded 65-byte uncompressed P-256 public key for Web Push
+# 6. VAPID_PRIVATE_KEY            - Base64url-encoded 32-byte P-256 private key for Web Push
+# 7. VAPID_SUBJECT                - Optional mailto: or https:// VAPID subject (defaults to ADMIN_EMAIL)
 #
 # Public Cloudflare Access & Model vars (set in [vars] above):
 # - CF_ACCESS_TEAM_DOMAIN         - https://polished-shape-8458.cloudflareaccess.com
@@ -70,7 +88,7 @@ bucket_name = "powerlog-sync-snapshots-preview"
 #                                   Add colleague emails here to grant multi-user access without changing code
 # - ADMIN_EMAIL                   - Owner/admin email receiving privileged notifications and diagnostics
 # - GEMINI_PRO_MODEL              - Deep programming/coaching tier (default: gemini-helium)
-# - GEMINI_FLASH_MODEL            - Fast structured extraction tier (default: gemini-helium)
+# - GEMINI_FLASH_MODEL            - Fast structured extraction tier (default: gemini-4-hydrogen)
 #
 # Optional AI quota vars (public, safe to commit):
 # - AI_RATE_LIMIT_PER_MIN         - Max AI requests per minute per user (default: 5)

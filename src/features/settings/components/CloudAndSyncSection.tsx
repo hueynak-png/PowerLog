@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -52,6 +52,10 @@ import {
 } from '@/src/services/cloudSnapshotRestoreService';
 import { exportBackupFile, importBackupFile } from '@/src/services/localBackupFileService';
 import {
+  isWorkoutInProgressForRestore,
+  resetClientRuntimeAfterRestore,
+} from '@/src/services/restoreRuntimeService';
+import {
   createSnapshotUploadPayload,
   formatSnapshotSize,
 } from '@/src/services/snapshotBackupService';
@@ -67,6 +71,7 @@ import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
 interface CloudAndSyncSectionProps {
   db: PowerLogDatabase | null;
+  includeSystemCards?: boolean;
 }
 
 const formatTime = (value: string | null | undefined): string => {
@@ -101,23 +106,317 @@ const showAlert = (title: string, message?: string): void => {
   }
 };
 
+const appendActiveWorkoutWarning = (message: string): string => {
+  if (isWorkoutInProgressForRestore()) {
+    return `${message}\n\n⚠️ 当前有进行中的训练，继续恢复/导入将中止该训练并替换全部本机数据。`;
+  }
+  return message;
+};
+
 const CHEVRON_ROTATE_DURATION_MS = 380;
 const CHEVRON_ROTATE_EASING = Easing.bezier(0.32, 0.72, 0, 1);
+const MEDIAPIPE_CACHE_NAME = 'powerlog-mediapipe-v1';
 
-export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
+interface MediaPipeCacheStats {
+  fileCount: number;
+  totalBytes: number;
+}
+
+const inspectMediaPipeCache = async (): Promise<MediaPipeCacheStats> => {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !('caches' in window)) {
+    return { fileCount: 0, totalBytes: 0 };
+  }
+
+  try {
+    const hasCache =
+      typeof window.caches.has === 'function'
+        ? await window.caches.has(MEDIAPIPE_CACHE_NAME)
+        : true;
+    if (!hasCache) {
+      return { fileCount: 0, totalBytes: 0 };
+    }
+
+    const cache = await window.caches.open(MEDIAPIPE_CACHE_NAME);
+    const requests = await cache.keys();
+    let totalBytes = 0;
+
+    for (const req of requests) {
+      try {
+        const res = await cache.match(req);
+        if (!res) continue;
+        const headerLen = res.headers.get('content-length');
+        const parsedLen = headerLen ? Number(headerLen) : NaN;
+        if (Number.isFinite(parsedLen) && parsedLen > 0) {
+          totalBytes += parsedLen;
+        } else {
+          const blob = await res.clone().blob();
+          totalBytes += blob.size;
+        }
+      } catch {
+        // Ignore individual unreadable cache entries.
+      }
+    }
+
+    return { fileCount: requests.length, totalBytes };
+  } catch {
+    return { fileCount: 0, totalBytes: 0 };
+  }
+};
+
+export function AccessSecurityCard() {
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const authEmail = useAuthStore((state) => state.email);
+
+  const [webLocking, setWebLocking] = useState(false);
+  const [webLockError, setWebLockError] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<AIProxyStatus | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      const ai = await getAIProxyStatus();
+      if (!mounted) return;
+      setAiStatus(ai);
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleLockWebApp = async () => {
+    if (!isWebAccessEnabled || webLocking) return;
+    setWebLocking(true);
+    setWebLockError(null);
+    try {
+      await logoutWebAccess();
+    } catch {
+      setWebLockError('无法退出登录，请稍后重试。');
+      setWebLocking(false);
+    }
+  };
+
+  const aiTone =
+    aiStatus == null
+      ? theme.textSecondary
+      : aiStatus.configured
+        ? theme.success
+        : theme.warning;
+
+  const aiModelDisplay =
+    aiStatus == null
+      ? ''
+      : aiStatus.proModel === aiStatus.flashModel
+        ? aiStatus.proModel
+        : `${aiStatus.proModel} / ${aiStatus.flashModel}`;
+
+  const aiHeadline =
+    aiStatus == null
+      ? 'Google AI Studio (Gemini) 代理'
+      : aiStatus.configured
+        ? `已连接 · ${aiModelDisplay}`
+        : '待配置 GEMINI_API_KEY';
+
+  return (
+    <CollapsibleSettingsCard
+      title="AI 教练与访问安全"
+      summary={
+        aiStatus?.configured
+          ? `${aiModelDisplay} · ${authEmail ?? 'Cloudflare Access'}`
+          : 'Google AI Studio · Cloudflare Access'
+      }
+      badge={aiStatus?.configured ? '已连接' : '待配置'}
+      badgeTone={aiStatus?.configured ? 'success' : 'warning'}
+    >
+      <View style={styles.statusRow}>
+        <View style={[styles.statusDot, { backgroundColor: aiTone }]} />
+        <Text style={styles.statusHeadline}>{aiHeadline}</Text>
+      </View>
+      <Text style={styles.cardText}>
+        API Key 仅保存在 Cloudflare Access 后的服务端，浏览器不保存任何密钥。当前账号：
+        {authEmail ?? '已认证用户'}。
+      </Text>
+      {isWebAccessEnabled ? (
+        <>
+          <Button
+            title="退出 Cloudflare 登录"
+            onPress={() => void handleLockWebApp()}
+            loading={webLocking}
+            variant="dangerSoft"
+            size="md"
+            fullWidth
+          />
+          {webLockError ? <Text style={styles.errorText}>{webLockError}</Text> : null}
+        </>
+      ) : null}
+    </CollapsibleSettingsCard>
+  );
+}
+
+export function MediaPipeCacheCard() {
+  const { i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? '').toLowerCase().startsWith('zh');
+  const theme = useThemeColors();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const supportsMediaPipeCache =
+    Platform.OS === 'web' && typeof window !== 'undefined' && 'caches' in window;
+  const [mediaPipeCacheStats, setMediaPipeCacheStats] = useState<MediaPipeCacheStats | null>(null);
+  const [mediaPipeCacheBusy, setMediaPipeCacheBusy] = useState(false);
+
+  const refreshMediaPipeCache = useCallback(async () => {
+    if (!supportsMediaPipeCache) return;
+    setMediaPipeCacheBusy(true);
+    try {
+      const stats = await inspectMediaPipeCache();
+      setMediaPipeCacheStats(stats);
+    } finally {
+      setMediaPipeCacheBusy(false);
+    }
+  }, [supportsMediaPipeCache]);
+
+  const handleClearMediaPipeCache = useCallback(async () => {
+    if (!supportsMediaPipeCache || mediaPipeCacheBusy) return;
+    const confirmed = confirmAction(
+      isZh
+        ? '确认清理动作识别离线模型缓存？清理后下次使用动作分析时将重新下载模型文件。'
+        : 'Clear the offline Form Check model cache? Models will be re-downloaded on next use.',
+    );
+    if (!confirmed) return;
+
+    setMediaPipeCacheBusy(true);
+    try {
+      await window.caches.delete(MEDIAPIPE_CACHE_NAME);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.controller?.postMessage({ type: 'CLEAR_MEDIAPIPE_CACHE' });
+      }
+      const stats = await inspectMediaPipeCache();
+      setMediaPipeCacheStats(stats);
+      showAlert(
+        isZh ? '缓存已清理' : 'Cache Cleared',
+        isZh
+          ? '动作识别离线模型缓存已清空。'
+          : 'Form Check offline model cache has been cleared.',
+      );
+    } catch (error) {
+      showAlert(
+        isZh ? '清理失败' : 'Clear Failed',
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setMediaPipeCacheBusy(false);
+    }
+  }, [isZh, mediaPipeCacheBusy, supportsMediaPipeCache]);
+
+  useEffect(() => {
+    if (supportsMediaPipeCache) {
+      void refreshMediaPipeCache();
+    }
+  }, [refreshMediaPipeCache, supportsMediaPipeCache]);
+
+  if (!supportsMediaPipeCache) {
+    return null;
+  }
+
+  return (
+    <CollapsibleSettingsCard
+      title={isZh ? '动作识别离线模型缓存' : 'Form Check Offline Model Cache'}
+      summary={
+        mediaPipeCacheStats == null
+          ? isZh
+            ? '正在检测离线模型缓存…'
+            : 'Checking model cache…'
+          : mediaPipeCacheStats.fileCount > 0
+            ? isZh
+              ? `已缓存 ${mediaPipeCacheStats.fileCount} 个文件 · ${(mediaPipeCacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+              : `${mediaPipeCacheStats.fileCount} files · ${(mediaPipeCacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+            : isZh
+              ? '暂无缓存文件（打开动作分析后自动缓存）'
+              : 'No cached model files yet'
+      }
+      badge={
+        mediaPipeCacheStats == null
+          ? isZh
+            ? '检测中'
+            : 'Checking'
+          : mediaPipeCacheStats.fileCount > 0
+            ? `${(mediaPipeCacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+            : isZh
+              ? '未缓存'
+              : 'Empty'
+      }
+      badgeTone={mediaPipeCacheStats && mediaPipeCacheStats.fileCount > 0 ? 'success' : 'default'}
+    >
+      <View style={styles.statusTilesRow}>
+        <View style={styles.statusTile}>
+          <Text style={styles.tileLabel} numberOfLines={1}>
+            {isZh ? '已缓存文件' : 'Cached Files'}
+          </Text>
+          <Text style={styles.tileValue} numberOfLines={1}>
+            {mediaPipeCacheStats == null
+              ? '—'
+              : isZh
+                ? `${mediaPipeCacheStats.fileCount} 个`
+                : String(mediaPipeCacheStats.fileCount)}
+          </Text>
+        </View>
+        <View style={styles.statusTile}>
+          <Text style={styles.tileLabel} numberOfLines={1}>
+            {isZh ? '预计占用空间' : 'Estimated Size'}
+          </Text>
+          <Text style={styles.tileValue} numberOfLines={1}>
+            {mediaPipeCacheStats == null
+              ? '—'
+              : `${(mediaPipeCacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`}
+          </Text>
+        </View>
+      </View>
+
+      {mediaPipeCacheStats && mediaPipeCacheStats.fileCount === 0 ? (
+        <Text style={styles.metaText}>
+          {isZh
+            ? '当前尚未缓存 MediaPipe 动作识别模型；进入「动作分析」页面后会自动下载并离线缓存。'
+            : 'No MediaPipe model files cached yet. Opening Form Check will automatically download and cache them for offline use.'}
+        </Text>
+      ) : null}
+
+      <View style={styles.buttonRow}>
+        <Button
+          title={isZh ? '刷新' : 'Refresh'}
+          onPress={() => void refreshMediaPipeCache()}
+          loading={mediaPipeCacheBusy}
+          disabled={mediaPipeCacheBusy}
+          variant="secondary"
+          size="md"
+          style={styles.rowButton}
+        />
+        <Button
+          title={isZh ? '清理模型缓存' : 'Clear Cache'}
+          onPress={() => void handleClearMediaPipeCache()}
+          loading={mediaPipeCacheBusy}
+          disabled={mediaPipeCacheBusy || !mediaPipeCacheStats || mediaPipeCacheStats.fileCount === 0}
+          variant="dangerSoft"
+          size="md"
+          style={styles.rowButton}
+        />
+      </View>
+    </CollapsibleSettingsCard>
+  );
+}
+
+export function CloudAndSyncSection({
+  db,
+  includeSystemCards = true,
+}: CloudAndSyncSectionProps) {
   const { t } = useTranslation();
   const router = useRouter();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const reducedMotion = useReducedMotion();
 
-  const authEmail = useAuthStore((state) => state.email);
   const authRole = useAuthStore((state) => state.role);
   const isOwner = Platform.OS !== 'web' || authRole === 'owner';
 
-  const [webLocking, setWebLocking] = useState(false);
-  const [webLockError, setWebLockError] = useState<string | null>(null);
-  const [aiStatus, setAiStatus] = useState<AIProxyStatus | null>(null);
   const [sheetsConfigured, setSheetsConfigured] = useState<boolean | null>(null);
   const [sheetsBusy, setSheetsBusy] = useState(false);
   const [sheetsMessage, setSheetsMessage] = useState<string | null>(null);
@@ -160,9 +459,6 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   useEffect(() => {
     let mounted = true;
     void (async () => {
-      const ai = await getAIProxyStatus();
-      if (!mounted) return;
-      setAiStatus(ai);
       if (!isOwner) {
         // Google Sheets backup is restricted to the owner; leave status unconfigured.
         setSheetsConfigured(null);
@@ -310,18 +606,6 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     }
   };
 
-  const handleLockWebApp = async () => {
-    if (!isWebAccessEnabled || webLocking) return;
-    setWebLocking(true);
-    setWebLockError(null);
-    try {
-      await logoutWebAccess();
-    } catch {
-      setWebLockError('无法退出登录，请稍后重试。');
-      setWebLocking(false);
-    }
-  };
-
   const runSyncAction = async (action: () => Promise<string>) => {
     if (syncBusyRef.current) return;
     syncBusyRef.current = true;
@@ -393,11 +677,16 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     const sizeInfo = remoteSnapshot
       ? `\n\n${t('backupRecovery.cloudSnapshotSize')}: ${formatSnapshotSize(remoteSnapshot.sizeBytes)}`
       : '';
-    if (!confirmAction(t('settingsExtras.restoreConfirm') + sizeInfo)) return;
+    if (
+      !confirmAction(appendActiveWorkoutWarning(t('settingsExtras.restoreConfirm') + sizeInfo))
+    ) {
+      return;
+    }
     void runSyncAction(async () => {
       const restored = await restoreLatestCloudSnapshot();
       setRemoteSnapshot(restored.meta);
       setSyncStatusMeta(getLocalSyncStatus());
+      await resetClientRuntimeAfterRestore({ reloadWeb: true });
       await refreshLocalDbMeta();
       return t('settingsExtras.restoredCloudBackup', { backupId: restored.backupId });
     });
@@ -413,11 +702,17 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
   };
 
   const handleRestoreSnapshotById = (snapshot: RemoteSnapshotMeta) => {
+    if (syncBusyRef.current) return;
+
     const confirmed = confirmAction(
-      `确认回滚到 ${formatTime(snapshot.createdAt)} 的云端快照？\n\n当前本机数据会先自动生成恢复点，然后替换为所选快照。`,
+      appendActiveWorkoutWarning(
+        `确认回滚到 ${formatTime(snapshot.createdAt)} 的云端快照？\n\n当前本机数据会先自动生成恢复点，然后替换为所选快照。`,
+      ),
     );
     if (!confirmed) return;
 
+    syncBusyRef.current = true;
+    setSyncBusy(true);
     setRestoringSnapshotId(snapshot.id);
     setSyncError(null);
     setSyncMessage(null);
@@ -427,6 +722,7 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
         const restored = await restoreCloudSnapshotById(snapshot.id);
         setRemoteSnapshot(restored.meta);
         setSyncStatusMeta(getLocalSyncStatus());
+        await resetClientRuntimeAfterRestore({ reloadWeb: true });
         await refreshLocalDbMeta();
         const successMessage = `已回滚到 ${formatTime(restored.meta.createdAt)} 的云端快照，恢复点：${restored.backupId}。`;
         setSyncMessage(successMessage);
@@ -437,6 +733,8 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
         showAlert('恢复失败', message);
       } finally {
         setRestoringSnapshotId(null);
+        syncBusyRef.current = false;
+        setSyncBusy(false);
       }
     })();
   };
@@ -462,7 +760,15 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
 
   const handleImportBackup = (file: File) =>
     runBackupAction(async () => {
+      const confirmed = confirmAction(
+        appendActiveWorkoutWarning(
+          '确认导入所选 .sqlite 备份文件？当前本机数据会先自动备份，然后被替换为导入文件内容。',
+        ),
+      );
+      if (!confirmed) return '';
       const backup = await importBackupFile(file);
+      await resetClientRuntimeAfterRestore({ reloadWeb: true });
+      await refreshLocalDbMeta();
       return t('settingsExtras.importedBackup', { backupId: backup.backupId });
     });
 
@@ -555,27 +861,6 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
         ? theme.warning
         : theme.textSecondary;
 
-  const aiTone =
-    aiStatus == null
-      ? theme.textSecondary
-      : aiStatus.configured
-        ? theme.success
-        : theme.warning;
-
-  const aiModelDisplay =
-    aiStatus == null
-      ? ''
-      : aiStatus.proModel === aiStatus.flashModel
-        ? aiStatus.proModel
-        : `${aiStatus.proModel} / ${aiStatus.flashModel}`;
-
-  const aiHeadline =
-    aiStatus == null
-      ? 'Google AI Studio (Gemini) 代理'
-      : aiStatus.configured
-        ? `已连接 · ${aiModelDisplay}`
-        : '待配置 GEMINI_API_KEY';
-
   const showConflictBox =
     cloudState === 'conflict' || cloudState === 'needs-choice' || cloudState === 'remote-update';
 
@@ -652,48 +937,14 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
     );
   };
 
-  return (
-    <View style={styles.container}>
-      <CollapsibleSettingsCard
-        title="AI 教练与访问安全"
-        summary={
-          aiStatus?.configured
-            ? `${aiModelDisplay} · ${authEmail ?? 'Cloudflare Access'}`
-            : 'Google AI Studio · Cloudflare Access'
-        }
-        badge={aiStatus?.configured ? '已连接' : '待配置'}
-        badgeTone={aiStatus?.configured ? 'success' : 'warning'}
-      >
-        <View style={styles.statusRow}>
-          <View style={[styles.statusDot, { backgroundColor: aiTone }]} />
-          <Text style={styles.statusHeadline}>{aiHeadline}</Text>
-        </View>
-        <Text style={styles.cardText}>
-          API Key 仅保存在 Cloudflare Access 后的服务端，浏览器不保存任何密钥。当前账号：
-          {authEmail ?? '已认证用户'}。
-        </Text>
-        {isWebAccessEnabled ? (
-          <>
-            <Button
-              title="退出 Cloudflare 登录"
-              onPress={() => void handleLockWebApp()}
-              loading={webLocking}
-              variant="dangerSoft"
-              size="md"
-              fullWidth
-            />
-            {webLockError ? <Text style={styles.errorText}>{webLockError}</Text> : null}
-          </>
-        ) : null}
-      </CollapsibleSettingsCard>
-
-      <CollapsibleSettingsCard
-        title="数据同步与多重备份"
-        summary={syncSummary}
-        badge={cloudStatusLabel}
-        badgeTone={cloudBadgeTone}
-      >
-        <View style={styles.statusTilesRow}>
+  const cloudSyncCard = (
+    <CollapsibleSettingsCard
+      title="数据同步与多重备份"
+      summary={syncSummary}
+      badge={cloudStatusLabel}
+      badgeTone={cloudBadgeTone}
+    >
+      <View style={styles.statusTilesRow}>
           <View style={styles.statusTile}>
             <Text style={styles.tileLabel} numberOfLines={1}>
               Cloudflare 云快照
@@ -996,6 +1247,17 @@ export function CloudAndSyncSection({ db }: CloudAndSyncSectionProps) {
           </View>
         </AnimatedAccordion>
       </CollapsibleSettingsCard>
+  );
+
+  if (!includeSystemCards) {
+    return cloudSyncCard;
+  }
+
+  return (
+    <View style={styles.container}>
+      <AccessSecurityCard />
+      {cloudSyncCard}
+      <MediaPipeCacheCard />
     </View>
   );
 }

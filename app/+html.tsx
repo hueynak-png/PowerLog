@@ -145,6 +145,13 @@ html.powerlog-dark body {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+@supports (-webkit-touch-callout: none) {
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em) !important;
+  }
 }`;
 
 const initialColorSchemeScript = `
@@ -189,21 +196,54 @@ if (colorSchemeQuery) {
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function() {
+    var activeRegistration = null;
+    var reloadingForUpdate = false;
+    var lastUpdateCheckAt = Date.now();
+    var notifyUpdateAvailable = function() {
+      window.dispatchEvent(new CustomEvent('powerlog:update-available'));
+    };
+
     navigator.serviceWorker.register('/sw.js').then(function(registration) {
+      activeRegistration = registration;
+      if (registration.waiting && navigator.serviceWorker.controller) {
+        notifyUpdateAvailable();
+      }
       registration.addEventListener('updatefound', function() {
         var worker = registration.installing;
         if (!worker) return;
         worker.addEventListener('statechange', function() {
           if (worker.state === 'installed' && navigator.serviceWorker.controller) {
-            window.dispatchEvent(new Event('powerlog:update-available'));
+            notifyUpdateAvailable();
           }
         });
       });
     }).catch(function() {});
+
+    document.addEventListener('visibilitychange', function() {
+      if (document.visibilityState !== 'visible' || !activeRegistration) return;
+      var now = Date.now();
+      if (now - lastUpdateCheckAt < 5 * 60 * 1000) return;
+      lastUpdateCheckAt = now;
+      activeRegistration.update().catch(function() {});
+    });
+
+    window.addEventListener('powerlog:apply-update', function() {
+      if (activeRegistration && activeRegistration.waiting) {
+        reloadingForUpdate = true;
+        activeRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        return;
+      }
+      window.location.reload();
+    });
+
     var hadController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', function() {
+      if (reloadingForUpdate) {
+        window.location.reload();
+        return;
+      }
       if (hadController) {
-        window.dispatchEvent(new CustomEvent('powerlog:update-available'));
+        notifyUpdateAvailable();
       }
     });
   });

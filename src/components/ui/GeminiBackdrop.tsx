@@ -10,12 +10,7 @@ import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useThemeColors } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
-
-const LIGHT_AMBIENT_GLOW =
-  'radial-gradient(ellipse 88% 54% at 50% -14%, rgba(219, 234, 254, 0.72) 0%, rgba(219, 234, 254, 0) 70%)';
-
-const DARK_AMBIENT_GLOW =
-  'radial-gradient(ellipse 88% 54% at 50% -14%, rgba(37, 99, 235, 0.18) 0%, rgba(37, 99, 235, 0) 70%)';
+import { spacing } from '@/src/theme/spacing';
 
 export type GeminiSparkleProps = {
   size?: number;
@@ -68,32 +63,9 @@ export type GeminiBackdropProps = {
 
 export function GeminiBackdrop({ children, style }: GeminiBackdropProps) {
   const theme = useThemeColors();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
-
-  const glowStyle = React.useMemo<ViewStyle | undefined>(() => {
-    if (Platform.OS !== 'web') {
-      return undefined;
-    }
-
-    return {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      height: 360,
-      backgroundImage: isDark ? DARK_AMBIENT_GLOW : LIGHT_AMBIENT_GLOW,
-      backgroundRepeat: 'no-repeat',
-      backgroundSize: 'cover',
-      pointerEvents: 'none',
-    } as unknown as ViewStyle;
-  }, [isDark]);
 
   return (
     <View style={[styles.backdrop, { backgroundColor: theme.background }, style]}>
-      {Platform.OS === 'web' && glowStyle ? (
-        <View pointerEvents="none" style={glowStyle} />
-      ) : null}
       {children}
     </View>
   );
@@ -112,7 +84,7 @@ export function GeminiGlassCard({
   style,
   contentStyle,
   iridescent = false,
-  padding = 18,
+  padding = spacing.lg,
 }: GeminiGlassCardProps) {
   const theme = useThemeColors();
   const colorScheme = useColorScheme();
@@ -126,10 +98,24 @@ export function GeminiGlassCard({
 
     return {
       boxShadow: isDark
-        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 14px 36px rgba(0, 0, 0, 0.42)'
-        : '0 10px 30px rgba(15, 23, 42, 0.055), 0 2px 6px rgba(15, 23, 42, 0.03)',
+        ? 'inset 0 1px 0 rgba(255,255,255,0.06), 0 4px 16px rgba(0,0,0,0.24)'
+        : '0 2px 12px rgba(15,23,42,0.045), 0 1px 2px rgba(15,23,42,0.025)',
     } as unknown as ViewStyle;
   }, [isDark, isWeb]);
+
+  const nativeShadowStyle = React.useMemo<ViewStyle | undefined>(() => {
+    if (isWeb) {
+      return undefined;
+    }
+
+    return {
+      shadowColor: theme.shadow,
+      shadowOffset: { width: 0, height: 8 },
+      shadowOpacity: 1,
+      shadowRadius: 24,
+      elevation: 2,
+    };
+  }, [isWeb, theme.shadow]);
 
   return (
     <View
@@ -137,16 +123,12 @@ export function GeminiGlassCard({
         styles.surface,
         {
           backgroundColor: theme.surface,
-          borderColor: iridescent ? theme.primaryBorder : theme.borderLight,
+          borderColor: iridescent ? theme.primaryBorder : theme.border,
           borderWidth: 1,
-          borderRadius: radius.island,
+          borderRadius: radius.xl,
           padding,
-          shadowColor: theme.shadow,
-          shadowOffset: { width: 0, height: 8 },
-          shadowOpacity: 1,
-          shadowRadius: 24,
-          elevation: 2,
         },
+        nativeShadowStyle,
         webShadowStyle,
         style,
       ]}

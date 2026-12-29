@@ -1,6 +1,5 @@
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Animated,
   Easing,
   Platform,
@@ -31,9 +30,17 @@ import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import type { CurrentCycle, ProgramDay, WorkoutSession } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
+import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
-import { deleteWorkoutSession, getWorkoutsByDate, getWorkoutsByMonth } from '@/src/repositories';
 import {
+  copyWorkoutToDate,
+  deleteWorkoutSession,
+  getWorkoutsByDate,
+  getWorkoutsByDateRange,
+  getWorkoutsByMonth,
+} from '@/src/repositories';
+import {
+  getAllRestDayDates,
   getCurrentCycle,
   getDefaultScheduleOffsets,
   getProgramDays,
@@ -51,6 +58,7 @@ import {
   type RestDayEntry,
 } from '@/src/repositories/programRepository';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
+import { useTimerStore } from '@/src/stores/useTimerStore';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
 
@@ -83,6 +91,15 @@ const shiftDateByDays = (dateStr: string, delta: number): string => {
   const date = parseLocalDate(dateStr);
   date.setDate(date.getDate() + delta);
   return formatLocalDate(date);
+};
+
+const getWeekDates = (anchorDateStr: string): string[] => {
+  const anchor = parseLocalDate(anchorDateStr);
+  const mondayOffset = (anchor.getDay() + 6) % 7;
+  const monday = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - mondayOffset);
+  return Array.from({ length: 7 }, (_, i) =>
+    formatLocalDate(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i)),
+  );
 };
 
 type ThemeColors = ReturnType<typeof useThemeColors>;
@@ -176,6 +193,8 @@ export function CalendarScreen() {
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
   const isWeb = Platform.OS === 'web';
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
   const reducedMotion = useReducedMotion();
   const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
   const startWorkout = useActiveWorkoutStore((state) => state.startWorkout);
@@ -203,15 +222,23 @@ export function CalendarScreen() {
   const [year, setYear] = useState(() => new Date().getFullYear());
   const [month, setMonth] = useState(() => new Date().getMonth() + 1);
   const [monthDirection, setMonthDirection] = useState<-1 | 0 | 1>(0);
+  const [calendarViewMode, setCalendarViewMode] = useState<'month' | 'week'>('month');
   const [selectedDate, setSelectedDate] = useState<string>(today);
   const [monthWorkouts, setMonthWorkouts] = useState<WorkoutSession[]>([]);
   const [monthRestDays, setMonthRestDays] = useState<RestDayEntry[]>([]);
+  const [weekWorkouts, setWeekWorkouts] = useState<WorkoutSession[]>([]);
+  const [weekRestDates, setWeekRestDates] = useState<Set<string>>(new Set());
+  const [weekScheduledByDate, setWeekScheduledByDate] = useState<
+    Record<string, Array<ProgramDay & { programName: string; programId: string; weekNumber: number; exerciseCount: number }>>
+  >({});
+  const [copyingSessionId, setCopyingSessionId] = useState<string | null>(null);
   const [dayWorkouts, setDayWorkouts] = useState<WorkoutSession[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [activeCycle, setActiveCycle] = useState<CurrentCycle | null>(null);
   const [selectedRestDay, setSelectedRestDay] = useState<RestDayEntry | null>(null);
   const [scheduledDays, setScheduledDays] = useState<Array<ProgramDay & { programName: string; programId: string; weekNumber: number; exerciseCount: number }>>([]);
   const [previewDay, setPreviewDay] = useState<(ProgramDay & { programName: string; programId: string; weekNumber: number; exerciseCount: number }) | null>(null);
+  const [showMultiPlanPicker, setShowMultiPlanPicker] = useState(false);
 
   // Range selection state
   const [isRangeMode, setIsRangeMode] = useState(false);
@@ -291,11 +318,82 @@ export function CalendarScreen() {
     });
   }, [db, dayWorkouts, scheduledDays, refreshKey]);
 
+  const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
+
+  useEffect(() => {
+    if (!db || calendarViewMode !== 'week' || weekDates.length !== 7) return;
+    let cancelled = false;
+    Promise.all([
+      getWorkoutsByDateRange(db, weekDates[0], weekDates[6]),
+      getAllRestDayDates(db),
+      Promise.all(weekDates.map((d) => getScheduledProgramDaysByDate(db, d))),
+    ]).then(([workouts, restSet, scheduledLists]) => {
+      if (cancelled) return;
+      setWeekWorkouts(workouts);
+      setWeekRestDates(restSet);
+      const map: Record<
+        string,
+        Array<ProgramDay & { programName: string; programId: string; weekNumber: number; exerciseCount: number }>
+      > = {};
+      weekDates.forEach((d, idx) => {
+        map[d] = scheduledLists[idx] ?? [];
+      });
+      setWeekScheduledByDate(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [db, calendarViewMode, weekDates, refreshKey, activeStoreSessionId, activeStoreIsActive]);
+
   const workoutDates = new Set(monthWorkouts.map((w) => w.date));
   const restDates = new Set(monthRestDays.map((r) => r.date));
   const scheduledDates = scheduledMonthDates;
   const daysInMonth = getDaysInMonth(year, month);
   const firstDayOffset = getFirstDayOffset(year, month);
+
+  const syncMonthToDate = (dateStr: string) => {
+    const d = parseLocalDate(dateStr);
+    const nextYear = d.getFullYear();
+    const nextMonth = d.getMonth() + 1;
+    if (nextYear !== year || nextMonth !== month) {
+      setYear(nextYear);
+      setMonth(nextMonth);
+    }
+  };
+
+  const prevWeek = () => {
+    triggerHapticSelection();
+    const nextSelected = shiftDateByDays(selectedDate, -7);
+    setSelectedDate(nextSelected);
+    syncMonthToDate(nextSelected);
+  };
+
+  const nextWeek = () => {
+    triggerHapticSelection();
+    const nextSelected = shiftDateByDays(selectedDate, 7);
+    setSelectedDate(nextSelected);
+    syncMonthToDate(nextSelected);
+  };
+
+  const weekRangeLabel = useMemo(() => {
+    if (weekDates.length < 7) return '';
+    const start = weekDates[0];
+    const end = weekDates[6];
+    const sameYear = start.slice(0, 4) === end.slice(0, 4);
+    if (isZh) {
+      return sameYear ? `${start.slice(5)} 至 ${end.slice(5)}` : `${start} 至 ${end}`;
+    }
+    return sameYear ? `${start.slice(5)} – ${end.slice(5)}` : `${start} – ${end}`;
+  }, [isZh, weekDates]);
+
+  const weekWorkoutsByDate = useMemo(() => {
+    const map: Record<string, WorkoutSession[]> = {};
+    for (const w of weekWorkouts) {
+      if (!map[w.date]) map[w.date] = [];
+      map[w.date].push(w);
+    }
+    return map;
+  }, [weekWorkouts]);
 
   const prevMonth = () => {
     triggerHapticSelection();
@@ -342,6 +440,7 @@ export function CalendarScreen() {
     triggerHapticSelection();
     if (!isRangeMode) {
       setSelectedDate(dateStr);
+      syncMonthToDate(dateStr);
       return;
     }
     if (!rangeStart) {
@@ -395,24 +494,9 @@ export function CalendarScreen() {
       if (sessionId) router.push(`/workout/${sessionId}` as Href);
       return;
     }
-    // Multiple scheduled days → show selection dialog
+    // Multiple scheduled days → open in-app selection sheet (works on web too)
     if (scheduledDays.length > 1) {
-      const buttons: Array<{ text: string; onPress: () => void; style?: 'cancel' | 'default' | 'destructive' }> = [
-        ...scheduledDays.slice(0, 5).map((sd) => ({
-          text: `${sd.programName} – Week ${sd.weekNumber} Day ${sd.dayNumber}`,
-          onPress: async () => {
-            await startWorkoutFromProgram(db, sd.id);
-            const sessionId = useActiveWorkoutStore.getState().session?.id;
-            if (sessionId) router.push(`/workout/${sessionId}` as Href);
-          },
-        })),
-        { text: t('common.cancel'), style: 'cancel' as const, onPress: () => {} },
-      ];
-      Alert.alert(
-        t('calendar.selectPlan'),
-        t('calendar.multiplePlansHint', { count: scheduledDays.length }),
-        buttons,
-      );
+      setShowMultiPlanPicker(true);
       return;
     }
     // No scheduled days → free training
@@ -433,6 +517,10 @@ export function CalendarScreen() {
     const sessionId = useActiveWorkoutStore.getState().session?.id;
     if (sessionId) router.push(`/workout/${sessionId}` as Href);
   }, [db, router, startWorkoutFromProgram, dayWorkouts]);
+
+  const closeMultiPlanPicker = useCallback(() => {
+    setShowMultiPlanPicker(false);
+  }, []);
 
   const closeRescheduleModal = useCallback(() => {
     setShowReschedulePicker(false);
@@ -551,6 +639,30 @@ export function CalendarScreen() {
     );
   }, [db]);
 
+  const handleCopyWorkoutToToday = useCallback(
+    async (sourceWorkout: WorkoutSession) => {
+      if (!db || copyingSessionId) return;
+      triggerHapticSelection();
+      setCopyingSessionId(sourceWorkout.id);
+      try {
+        const todayStr = formatLocalDate(new Date());
+        const copied = await copyWorkoutToDate(db, sourceWorkout.id, todayStr);
+        await useActiveWorkoutStore.getState().loadWorkout(db, copied.id);
+        useTimerStore.getState().startFrom(copied.startedAt);
+        setRefreshKey((k) => k + 1);
+        router.push(`/workout/${copied.id}` as Href);
+      } catch (error) {
+        showAlert(
+          isZh ? '复制失败' : 'Copy Failed',
+          error instanceof Error ? error.message : String(error),
+        );
+      } finally {
+        setCopyingSessionId(null);
+      }
+    },
+    [copyingSessionId, db, isZh, router],
+  );
+
   const completedWorkouts = dayWorkouts.filter((w) => Boolean(w.endedAt || w.durationSeconds));
   const inProgressWorkouts = dayWorkouts.filter((w) => !w.endedAt && !w.durationSeconds);
   const completedCount = completedWorkouts.length;
@@ -612,555 +724,856 @@ export function CalendarScreen() {
         } as unknown as ViewStyle)
       : undefined;
 
+  const heroHeaderNode = (
+    <View style={[styles.hero, { paddingTop: isDesktop ? 0 : insets.top + spacing.sm }]}>
+      <View style={styles.heroHeaderRow}>
+        <View style={styles.heroTitleBlock}>
+          <Text style={styles.title}>{t('nav.calendar')}</Text>
+          <Text style={styles.subtitle}>
+            {calendarViewMode === 'week' ? weekRangeLabel : formatMonthYear(year, month)}
+          </Text>
+        </View>
+
+        <Pressable
+          onPress={handleJumpToToday}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.today')}
+          style={({ pressed }) => [
+            styles.todayJumpPill,
+            !isViewingToday && styles.todayJumpPillActive,
+            webSoftPillShadow,
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text
+            style={[
+              styles.todayJumpText,
+              !isViewingToday && styles.todayJumpTextActive,
+            ]}
+          >
+            {t('common.today')}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+
+  const viewModeToggleNode = (
+    <View style={styles.viewModeToggle}>
+      {(['month', 'week'] as const).map((mode) => {
+        const active = calendarViewMode === mode;
+        return (
+          <Pressable
+            key={mode}
+            testID={`calendar-view-mode-${mode}`}
+            onPress={() => {
+              triggerHapticSelection();
+              setCalendarViewMode(mode);
+            }}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
+            style={({ pressed }) => [
+              styles.viewModePill,
+              active && styles.viewModePillActive,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text
+              style={[
+                styles.viewModePillText,
+                active && styles.viewModePillTextActive,
+              ]}
+            >
+              {mode === 'month'
+                ? isZh
+                  ? '月视图'
+                  : 'Month'
+                : isZh
+                  ? '周议程'
+                  : 'Week'}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+
+  const calendarPaneNode = (
+    <>
+      {viewModeToggleNode}
+
+      {/* Sculpted 28px Floating Month Grid / Week Agenda Island */}
+      <View style={[styles.calendarIsland, webIslandShadow]}>
+        {calendarViewMode === 'month' ? (
+          <>
+            <View style={styles.monthNav}>
+              <Pressable
+                onPress={prevMonth}
+                accessibilityRole="button"
+                accessibilityLabel={isZh ? '上个月' : 'Previous month'}
+                style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.navBtnText}>‹</Text>
+              </Pressable>
+              <Text style={styles.monthTitle}>{formatMonthYear(year, month)}</Text>
+              <Pressable
+                onPress={nextMonth}
+                accessibilityRole="button"
+                accessibilityLabel={isZh ? '下个月' : 'Next month'}
+                style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.navBtnText}>›</Text>
+              </Pressable>
+            </View>
+
+            {/* Weekday headers */}
+            <View style={styles.weekRow}>
+              {WEEKDAYS.map((d) => (
+                <Text key={d} style={styles.weekday}>{t(`weekdays.${d}`)}</Text>
+              ))}
+            </View>
+
+            {/* Animated Calendar Grid */}
+            <MonthGridTransition
+              key={`${monthKey}-${monthDirection}`}
+              direction={monthDirection}
+              reducedMotion={reducedMotion}
+            >
+              <View style={styles.grid}>
+                {Array.from({ length: firstDayOffset }).map((_, i) => (
+                  <View key={`empty-${i}`} style={styles.dayCell} />
+                ))}
+                {Array.from({ length: daysInMonth }).map((_, i) => {
+                  const day = i + 1;
+                  const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                  const hasWorkout = workoutDates.has(dateStr);
+                  const hasScheduled = scheduledDates.has(dateStr);
+                  const isRestDay = restDates.has(dateStr);
+                  const isSelected = dateStr === selectedDate;
+                  const isToday = dateStr === today;
+                  const isRangeEndpoint = isRangeMode && (rangeStart === dateStr || rangeEnd === dateStr);
+                  const isMidRange = isRangeMode && isInRange(dateStr, rangeStart, rangeEnd);
+                  const isHighlighted = isRangeMode ? isRangeEndpoint : isSelected;
+                  const showTodayRing = !isHighlighted && isToday;
+
+                  return (
+                    <Pressable
+                      key={dateStr}
+                      testID={`calendar-date-${dateStr}`}
+                      style={[
+                        styles.dayCell,
+                        isMidRange && styles.dayCellInRange,
+                      ]}
+                      onPress={() => handleDatePress(dateStr)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isHighlighted }}
+                    >
+                      <View
+                        style={[
+                          styles.dayCircle,
+                          showTodayRing && styles.dayCircleToday,
+                          isHighlighted && styles.dayCircleSelected,
+                          getWebCircleTransitionStyle(isHighlighted),
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.dayText,
+                            showTodayRing && styles.dayTextToday,
+                            isHighlighted && styles.dayTextSelected,
+                          ]}
+                        >
+                          {day}
+                        </Text>
+                      </View>
+                      <View style={styles.dotSlot}>
+                        {hasWorkout ? (
+                          <View style={styles.dot} />
+                        ) : hasScheduled ? (
+                          <View style={styles.scheduledDot} />
+                        ) : isRestDay ? (
+                          <View style={styles.restDot} />
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </MonthGridTransition>
+          </>
+        ) : (
+          <>
+            <View style={styles.monthNav}>
+              <Pressable
+                onPress={prevWeek}
+                accessibilityRole="button"
+                accessibilityLabel={isZh ? '上一周' : 'Previous week'}
+                style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.navBtnText}>‹</Text>
+              </Pressable>
+              <Text style={styles.monthTitle}>{weekRangeLabel}</Text>
+              <Pressable
+                onPress={nextWeek}
+                accessibilityRole="button"
+                accessibilityLabel={isZh ? '下一周' : 'Next week'}
+                style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.navBtnText}>›</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.weekAgendaList}>
+              {weekDates.map((dateStr, idx) => {
+                const daySessions = weekWorkoutsByDate[dateStr] ?? [];
+                const dayCompleted = daySessions.filter((w) => Boolean(w.endedAt || w.durationSeconds));
+                const dayActive = daySessions.filter((w) => !w.endedAt && !w.durationSeconds);
+                const dayScheduled = weekScheduledByDate[dateStr] ?? [];
+                const isRest = weekRestDates.has(dateStr);
+                const isSelected = dateStr === selectedDate;
+                const isToday = dateStr === today;
+                const isRangeEndpoint = isRangeMode && (rangeStart === dateStr || rangeEnd === dateStr);
+                const isMidRange = isRangeMode && isInRange(dateStr, rangeStart, rangeEnd);
+                const isHighlighted = isRangeMode ? isRangeEndpoint : isSelected;
+                const dayVolume = dayCompleted.reduce((sum, w) => sum + (w.totalVolume ?? 0), 0);
+
+                return (
+                  <Pressable
+                    key={dateStr}
+                    testID={`week-agenda-day-${dateStr}`}
+                    onPress={() => handleDatePress(dateStr)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isHighlighted }}
+                    style={({ pressed }) => [
+                      styles.weekAgendaRow,
+                      isToday && !isHighlighted && styles.weekAgendaRowToday,
+                      isMidRange && styles.weekAgendaRowInRange,
+                      isHighlighted && styles.weekAgendaRowSelected,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={styles.weekAgendaDateCol}>
+                      <View style={styles.weekAgendaWeekdayRow}>
+                        <Text
+                          style={[
+                            styles.weekAgendaWeekday,
+                            isHighlighted && styles.weekAgendaTextSelected,
+                          ]}
+                        >
+                          {t(`weekdays.${WEEKDAYS[idx]}`)}
+                        </Text>
+                        {isToday ? (
+                          <View style={styles.weekTodayTag}>
+                            <Text style={styles.weekTodayTagText}>
+                              {isZh ? '今天' : 'Today'}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text style={styles.weekAgendaDateText}>{dateStr.slice(5)}</Text>
+                    </View>
+
+                    <View style={styles.weekAgendaBadges}>
+                      {dayCompleted.length > 0 ? (
+                        <View style={[styles.weekStatusBadge, { backgroundColor: theme.successSoft, borderColor: theme.successBorder }]}>
+                          <View style={[styles.badgeDot, { backgroundColor: theme.success }]} />
+                          <Text style={[styles.weekStatusBadgeText, { color: theme.success }]} numberOfLines={1}>
+                            {isZh
+                              ? `${dayCompleted.length} 练已完成${dayVolume > 0 ? ` · ${Math.round(dayVolume)}kg` : ''}`
+                              : `${dayCompleted.length} done${dayVolume > 0 ? ` · ${Math.round(dayVolume)}kg` : ''}`}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {dayActive.length > 0 ? (
+                        <View style={[styles.weekStatusBadge, { backgroundColor: theme.primarySoft, borderColor: theme.primaryBorder }]}>
+                          <View style={[styles.badgeDot, { backgroundColor: theme.primary }]} />
+                          <Text style={[styles.weekStatusBadgeText, { color: theme.primary }]} numberOfLines={1}>
+                            {isZh ? '进行中' : 'Active'}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {dayScheduled.length > 0 ? (
+                        <View style={[styles.weekStatusBadge, { backgroundColor: theme.accentSoft, borderColor: theme.borderLight }]}>
+                          <View style={[styles.badgeDot, { backgroundColor: theme.accent }]} />
+                          <Text style={[styles.weekStatusBadgeText, { color: theme.accent }]} numberOfLines={1}>
+                            {dayScheduled[0].title || (isZh ? `${dayScheduled.length} 项计划` : `${dayScheduled.length} plan`)}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {isRest ? (
+                        <View style={[styles.weekStatusBadge, { backgroundColor: theme.warningSoft, borderColor: theme.warningBorder }]}>
+                          <View style={[styles.badgeDot, { backgroundColor: theme.warning }]} />
+                          <Text style={[styles.weekStatusBadgeText, { color: theme.warning }]} numberOfLines={1}>
+                            {isZh ? '休息日' : 'Rest'}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {dayCompleted.length === 0 &&
+                      dayActive.length === 0 &&
+                      dayScheduled.length === 0 &&
+                      !isRest ? (
+                        <Text style={styles.weekAgendaEmptyText}>
+                          {isZh ? '无安排' : 'Open'}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </>
+        )}
+
+        {/* Legend + Range Mode Switch */}
+        <View style={styles.islandFooterRow}>
+          <View style={styles.legendRow}>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: theme.success }]} />
+              <Text style={styles.legendLabel}>{isZh ? '已完成' : 'Done'}</Text>
+            </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: theme.accent }]} />
+              <Text style={styles.legendLabel}>{isZh ? '计划' : 'Plan'}</Text>
+            </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: theme.warning }]} />
+              <Text style={styles.legendLabel}>{isZh ? '休息' : 'Rest'}</Text>
+            </View>
+          </View>
+
+          <Pressable
+            onPress={() => {
+              triggerHapticSelection();
+              if (isRangeMode) {
+                handleCancelRange();
+              } else {
+                setIsRangeMode(true);
+              }
+            }}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.rangeModeChip,
+              isRangeMode && styles.rangeModeChipActive,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text
+              style={[
+                styles.rangeModeChipText,
+                isRangeMode && styles.rangeModeChipTextActive,
+              ]}
+            >
+              {isRangeMode ? t('calendar.cancelRange') : t('calendar.selectRange')}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      {/* Range mode info */}
+      {isRangeMode && !rangeComplete && (
+        <View style={[styles.sculptedIsland, styles.rangeInfoCard, webCardShadow]}>
+          <Text style={styles.rangeHint}>
+            {!rangeStart ? t('calendar.rangeStartHint') : t('calendar.rangeEndHint')}
+          </Text>
+          {rangeStart && (
+            <Text style={styles.rangeText}>{rangeStart} → ...</Text>
+          )}
+        </View>
+      )}
+
+      {/* Range complete: show generate button */}
+      {rangeComplete && (
+        <View style={{ gap: spacing.sm }}>
+          <View style={[styles.sculptedIsland, styles.rangeInfoCard, webCardShadow]}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rangeText}>
+                {t('calendar.selectedRange', { start: rangeStart, end: rangeEnd })}
+              </Text>
+            </View>
+            <Pressable onPress={handleCancelRange} hitSlop={8}>
+              <Text style={styles.clearRangeText}>{t('calendar.clearRange')}</Text>
+            </Pressable>
+          </View>
+          <Button
+            title={t('calendar.generateReviewForRange', { start: rangeStart, end: rangeEnd })}
+            onPress={handleGenerateReview}
+            fullWidth
+          />
+        </View>
+      )}
+    </>
+  );
+
+  const hasCompletedWorkouts = dayWorkouts.some((w) => Boolean(w.endedAt || w.durationSeconds));
+
+  const scheduledDaysBlock = scheduledDays.map((sd) => {
+    const activeMatch = inProgressWorkouts.find((w) => w.programDayId === sd.id);
+    const completedMatch = completedWorkouts.find((w) => w.programDayId === sd.id);
+
+    return (
+      <View
+        key={sd.id}
+        testID="scheduled-card"
+        style={[styles.sculptedIsland, webCardShadow]}
+      >
+        <Pressable
+          onPress={() => {
+            triggerHapticSelection();
+            setPreviewDay(sd);
+          }}
+          testID={`scheduled-card-preview-area-${sd.id}`}
+          style={({ pressed }) => [styles.scheduledCopyWrap, pressed && styles.pressed]}
+        >
+          <View style={styles.islandTagRow}>
+            <View style={styles.scheduledBadge}>
+              <View
+                style={[
+                  styles.badgeDot,
+                  {
+                    backgroundColor: activeMatch
+                      ? theme.primary
+                      : completedMatch
+                        ? theme.success
+                        : theme.accent,
+                  },
+                ]}
+              />
+              <Text style={styles.scheduledBadgeText}>
+                {isZh ? `第 ${sd.weekNumber} 周 · 第 ${sd.dayNumber} 天` : `W${sd.weekNumber}D${sd.dayNumber}`}
+                {activeMatch
+                  ? isZh
+                    ? ' · 进行中'
+                    : ' · Active'
+                  : completedMatch
+                    ? isZh
+                      ? ' · 已完成'
+                      : ' · Done'
+                    : ''}
+              </Text>
+            </View>
+            {sd.estimatedDuration ? (
+              <Text style={styles.islandDurationText}>
+                {isZh ? `约 ${sd.estimatedDuration} 分` : `~${sd.estimatedDuration} min`}
+              </Text>
+            ) : null}
+          </View>
+
+          <Text style={styles.workoutTime}>{sd.title || sd.programName}</Text>
+          <Text style={styles.workoutMeta}>
+            {sd.programName}
+            {sd.exerciseCount > 0
+              ? isZh
+                ? ` · ${sd.exerciseCount} 个动作`
+                : ` · ${sd.exerciseCount} exercises`
+              : ''}
+          </Text>
+          {sd.mainFocus ? <Text style={styles.workoutFocus}>{sd.mainFocus}</Text> : null}
+        </Pressable>
+
+        <View style={styles.pillActionRow}>
+          <Pressable
+            testID="scheduled-card-preview-btn"
+            onPress={() => {
+              triggerHapticSelection();
+              setPreviewDay(sd);
+            }}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.actionPillSecondary, pressed && styles.pressed]}
+          >
+            <Text
+              style={styles.actionPillSecondaryText}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.82}
+            >
+              {isZh ? '预览课表' : 'Preview'}
+            </Text>
+          </Pressable>
+
+          {!(activeMatch || completedMatch) && (
+            <Pressable
+              testID="scheduled-card-reschedule-btn"
+              onPress={() => {
+                triggerHapticSelection();
+                handleReschedule(sd);
+              }}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.actionPillSecondary, pressed && styles.pressed]}
+            >
+              <Text
+                style={styles.actionPillSecondaryText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
+                {isZh ? '改期' : 'Reschedule'}
+              </Text>
+            </Pressable>
+          )}
+
+          <Pressable
+            testID="scheduled-card-start-btn"
+            onPress={() => {
+              triggerHapticSelection();
+              if (activeMatch) {
+                router.push(`/workout/${activeMatch.id}` as Href);
+              } else if (completedMatch) {
+                router.push(`/workout/${completedMatch.id}` as Href);
+              } else {
+                void handleStartScheduledWorkout(sd.id);
+              }
+            }}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.actionPillPrimary, pressed && styles.pressed]}
+          >
+            <Text
+              style={styles.actionPillPrimaryText}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.82}
+            >
+              {activeMatch
+                ? isZh
+                  ? '继续训练'
+                  : 'Resume'
+                : completedMatch
+                  ? isZh
+                    ? '查看记录'
+                    : 'View Log'
+                  : isZh
+                    ? '开始训练'
+                    : 'Start'}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  });
+
+  const restDayBlock = selectedRestDay ? (
+    <View style={[styles.sculptedIsland, webCardShadow]}>
+      <View style={styles.workoutRow}>
+        <View style={styles.workoutRowCopy}>
+          <View style={styles.restHeaderInline}>
+            <View style={[styles.badgeDot, { backgroundColor: theme.warning }]} />
+            <Text style={styles.restDayBadgeText}>
+              {isZh ? '休息日 · 主动恢复' : 'Rest Day · Recovery'}
+            </Text>
+          </View>
+          <Text style={styles.workoutMeta}>
+            {selectedRestDay.reason || (isZh ? '按计划休整，保持日常步数与蛋白摄入。' : 'Planned recovery day.')}
+          </Text>
+        </View>
+        <Pressable
+          onPress={() => {
+            triggerHapticSelection();
+            void handleRemoveRestDay();
+          }}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.compactPillSecondary, pressed && styles.pressed]}
+        >
+          <Text style={styles.actionPillSecondaryText}>
+            {isZh ? '取消休息日' : 'Remove'}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  ) : null;
+
+  const dayWorkoutsBlock =
+    dayWorkouts.length > 0 ? (
+      dayWorkouts.map((workout) => {
+        const isInProgress = !workout.endedAt && !workout.durationSeconds;
+        return (
+          <View key={workout.id} style={[styles.sculptedIsland, webCardShadow]}>
+            <View style={styles.workoutRow}>
+              <View style={styles.workoutRowCopy}>
+                <View style={styles.completedHeaderInline}>
+                  <View
+                    style={[
+                      styles.badgeDot,
+                      {
+                        backgroundColor:
+                          workout.endedAt || workout.durationSeconds
+                            ? theme.success
+                            : theme.primary,
+                      },
+                    ]}
+                  />
+                  <Text style={styles.workoutTime}>
+                    {new Date(workout.startedAt).toLocaleTimeString(i18n.language, {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </Text>
+                </View>
+                <Text style={styles.workoutMeta}>
+                  {workout.durationSeconds ? formatDuration(workout.durationSeconds) : t('common.inProgress')}
+                  {workout.totalVolume ? ` · ${Math.round(workout.totalVolume).toLocaleString()} kg` : ''}
+                  {workout.completionRate != null ? ` · ${Math.round(workout.completionRate * 100)}%` : ''}
+                </Text>
+              </View>
+              <View style={styles.workoutActions}>
+                <Pressable
+                  onPress={() => {
+                    triggerHapticSelection();
+                    router.push(`/workout/${workout.id}` as Href);
+                  }}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
+                    isInProgress ? styles.compactPillResume : styles.compactPillPrimary,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text
+                    style={
+                      isInProgress
+                        ? styles.compactPillResumeText
+                        : styles.compactPillPrimaryText
+                    }
+                  >
+                    {isInProgress
+                      ? isZh
+                        ? '继续训练'
+                        : 'Resume'
+                      : isZh
+                        ? '查看详情'
+                        : t('common.view')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    triggerHapticSelection();
+                    void handleDeleteWorkout(workout);
+                  }}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.compactPillDanger, pressed && styles.pressed]}
+                >
+                  <Text style={styles.compactPillDangerText}>{t('common.delete')}</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {!isInProgress && (
+              <Pressable
+                testID={`copy-workout-today-${workout.id}`}
+                onPress={() => void handleCopyWorkoutToToday(workout)}
+                disabled={copyingSessionId === workout.id}
+                accessibilityRole="button"
+                style={({ pressed }) => [
+                  styles.copyTodayPill,
+                  copyingSessionId === workout.id && styles.copyTodayPillDisabled,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.copyTodayPillText}>
+                  {copyingSessionId === workout.id
+                    ? isZh
+                      ? '正在复制…'
+                      : 'Copying…'
+                    : isZh
+                      ? '复制到今天'
+                      : 'Copy to Today'}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        );
+      })
+    ) : scheduledDays.length === 0 && !selectedRestDay ? (
+      <View style={[styles.emptyDayCard, isWideLayout && styles.emptyDayCardWide]}>
+        <Text style={styles.emptyText}>
+          {isZh ? '当天无训练安排，可随时开启自由训练或标记为休息日。' : 'No sessions logged or scheduled for this date.'}
+        </Text>
+      </View>
+    ) : null;
+
+  const dayDetailsPaneNode = !isRangeMode ? (
+    <>
+      {/* Day details */}
+      <View style={styles.dayHeaderRow}>
+        <View style={styles.dayHeaderCopy}>
+          <Text style={styles.daySectionTitle}>
+            {selectedDate === today
+              ? isZh
+                ? `今天 · ${selectedDate.slice(5)}`
+                : `${t('common.today')} · ${selectedDate.slice(5)}`
+              : selectedDate}
+          </Text>
+          <Text style={styles.daySectionSubtitle}>{selectedDateSummary}</Text>
+        </View>
+      </View>
+
+      {hasCompletedWorkouts ? (
+        <>
+          {dayWorkoutsBlock}
+          {restDayBlock}
+          {scheduledDaysBlock}
+        </>
+      ) : (
+        <>
+          {scheduledDaysBlock}
+          {restDayBlock}
+          {dayWorkoutsBlock}
+        </>
+      )}
+
+      {inProgressCount === 0 && (
+        <View style={[styles.bottomCtaStack, isWideLayout && styles.bottomCtaStackWide]}>
+          {scheduledDays.length > 0 ? (
+            <>
+              {completedCount === 0 && !selectedRestDay && (
+                <Button
+                  title="将当天设为休息日（自动顺延计划）"
+                  variant="secondary"
+                  fullWidth
+                  onPress={() => void handleMarkRestDay()}
+                />
+              )}
+              {completedCount > 0 && (
+                <Button
+                  title={isZh ? '开启额外自由训练' : 'Start Extra Free Workout'}
+                  variant="secondary"
+                  fullWidth
+                  onPress={async () => {
+                    if (!db) return;
+                    await startWorkout(db, selectedDate);
+                    const sid = useActiveWorkoutStore.getState().session?.id;
+                    if (sid) router.push(`/workout/${sid}` as Href);
+                  }}
+                />
+              )}
+            </>
+          ) : (
+            <>
+              <Button
+                title={
+                  isPastDate
+                    ? `补录 ${selectedDate} 的训练`
+                    : t('calendar.startWorkoutFor', { date: selectedDate === today ? t('common.today') : selectedDate })
+                }
+                onPress={() => void handleStartWorkout(selectedDate)}
+                disabled={!db}
+                fullWidth
+              />
+              {completedCount === 0 && !selectedRestDay && (
+                <Button
+                  title="将该日标记为休息日"
+                  variant="secondary"
+                  fullWidth
+                  onPress={() => void handleMarkRestDay()}
+                />
+              )}
+            </>
+          )}
+        </View>
+      )}
+    </>
+  ) : (
+    <View style={[styles.emptyDayCard, isWideLayout && styles.emptyDayCardWide]}>
+      <Text style={styles.emptyText}>
+        {isZh
+          ? '请在左侧选择起止日期以生成区间复盘报告。'
+          : 'Select start and end dates on the left to generate a period review.'}
+      </Text>
+    </View>
+  );
+
   return (
     <GeminiBackdrop>
       <ScreenTransition variant="tab">
         <SafeAreaView edges={['left', 'right']} style={styles.safeArea}>
           <ScrollView
-            contentContainerStyle={[styles.content, { paddingBottom: spacing.dockBottomInset + 48 + insets.bottom }]}
+            contentContainerStyle={[
+              styles.content,
+              {
+                paddingHorizontal: isDesktop ? spacing.xxl : isTablet ? spacing.xl : spacing.lg,
+                paddingBottom:
+                  (isDesktop ? spacing.xxxl : spacing.dockBottomInset + 48) + insets.bottom,
+              },
+              isDesktop && styles.desktopContent,
+            ]}
             onScroll={handleScroll}
             scrollEventThrottle={16}
             showsVerticalScrollIndicator={false}
           >
-            {/* Open A2 Frameless Large Title Header */}
-            <View style={[styles.hero, { paddingTop: insets.top + spacing.sm }]}>
-              <View style={styles.heroHeaderRow}>
-                <View style={styles.heroTitleBlock}>
-                  <Text style={styles.title}>{t('nav.calendar')}</Text>
-                  <Text style={styles.subtitle}>{formatMonthYear(year, month)}</Text>
+            {isWideLayout ? (
+              <View style={styles.desktopContainer}>
+                {heroHeaderNode}
+                <View style={styles.desktopGrid}>
+                  <View style={styles.desktopLeftCol}>{calendarPaneNode}</View>
+                  <View style={styles.desktopRightCol}>{dayDetailsPaneNode}</View>
                 </View>
-
-                <Pressable
-                  onPress={handleJumpToToday}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('common.today')}
-                  style={({ pressed }) => [
-                    styles.todayJumpPill,
-                    !isViewingToday && styles.todayJumpPillActive,
-                    webSoftPillShadow,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.todayJumpText,
-                      !isViewingToday && styles.todayJumpTextActive,
-                    ]}
-                  >
-                    {t('common.today')}
-                  </Text>
-                </Pressable>
               </View>
-            </View>
-
-            {/* Sculpted 28px Floating Month Grid Island */}
-            <View style={[styles.calendarIsland, webIslandShadow]}>
-              <View style={styles.monthNav}>
-                <Pressable
-                  onPress={prevMonth}
-                  accessibilityRole="button"
-                  accessibilityLabel={isZh ? '上个月' : 'Previous month'}
-                  style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
-                >
-                  <Text style={styles.navBtnText}>‹</Text>
-                </Pressable>
-                <Text style={styles.monthTitle}>{formatMonthYear(year, month)}</Text>
-                <Pressable
-                  onPress={nextMonth}
-                  accessibilityRole="button"
-                  accessibilityLabel={isZh ? '下个月' : 'Next month'}
-                  style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
-                >
-                  <Text style={styles.navBtnText}>›</Text>
-                </Pressable>
-              </View>
-
-              {/* Weekday headers */}
-              <View style={styles.weekRow}>
-                {WEEKDAYS.map((d) => (
-                  <Text key={d} style={styles.weekday}>{t(`weekdays.${d}`)}</Text>
-                ))}
-              </View>
-
-              {/* Animated Calendar Grid */}
-              <MonthGridTransition
-                key={`${monthKey}-${monthDirection}`}
-                direction={monthDirection}
-                reducedMotion={reducedMotion}
-              >
-                <View style={styles.grid}>
-                  {Array.from({ length: firstDayOffset }).map((_, i) => (
-                    <View key={`empty-${i}`} style={styles.dayCell} />
-                  ))}
-                  {Array.from({ length: daysInMonth }).map((_, i) => {
-                    const day = i + 1;
-                    const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-                    const hasWorkout = workoutDates.has(dateStr);
-                    const hasScheduled = scheduledDates.has(dateStr);
-                    const isRestDay = restDates.has(dateStr);
-                    const isSelected = dateStr === selectedDate;
-                    const isToday = dateStr === today;
-                    const isRangeEndpoint = isRangeMode && (rangeStart === dateStr || rangeEnd === dateStr);
-                    const isMidRange = isRangeMode && isInRange(dateStr, rangeStart, rangeEnd);
-                    const isHighlighted = isRangeMode ? isRangeEndpoint : isSelected;
-                    const showTodayRing = !isHighlighted && isToday;
-
-                    return (
-                      <Pressable
-                        key={dateStr}
-                        testID={`calendar-date-${dateStr}`}
-                        style={[
-                          styles.dayCell,
-                          isMidRange && styles.dayCellInRange,
-                        ]}
-                        onPress={() => handleDatePress(dateStr)}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: isHighlighted }}
-                      >
-                        <View
-                          style={[
-                            styles.dayCircle,
-                            showTodayRing && styles.dayCircleToday,
-                            isHighlighted && styles.dayCircleSelected,
-                            getWebCircleTransitionStyle(isHighlighted),
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.dayText,
-                              showTodayRing && styles.dayTextToday,
-                              isHighlighted && styles.dayTextSelected,
-                            ]}
-                          >
-                            {day}
-                          </Text>
-                        </View>
-                        <View style={styles.dotSlot}>
-                          {hasWorkout ? (
-                            <View style={styles.dot} />
-                          ) : hasScheduled ? (
-                            <View style={styles.scheduledDot} />
-                          ) : isRestDay ? (
-                            <View style={styles.restDot} />
-                          ) : null}
-                        </View>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </MonthGridTransition>
-
-              {/* Legend + Range Mode Switch */}
-              <View style={styles.islandFooterRow}>
-                <View style={styles.legendRow}>
-                  <View style={styles.legendItem}>
-                    <View style={[styles.legendDot, { backgroundColor: theme.success }]} />
-                    <Text style={styles.legendLabel}>{isZh ? '已完成' : 'Done'}</Text>
-                  </View>
-                  <View style={styles.legendItem}>
-                    <View style={[styles.legendDot, { backgroundColor: theme.accent }]} />
-                    <Text style={styles.legendLabel}>{isZh ? '计划' : 'Plan'}</Text>
-                  </View>
-                  <View style={styles.legendItem}>
-                    <View style={[styles.legendDot, { backgroundColor: theme.warning }]} />
-                    <Text style={styles.legendLabel}>{isZh ? '休息' : 'Rest'}</Text>
-                  </View>
-                </View>
-
-                <Pressable
-                  onPress={() => {
-                    triggerHapticSelection();
-                    if (isRangeMode) {
-                      handleCancelRange();
-                    } else {
-                      setIsRangeMode(true);
-                    }
-                  }}
-                  accessibilityRole="button"
-                  style={({ pressed }) => [
-                    styles.rangeModeChip,
-                    isRangeMode && styles.rangeModeChipActive,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.rangeModeChipText,
-                      isRangeMode && styles.rangeModeChipTextActive,
-                    ]}
-                  >
-                    {isRangeMode ? t('calendar.cancelRange') : t('calendar.selectRange')}
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-
-            {/* Range mode info */}
-            {isRangeMode && !rangeComplete && (
-              <View style={[styles.sculptedIsland, styles.rangeInfoCard, webCardShadow]}>
-                <Text style={styles.rangeHint}>
-                  {!rangeStart ? t('calendar.rangeStartHint') : t('calendar.rangeEndHint')}
-                </Text>
-                {rangeStart && (
-                  <Text style={styles.rangeText}>{rangeStart} → ...</Text>
-                )}
-              </View>
-            )}
-
-            {/* Range complete: show generate button */}
-            {rangeComplete && (
-              <View style={{ gap: spacing.sm }}>
-                <View style={[styles.sculptedIsland, styles.rangeInfoCard, webCardShadow]}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.rangeText}>
-                      {t('calendar.selectedRange', { start: rangeStart, end: rangeEnd })}
-                    </Text>
-                  </View>
-                  <Pressable onPress={handleCancelRange} hitSlop={8}>
-                    <Text style={styles.clearRangeText}>{t('calendar.clearRange')}</Text>
-                  </Pressable>
-                </View>
-                <Button
-                  title={t('calendar.generateReviewForRange', { start: rangeStart, end: rangeEnd })}
-                  onPress={handleGenerateReview}
-                  fullWidth
-                />
-              </View>
-            )}
-
-            {/* Selected date detail — hide in range mode */}
-            {!isRangeMode && (
+            ) : (
               <>
-                {/* Open clean date section header */}
-                <View style={styles.dayHeaderRow}>
-                  <View style={styles.dayHeaderCopy}>
-                    <Text style={styles.daySectionTitle}>
-                      {selectedDate === today
-                        ? isZh
-                          ? `今天 · ${selectedDate.slice(5)}`
-                          : `${t('common.today')} · ${selectedDate.slice(5)}`
-                        : selectedDate}
-                    </Text>
-                    <Text style={styles.daySectionSubtitle}>{selectedDateSummary}</Text>
-                  </View>
-                </View>
-
-                {/* Scheduled program days — sculpted 24px islands */}
-                {scheduledDays.map((sd) => {
-                  const activeMatch = inProgressWorkouts.find((w) => w.programDayId === sd.id);
-                  const completedMatch = completedWorkouts.find((w) => w.programDayId === sd.id);
-
-                  return (
-                    <View
-                      key={sd.id}
-                      testID="scheduled-card"
-                      style={[styles.sculptedIsland, webCardShadow]}
-                    >
-                      <Pressable
-                        onPress={() => {
-                          triggerHapticSelection();
-                          setPreviewDay(sd);
-                        }}
-                        testID={`scheduled-card-preview-area-${sd.id}`}
-                        style={({ pressed }) => [styles.scheduledCopyWrap, pressed && styles.pressed]}
-                      >
-                        <View style={styles.islandTagRow}>
-                          <View style={styles.scheduledBadge}>
-                            <View
-                              style={[
-                                styles.badgeDot,
-                                {
-                                  backgroundColor: activeMatch
-                                    ? theme.primary
-                                    : completedMatch
-                                      ? theme.success
-                                      : theme.accent,
-                                },
-                              ]}
-                            />
-                            <Text style={styles.scheduledBadgeText}>
-                              {isZh ? `第 ${sd.weekNumber} 周 · 第 ${sd.dayNumber} 天` : `W${sd.weekNumber}D${sd.dayNumber}`}
-                              {activeMatch
-                                ? isZh
-                                  ? ' · 进行中'
-                                  : ' · Active'
-                                : completedMatch
-                                  ? isZh
-                                    ? ' · 已完成'
-                                    : ' · Done'
-                                  : ''}
-                            </Text>
-                          </View>
-                          {sd.estimatedDuration ? (
-                            <Text style={styles.islandDurationText}>
-                              {isZh ? `约 ${sd.estimatedDuration} 分` : `~${sd.estimatedDuration} min`}
-                            </Text>
-                          ) : null}
-                        </View>
-
-                        <Text style={styles.workoutTime}>{sd.title || sd.programName}</Text>
-                        <Text style={styles.workoutMeta}>
-                          {sd.programName}
-                          {sd.exerciseCount > 0
-                            ? isZh
-                              ? ` · ${sd.exerciseCount} 个动作`
-                              : ` · ${sd.exerciseCount} exercises`
-                            : ''}
-                        </Text>
-                        {sd.mainFocus ? <Text style={styles.workoutFocus}>{sd.mainFocus}</Text> : null}
-                      </Pressable>
-
-                      <View style={styles.pillActionRow}>
-                        <Pressable
-                          testID="scheduled-card-preview-btn"
-                          onPress={() => {
-                            triggerHapticSelection();
-                            setPreviewDay(sd);
-                          }}
-                          accessibilityRole="button"
-                          style={({ pressed }) => [styles.actionPillSecondary, pressed && styles.pressed]}
-                        >
-                          <Text
-                            style={styles.actionPillSecondaryText}
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.82}
-                          >
-                            {isZh ? '预览课表' : 'Preview'}
-                          </Text>
-                        </Pressable>
-
-                        {!(activeMatch || completedMatch) && (
-                          <Pressable
-                            testID="scheduled-card-reschedule-btn"
-                            onPress={() => {
-                              triggerHapticSelection();
-                              handleReschedule(sd);
-                            }}
-                            accessibilityRole="button"
-                            style={({ pressed }) => [styles.actionPillSecondary, pressed && styles.pressed]}
-                          >
-                            <Text
-                              style={styles.actionPillSecondaryText}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.82}
-                            >
-                              {isZh ? '改期' : 'Reschedule'}
-                            </Text>
-                          </Pressable>
-                        )}
-
-                        <Pressable
-                          testID="scheduled-card-start-btn"
-                          onPress={() => {
-                            triggerHapticSelection();
-                            if (activeMatch) {
-                              router.push(`/workout/${activeMatch.id}` as Href);
-                            } else if (completedMatch) {
-                              router.push(`/workout/${completedMatch.id}` as Href);
-                            } else {
-                              void handleStartScheduledWorkout(sd.id);
-                            }
-                          }}
-                          accessibilityRole="button"
-                          style={({ pressed }) => [styles.actionPillPrimary, pressed && styles.pressed]}
-                        >
-                          <Text
-                            style={styles.actionPillPrimaryText}
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.82}
-                          >
-                            {activeMatch
-                              ? isZh
-                                ? '继续训练'
-                                : 'Resume'
-                              : completedMatch
-                                ? isZh
-                                  ? '查看记录'
-                                  : 'View Log'
-                                : isZh
-                                  ? '开始训练'
-                                  : 'Start'}
-                          </Text>
-                        </Pressable>
-                      </View>
-                    </View>
-                  );
-                })}
-
-                {/* Rest Day Island */}
-                {selectedRestDay && (
-                  <View style={[styles.sculptedIsland, webCardShadow]}>
-                    <View style={styles.workoutRow}>
-                      <View style={styles.workoutRowCopy}>
-                        <View style={styles.restHeaderInline}>
-                          <View style={[styles.badgeDot, { backgroundColor: theme.warning }]} />
-                          <Text style={styles.restDayBadgeText}>
-                            {isZh ? '休息日 · 主动恢复' : 'Rest Day · Recovery'}
-                          </Text>
-                        </View>
-                        <Text style={styles.workoutMeta}>
-                          {selectedRestDay.reason || (isZh ? '按计划休整，保持日常步数与蛋白摄入。' : 'Planned recovery day.')}
-                        </Text>
-                      </View>
-                      <Pressable
-                        onPress={() => {
-                          triggerHapticSelection();
-                          void handleRemoveRestDay();
-                        }}
-                        accessibilityRole="button"
-                        style={({ pressed }) => [styles.compactPillSecondary, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.actionPillSecondaryText}>
-                          {isZh ? '取消休息日' : 'Remove'}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                )}
-
-                {/* Completed / In-progress Workouts — sculpted 24px islands */}
-                {dayWorkouts.length > 0 ? (
-                  dayWorkouts.map((workout) => {
-                    const isInProgress = !workout.endedAt && !workout.durationSeconds;
-                    return (
-                      <View key={workout.id} style={[styles.sculptedIsland, webCardShadow]}>
-                        <View style={styles.workoutRow}>
-                          <View style={styles.workoutRowCopy}>
-                            <View style={styles.completedHeaderInline}>
-                              <View
-                                style={[
-                                  styles.badgeDot,
-                                  {
-                                    backgroundColor:
-                                      workout.endedAt || workout.durationSeconds
-                                        ? theme.success
-                                        : theme.primary,
-                                  },
-                                ]}
-                              />
-                              <Text style={styles.workoutTime}>
-                                {new Date(workout.startedAt).toLocaleTimeString(i18n.language, {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </Text>
-                            </View>
-                            <Text style={styles.workoutMeta}>
-                              {workout.durationSeconds ? formatDuration(workout.durationSeconds) : t('common.inProgress')}
-                              {workout.totalVolume ? ` · ${Math.round(workout.totalVolume).toLocaleString()} kg` : ''}
-                              {workout.completionRate != null ? ` · ${Math.round(workout.completionRate * 100)}%` : ''}
-                            </Text>
-                          </View>
-                          <View style={styles.workoutActions}>
-                            <Pressable
-                              onPress={() => {
-                                triggerHapticSelection();
-                                router.push(`/workout/${workout.id}` as Href);
-                              }}
-                              accessibilityRole="button"
-                              style={({ pressed }) => [
-                                isInProgress ? styles.compactPillResume : styles.compactPillPrimary,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Text
-                                style={
-                                  isInProgress
-                                    ? styles.compactPillResumeText
-                                    : styles.compactPillPrimaryText
-                                }
-                              >
-                                {isInProgress
-                                  ? isZh
-                                    ? '继续训练'
-                                    : 'Resume'
-                                  : isZh
-                                    ? '查看详情'
-                                    : t('common.view')}
-                              </Text>
-                            </Pressable>
-                            <Pressable
-                              onPress={() => {
-                                triggerHapticSelection();
-                                void handleDeleteWorkout(workout);
-                              }}
-                              accessibilityRole="button"
-                              style={({ pressed }) => [styles.compactPillDanger, pressed && styles.pressed]}
-                            >
-                              <Text style={styles.compactPillDangerText}>{t('common.delete')}</Text>
-                            </Pressable>
-                          </View>
-                        </View>
-                      </View>
-                    );
-                  })
-                ) : scheduledDays.length === 0 && !selectedRestDay ? (
-                  <View style={[styles.sculptedIsland, styles.emptyIsland, webCardShadow]}>
-                    <Text style={styles.emptyText}>
-                      {isZh ? '当天无训练安排，可随时开启自由训练或标记为休息日。' : 'No sessions logged or scheduled for this date.'}
-                    </Text>
-                  </View>
-                ) : null}
-
-                {inProgressCount === 0 && (
-                  <View style={styles.bottomCtaStack}>
-                    {scheduledDays.length > 0 ? (
-                      <>
-                        {completedCount === 0 && !selectedRestDay && (
-                          <Button
-                            title="将当天设为休息日（自动顺延计划）"
-                            variant="secondary"
-                            fullWidth
-                            onPress={() => void handleMarkRestDay()}
-                          />
-                        )}
-                        {completedCount > 0 && (
-                          <Button
-                            title={isZh ? '开启额外自由训练' : 'Start Extra Free Workout'}
-                            variant="secondary"
-                            fullWidth
-                            onPress={async () => {
-                              if (!db) return;
-                              await startWorkout(db, selectedDate);
-                              const sid = useActiveWorkoutStore.getState().session?.id;
-                              if (sid) router.push(`/workout/${sid}` as Href);
-                            }}
-                          />
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <Button
-                          title={
-                            isPastDate
-                              ? `补录 ${selectedDate} 的训练`
-                              : t('calendar.startWorkoutFor', { date: selectedDate === today ? t('common.today') : selectedDate })
-                          }
-                          onPress={() => void handleStartWorkout(selectedDate)}
-                          disabled={!db}
-                          fullWidth
-                        />
-                        {completedCount === 0 && !selectedRestDay && (
-                          <Button
-                            title="将该日标记为休息日"
-                            variant="secondary"
-                            fullWidth
-                            onPress={() => void handleMarkRestDay()}
-                          />
-                        )}
-                      </>
-                    )}
-                  </View>
-                )}
+                {heroHeaderNode}
+                {calendarPaneNode}
+                {!isRangeMode && dayDetailsPaneNode}
               </>
             )}
           </ScrollView>
           <ScrollCollapseHeader title={t('nav.calendar')} scrollY={scrollY} />
         </SafeAreaView>
       </ScreenTransition>
+
+    {/* Multi-plan picker dialog */}
+    <AnimatedDialog
+      visible={showMultiPlanPicker}
+      onClose={closeMultiPlanPicker}
+      contentStyle={styles.rescheduleCard}
+    >
+      <View style={styles.modalHeader}>
+        <Text style={styles.modalTitle}>{t('calendar.selectPlan')}</Text>
+        <Pressable
+          accessibilityRole="button"
+          style={{ minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' }}
+          onPress={closeMultiPlanPicker}
+        >
+          <Text style={styles.cancelText}>{t('common.cancel')}</Text>
+        </Pressable>
+      </View>
+
+      <Text style={styles.multiPlanHint}>
+        {t('calendar.multiplePlansHint', { count: scheduledDays.length })}
+      </Text>
+
+      <ScrollView
+        style={styles.multiPlanList}
+        contentContainerStyle={styles.multiPlanListContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {scheduledDays.map((sd) => (
+          <Pressable
+            key={sd.id}
+            testID={`multi-plan-option-${sd.id}`}
+            accessibilityRole="button"
+            onPress={() => {
+              triggerHapticSelection();
+              closeMultiPlanPicker();
+              void handleStartScheduledWorkout(sd.id);
+            }}
+            style={({ pressed }) => [styles.multiPlanOption, pressed && styles.pressed]}
+          >
+            <Text style={styles.multiPlanOptionTitle}>
+              {`${sd.programName} – Week ${sd.weekNumber} Day ${sd.dayNumber}`}
+            </Text>
+            {sd.title ? <Text style={styles.multiPlanOptionMeta}>{sd.title}</Text> : null}
+          </Pressable>
+        ))}
+      </ScrollView>
+
+      <Button
+        title={t('common.cancel')}
+        variant="secondary"
+        fullWidth
+        onPress={closeMultiPlanPicker}
+      />
+    </AnimatedDialog>
 
     {/* Reschedule dialog */}
     <AnimatedDialog
@@ -1289,6 +1702,167 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
   StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: 'transparent' },
     content: { paddingHorizontal: spacing.lg, paddingBottom: spacing.dockBottomInset + 48, gap: spacing.md },
+    desktopContent: {
+      paddingTop: spacing.md,
+    },
+    desktopContainer: {
+      maxWidth: 1200,
+      width: '100%',
+      alignSelf: 'center',
+      gap: spacing.md,
+    },
+    desktopGrid: {
+      flexDirection: 'row',
+      gap: spacing.lg,
+      alignItems: 'flex-start',
+    },
+    desktopLeftCol: {
+      flex: 1.05,
+      minWidth: 0,
+      gap: spacing.md,
+    },
+    desktopRightCol: {
+      flex: 0.95,
+      minWidth: 0,
+      gap: spacing.md,
+    },
+    viewModeToggle: {
+      flexDirection: 'row',
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      padding: 3,
+      gap: 4,
+    },
+    viewModePill: {
+      flex: 1,
+      minHeight: 34,
+      borderRadius: radius.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    viewModePillActive: {
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+    },
+    viewModePillText: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      fontWeight: '500',
+    },
+    viewModePillTextActive: {
+      color: theme.primary,
+      fontWeight: '600',
+    },
+    weekAgendaList: {
+      gap: spacing.xs + 2,
+    },
+    weekAgendaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm + 2,
+      borderRadius: radius.md,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+    },
+    weekAgendaRowToday: {
+      borderColor: theme.primaryBorder,
+    },
+    weekAgendaRowInRange: {
+      backgroundColor: theme.primarySoft,
+    },
+    weekAgendaRowSelected: {
+      backgroundColor: theme.primarySoft,
+      borderColor: theme.primary,
+    },
+    weekAgendaDateCol: {
+      width: 78,
+      gap: 2,
+    },
+    weekAgendaWeekdayRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
+    weekAgendaWeekday: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '500',
+    },
+    weekAgendaTextSelected: {
+      color: theme.primary,
+      fontWeight: '600',
+    },
+    weekTodayTag: {
+      borderRadius: radius.xs,
+      backgroundColor: theme.primary,
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+    },
+    weekTodayTagText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: theme.primaryText,
+    },
+    weekAgendaDateText: {
+      ...typography.caption,
+      fontWeight: '400',
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    weekAgendaBadges: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      justifyContent: 'flex-end',
+      gap: 6,
+    },
+    weekStatusBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radius.xs,
+      borderWidth: 1,
+      maxWidth: '100%',
+    },
+    weekStatusBadgeText: {
+      ...typography.caption,
+      fontWeight: '500',
+      flexShrink: 1,
+    },
+    weekAgendaEmptyText: {
+      ...typography.caption,
+      color: theme.textTertiary,
+      fontWeight: '400',
+    },
+    copyTodayPill: {
+      minHeight: 36,
+      paddingHorizontal: 14,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    copyTodayPillDisabled: {
+      opacity: 0.6,
+    },
+    copyTodayPillText: {
+      ...typography.footnote,
+      color: theme.primary,
+      fontWeight: '500',
+    },
     hero: { paddingBottom: 2 },
     heroHeaderRow: {
       flexDirection: 'row',
@@ -1304,13 +1878,13 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     subtitle: {
       ...typography.subhead,
       color: theme.textSecondary,
-      fontWeight: '600',
+      fontWeight: '400',
       marginTop: 2,
     },
     todayJumpPill: {
       minHeight: 36,
       paddingHorizontal: 14,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surface,
       borderWidth: 1,
       borderColor: theme.borderLight,
@@ -1329,14 +1903,14 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     todayJumpText: {
       ...typography.footnote,
       color: theme.textSecondary,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     todayJumpTextActive: {
       color: theme.primary,
     },
     calendarIsland: {
       backgroundColor: theme.surface,
-      borderRadius: radius.island,
+      borderRadius: radius.xl,
       borderWidth: 1,
       borderColor: theme.borderLight,
       paddingHorizontal: spacing.md,
@@ -1365,11 +1939,11 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       borderWidth: 1,
       borderColor: theme.borderLight,
     },
-    navBtnText: { fontSize: 22, lineHeight: 24, color: theme.textPrimary, fontWeight: '600' },
+    navBtnText: { fontSize: 22, lineHeight: 24, color: theme.textPrimary, fontWeight: '500' },
     monthTitle: {
       ...typography.headline,
       fontSize: 17,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
     },
@@ -1379,7 +1953,7 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       textAlign: 'center',
       ...typography.caption,
       color: theme.textTertiary,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     grid: { flexDirection: 'row', flexWrap: 'wrap' },
     dayCell: {
@@ -1395,7 +1969,7 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     dayCircle: {
       width: 34,
       height: 34,
-      borderRadius: 17,
+      borderRadius: radius.full,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1.5,
@@ -1411,17 +1985,17 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     dayText: {
       ...typography.subhead,
-      fontWeight: '600',
+      fontWeight: '500',
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
     },
     dayTextToday: {
       color: theme.primary,
-      fontWeight: '800',
+      fontWeight: '600',
     },
     dayTextSelected: {
       color: theme.primaryText,
-      fontWeight: '800',
+      fontWeight: '600',
     },
     dotSlot: {
       height: 8,
@@ -1429,9 +2003,9 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       justifyContent: 'center',
       marginTop: 2,
     },
-    dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: theme.success },
-    scheduledDot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: theme.accent },
-    restDot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: theme.warning },
+    dot: { width: 5, height: 5, borderRadius: radius.full, backgroundColor: theme.success },
+    scheduledDot: { width: 5, height: 5, borderRadius: radius.full, backgroundColor: theme.accent },
+    restDot: { width: 5, height: 5, borderRadius: radius.full, backgroundColor: theme.warning },
     islandFooterRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1443,12 +2017,12 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     legendRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 2 },
     legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-    legendDot: { width: 5, height: 5, borderRadius: 2.5 },
-    legendLabel: { ...typography.caption, color: theme.textSecondary, fontWeight: '600' },
+    legendDot: { width: 5, height: 5, borderRadius: radius.full },
+    legendLabel: { ...typography.caption, color: theme.textSecondary, fontWeight: '400' },
     rangeModeChip: {
       minHeight: 30,
       paddingHorizontal: 11,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.borderLight,
@@ -1462,7 +2036,7 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     rangeModeChipText: {
       ...typography.caption,
       color: theme.textSecondary,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     rangeModeChipTextActive: {
       color: theme.primary,
@@ -1482,7 +2056,7 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     daySectionTitle: {
       fontSize: 20,
       lineHeight: 26,
-      fontWeight: '800',
+      fontWeight: '600',
       letterSpacing: -0.3,
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
@@ -1490,11 +2064,11 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     daySectionSubtitle: {
       ...typography.footnote,
       color: theme.textSecondary,
-      fontWeight: '600',
+      fontWeight: '400',
     },
     sculptedIsland: {
       backgroundColor: theme.surface,
-      borderRadius: radius.bento,
+      borderRadius: radius.lg,
       borderWidth: 1,
       borderColor: theme.borderLight,
       padding: spacing.md + 2,
@@ -1505,8 +2079,16 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       shadowRadius: 20,
       elevation: 2,
     },
-    emptyIsland: {
-      paddingVertical: spacing.md,
+    emptyDayCard: {
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      padding: spacing.lg,
+    },
+    emptyDayCardWide: {
+      maxWidth: 440,
+      width: '100%',
     },
     scheduledCopyWrap: {
       gap: 4,
@@ -1524,23 +2106,23 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 6,
       paddingHorizontal: 10,
       paddingVertical: 4,
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       backgroundColor: isDark ? theme.accentSoft : theme.primarySoft,
     },
     badgeDot: {
       width: 6,
       height: 6,
-      borderRadius: 3,
+      borderRadius: radius.full,
     },
     scheduledBadgeText: {
       ...typography.caption,
       color: isDark ? theme.accent : theme.primary,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     islandDurationText: {
       ...typography.caption,
       color: theme.textTertiary,
-      fontWeight: '600',
+      fontWeight: '400',
       fontVariant: ['tabular-nums'],
     },
     restHeaderInline: {
@@ -1553,7 +2135,7 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       alignItems: 'center',
       gap: 7,
     },
-    restDayBadgeText: { ...typography.headline, color: theme.warning },
+    restDayBadgeText: { ...typography.headline, fontWeight: '600', color: theme.warning },
     workoutRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1567,17 +2149,20 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     workoutTime: {
       ...typography.headline,
+      fontWeight: '600',
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
     },
     workoutMeta: {
       ...typography.footnote,
+      fontWeight: '400',
       color: theme.textSecondary,
       lineHeight: 18,
       fontVariant: ['tabular-nums'],
     },
     workoutFocus: {
       ...typography.footnote,
+      fontWeight: '400',
       color: theme.textTertiary,
       lineHeight: 18,
     },
@@ -1597,7 +2182,7 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       minWidth: 0,
       minHeight: 38,
       paddingHorizontal: 8,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.borderLight,
@@ -1607,14 +2192,14 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     actionPillSecondaryText: {
       ...typography.footnote,
       color: theme.textPrimary,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     actionPillPrimary: {
       flex: 1.15,
       minWidth: 0,
       minHeight: 38,
       paddingHorizontal: 8,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.primary,
       alignItems: 'center',
       justifyContent: 'center',
@@ -1622,12 +2207,12 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     actionPillPrimaryText: {
       ...typography.footnote,
       color: theme.primaryText,
-      fontWeight: '800',
+      fontWeight: '600',
     },
     compactPillSecondary: {
       minHeight: 34,
       paddingHorizontal: 12,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.borderLight,
@@ -1637,7 +2222,7 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     compactPillPrimary: {
       minHeight: 34,
       paddingHorizontal: 12,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.primarySoft,
       borderWidth: 1,
       borderColor: theme.primaryBorder,
@@ -1647,25 +2232,25 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     compactPillPrimaryText: {
       ...typography.footnote,
       color: theme.primary,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     compactPillResume: {
       minHeight: 34,
       paddingHorizontal: 12,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.primary,
       alignItems: 'center',
       justifyContent: 'center',
     },
     compactPillResumeText: {
       ...typography.footnote,
-      color: '#FFFFFF',
-      fontWeight: '800',
+      color: theme.primaryText,
+      fontWeight: '600',
     },
     compactPillDanger: {
       minHeight: 34,
       paddingHorizontal: 12,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.dangerSoft,
       borderWidth: 1,
       borderColor: theme.dangerBorder,
@@ -1675,13 +2260,17 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
     compactPillDangerText: {
       ...typography.footnote,
       color: theme.danger,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     bottomCtaStack: {
       gap: spacing.sm,
       marginTop: 2,
     },
-    emptyText: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
+    bottomCtaStackWide: {
+      maxWidth: 440,
+      width: '100%',
+    },
+    emptyText: { ...typography.callout, fontWeight: '400', color: theme.textSecondary, lineHeight: 20 },
     pressed: { opacity: 0.82, transform: [{ scale: 0.98 }] },
     // Range mode styles
     rangeInfoCard: {
@@ -1690,30 +2279,63 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       alignItems: 'center',
       gap: spacing.sm,
     },
-    rangeHint: { ...typography.callout, color: theme.textSecondary },
-    rangeText: { ...typography.callout, color: theme.textPrimary, fontWeight: '600' },
-    clearRangeText: { ...typography.footnote, color: theme.primary, fontWeight: '700' },
+    rangeHint: { ...typography.callout, fontWeight: '400', color: theme.textSecondary },
+    rangeText: { ...typography.callout, color: theme.textPrimary, fontWeight: '500' },
+    clearRangeText: { ...typography.footnote, color: theme.primary, fontWeight: '600' },
     // Modal styles
     rescheduleCard: {
       padding: spacing.lg,
       gap: spacing.md,
     },
     modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-    modalTitle: { ...typography.title2, color: theme.textPrimary },
-    cancelText: { ...typography.body, color: theme.primary },
+    modalTitle: { ...typography.title2, fontWeight: '600', color: theme.textPrimary },
+    cancelText: { ...typography.body, fontWeight: '500', color: theme.primary },
+    multiPlanHint: {
+      ...typography.footnote,
+      fontWeight: '400',
+      color: theme.textSecondary,
+      lineHeight: 18,
+    },
+    multiPlanList: {
+      maxHeight: 320,
+    },
+    multiPlanListContent: {
+      gap: spacing.xs,
+      paddingBottom: spacing.xs,
+    },
+    multiPlanOption: {
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      gap: 2,
+    },
+    multiPlanOptionTitle: {
+      ...typography.callout,
+      color: theme.textPrimary,
+      fontWeight: '600',
+    },
+    multiPlanOptionMeta: {
+      ...typography.footnote,
+      fontWeight: '400',
+      color: theme.textSecondary,
+      lineHeight: 18,
+    },
     rescheduleContext: {
       backgroundColor: theme.primarySoft,
       borderRadius: radius.md,
       padding: spacing.sm,
       gap: 2,
     },
-    rescheduleContextTitle: { ...typography.callout, color: theme.textPrimary, fontWeight: '700' },
-    rescheduleContextMeta: { ...typography.footnote, color: theme.textSecondary },
+    rescheduleContextTitle: { ...typography.callout, color: theme.textPrimary, fontWeight: '600' },
+    rescheduleContextMeta: { ...typography.footnote, fontWeight: '400', color: theme.textSecondary },
     quickShiftRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
     quickShiftChip: {
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.primarySoft,
       borderWidth: 1,
       borderColor: 'transparent',
@@ -1722,19 +2344,19 @@ const createStyles = (theme: ThemeColors, isDark: boolean) =>
       backgroundColor: theme.primary,
       borderColor: theme.primary,
     },
-    quickShiftChipText: { ...typography.footnote, color: theme.primary, fontWeight: '700' },
-    quickShiftChipTextActive: { color: theme.primaryText },
-    formLabel: { ...typography.footnote, color: theme.textSecondary, fontWeight: '700' },
+    quickShiftChipText: { ...typography.footnote, color: theme.primary, fontWeight: '500' },
+    quickShiftChipTextActive: { color: theme.primaryText, fontWeight: '600' },
+    formLabel: { ...typography.footnote, color: theme.textSecondary, fontWeight: '500' },
     scopeRow: {
       flexDirection: 'row',
       gap: spacing.xs,
-      backgroundColor: theme.primarySoft,
-      borderRadius: radius.full,
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.md,
       padding: 4,
     },
-    scopePill: { flex: 1, alignItems: 'center', paddingVertical: spacing.xs, borderRadius: radius.full },
+    scopePill: { flex: 1, alignItems: 'center', paddingVertical: spacing.xs, borderRadius: radius.sm },
     scopePillActive: { backgroundColor: theme.primary },
-    scopePillText: { ...typography.footnote, color: theme.primary, fontWeight: '700' },
-    scopePillTextActive: { color: theme.primaryText },
-    scopeHint: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18 },
+    scopePillText: { ...typography.footnote, color: theme.textSecondary, fontWeight: '500' },
+    scopePillTextActive: { color: theme.primaryText, fontWeight: '600' },
+    scopeHint: { ...typography.footnote, fontWeight: '400', color: theme.textSecondary, lineHeight: 18 },
   });

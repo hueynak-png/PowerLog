@@ -253,6 +253,22 @@ export const deleteProgram = async (
       [id],
     );
     await db.runAsync(
+      `DELETE FROM program_day_reschedules WHERE program_day_id IN (
+        SELECT pd.id FROM program_days pd
+        INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+        WHERE pw.program_id = ?
+      )`,
+      [id],
+    );
+    await db.runAsync(
+      `UPDATE workout_sessions SET program_day_id = NULL WHERE program_day_id IN (
+        SELECT pd.id FROM program_days pd
+        INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+        WHERE pw.program_id = ?
+      )`,
+      [id],
+    );
+    await db.runAsync(
       `DELETE FROM program_days WHERE program_week_id IN (
         SELECT id FROM program_weeks WHERE program_id = ?
       )`,
@@ -410,6 +426,11 @@ export const createPlannedSets = async (
       targetLoad: set.targetLoad,
       targetRpe: set.targetRpe,
       targetPercent: set.targetPercent,
+      baseTargetLoad: set.baseTargetLoad,
+      adjustmentFactor: set.adjustmentFactor,
+      adjustmentReason: set.adjustmentReason,
+      adjustmentSource: set.adjustmentSource,
+      adjustmentCreatedAt: set.adjustmentCreatedAt,
       notes: set.notes,
       createdAt: now,
     };
@@ -478,6 +499,74 @@ export const getPlannedSetsForProgram = async (
   return rows.map(toPlannedSet);
 };
 
+export interface PlannedSetWithContext {
+  set: PlannedSet;
+  weekNumber: number;
+  weekPhase: string;
+  dayNumber: number;
+  scheduledDate: string;
+  exerciseName: string;
+  liftFamily: string;
+  role: string;
+}
+
+interface PlannedSetWithContextRow extends PlannedSetRow {
+  week_number: number;
+  week_phase: string | null;
+  day_number: number;
+  scheduled_date: string | null;
+  exercise_name_en: string | null;
+  exercise_name_zh: string | null;
+  lift_family: string | null;
+  role: string | null;
+}
+
+export const getPlannedSetsWithContextForProgram = async (
+  db: SQLiteDatabase,
+  programId: string,
+  limit?: number,
+): Promise<PlannedSetWithContext[]> => {
+  const hasLimit = typeof limit === 'number' && Number.isInteger(limit) && limit > 0;
+  const rows = await db.getAllAsync<PlannedSetWithContextRow>(
+    `SELECT
+       ps.*,
+       pw.week_number,
+       pw.phase AS week_phase,
+       pd.day_number,
+       pd.scheduled_date,
+       e.name_en AS exercise_name_en,
+       e.name_zh AS exercise_name_zh,
+       e.lift_family,
+       e.role
+     FROM planned_sets ps
+     INNER JOIN planned_exercises pe ON pe.id = ps.planned_exercise_id
+     INNER JOIN exercises e ON e.id = pe.exercise_id
+     INNER JOIN program_days pd ON pd.id = pe.program_day_id
+     INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+     WHERE pw.program_id = ?
+     ORDER BY pw.week_number, pd.day_number, pe.order_index, ps.set_number
+     ${hasLimit ? 'LIMIT ?' : ''}`,
+    hasLimit ? [programId, limit] : [programId],
+  );
+  return rows.map((row) => ({
+    set: toPlannedSet(row),
+    weekNumber: row.week_number,
+    weekPhase: row.week_phase ?? '',
+    dayNumber: row.day_number,
+    scheduledDate: row.scheduled_date ?? '',
+    exerciseName: row.exercise_name_en || row.exercise_name_zh || '',
+    liftFamily: row.lift_family ?? 'unknown',
+    role: row.role ?? '',
+  }));
+};
+
+export const deletePlannedSet = async (
+  db: SQLiteDatabase,
+  setId: string,
+): Promise<void> => {
+  await db.runAsync('DELETE FROM planned_sets WHERE id = ?', [setId]);
+};
+
 export const updatePlannedSetLoad = async (
   db: SQLiteDatabase,
   setId: string,
@@ -485,8 +574,33 @@ export const updatePlannedSetLoad = async (
   adjustmentFactor: number,
   adjustmentReason: string,
   adjustmentSource: string,
+  targetRpe?: number,
 ): Promise<void> => {
   const now = new Date().toISOString();
+
+  if (typeof targetRpe === 'number' && Number.isFinite(targetRpe)) {
+    await db.runAsync(
+      `UPDATE planned_sets SET
+        target_load = ?,
+        target_rpe = ?,
+        adjustment_factor = ?,
+        adjustment_reason = ?,
+        adjustment_source = ?,
+        adjustment_created_at = ?
+      WHERE id = ?`,
+      [
+        targetLoad,
+        targetRpe,
+        adjustmentFactor,
+        adjustmentReason,
+        adjustmentSource,
+        now,
+        setId,
+      ],
+    );
+    return;
+  }
+
   await db.runAsync(
     `UPDATE planned_sets SET
       target_load = ?,
@@ -496,6 +610,26 @@ export const updatePlannedSetLoad = async (
       adjustment_created_at = ?
     WHERE id = ?`,
     [targetLoad, adjustmentFactor, adjustmentReason, adjustmentSource, now, setId],
+  );
+};
+
+export const updatePlannedSetRpe = async (
+  db: SQLiteDatabase,
+  setId: string,
+  targetRpe: number,
+  adjustmentReason: string,
+  adjustmentSource: string,
+): Promise<void> => {
+  const now = new Date().toISOString();
+  await db.runAsync(
+    `UPDATE planned_sets SET
+      target_rpe = ?,
+      adjustment_factor = 1,
+      adjustment_reason = ?,
+      adjustment_source = ?,
+      adjustment_created_at = ?
+    WHERE id = ?`,
+    [targetRpe, adjustmentReason, adjustmentSource, now, setId],
   );
 };
 
@@ -752,6 +886,21 @@ export const getProgramDayByWeekDay = async (
     [programId, weekNumber, dayNumber],
   );
   return row ? toProgramDay(row) : null;
+};
+
+export const getProgramDayContext = async (
+  db: SQLiteDatabase,
+  programDayId: string,
+): Promise<{ programId: string; weekNumber: number; phase: CyclePhase; dayNumber: number } | null> => {
+  const row = await db.getFirstAsync<{ program_id: string; week_number: number; phase: string; day_number: number }>(
+    `SELECT pw.program_id, pw.week_number, pw.phase, pd.day_number
+     FROM program_days pd
+     JOIN program_weeks pw ON pw.id = pd.program_week_id
+     WHERE pd.id = ? LIMIT 1`,
+    [programDayId],
+  );
+  if (!row) return null;
+  return { programId: row.program_id, weekNumber: row.week_number, phase: row.phase as CyclePhase, dayNumber: row.day_number };
 };
 
 export const getAvailableTrainingDays = async (
@@ -1021,16 +1170,6 @@ export const getScheduledProgramDaysByDate = async (
      ORDER BY pd.day_number`,
     [date],
   );
-  console.log(`[getScheduled] date=${date} rows=${rows.length}`);
-  if (rows.length > 0) {
-    console.log(`[getScheduled] first row: id=${rows[0].id} scheduled_date=${rows[0].scheduled_date} title=${rows[0].title} program_id=${rows[0].program_id}`);
-  } else {
-    // Check if ANY scheduled_date exists at all
-    const allRows = await db.getAllAsync<any>(
-      `SELECT scheduled_date, COUNT(*) as cnt FROM program_days WHERE scheduled_date IS NOT NULL GROUP BY scheduled_date LIMIT 5`,
-    );
-    console.log(`[getScheduled] no match for ${date}. All scheduled dates in DB: ${JSON.stringify(allRows)}`);
-  }
   return rows.map((row: any) => ({
     ...toProgramDay(row),
     programName: row.program_name,
@@ -1345,4 +1484,416 @@ export const rescheduleProgramDayCascade = async (
   else await applyReschedule();
 
   return { affectedCount: rows.length, historyCreatedCount: historyCount, firstChanges };
+};
+
+// --- Manual Program Editor CRUD & Cloning (P1-4) ---
+
+export interface ManualExerciseDraft {
+  id?: string;
+  exerciseId: string;
+  exerciseNameEn?: string;
+  exerciseNameZh?: string;
+  orderIndex: number;
+  targetSets?: number;
+  targetReps?: number;
+  targetRepRange?: string;
+  targetLoad?: number;
+  targetRpe?: number;
+  targetPercent?: number;
+  notes?: string;
+}
+
+export interface ManualDayDraft {
+  id?: string;
+  dayNumber: number;
+  title: string;
+  mainFocus?: string;
+  estimatedDuration?: number;
+  scheduledDate?: string;
+  exercises: ManualExerciseDraft[];
+}
+
+export interface ManualWeekDraft {
+  id?: string;
+  weekNumber: number;
+  phase: CyclePhase;
+  focus?: string;
+  notes?: string;
+  days: ManualDayDraft[];
+}
+
+export interface ManualProgramDraft {
+  id?: string;
+  name: string;
+  type: string;
+  goal: string;
+  description?: string;
+  includesDeload: boolean;
+  weeks: ManualWeekDraft[];
+}
+
+export const updateProgram = async (
+  db: SQLiteDatabase,
+  programId: string,
+  updates: Partial<Pick<Program, 'name' | 'type' | 'goal' | 'description' | 'durationWeeks' | 'includesDeload'>>,
+): Promise<void> => {
+  const fields: string[] = [];
+  const params: (string | number | null)[] = [];
+
+  if (updates.name !== undefined) {
+    fields.push('name = ?');
+    params.push(updates.name);
+  }
+  if (updates.type !== undefined) {
+    fields.push('type = ?');
+    params.push(updates.type);
+  }
+  if (updates.goal !== undefined) {
+    fields.push('goal = ?');
+    params.push(updates.goal);
+  }
+  if (updates.description !== undefined) {
+    fields.push('description = ?');
+    params.push(updates.description ?? null);
+  }
+  if (updates.durationWeeks !== undefined) {
+    fields.push('duration_weeks = ?');
+    params.push(updates.durationWeeks);
+  }
+  if (updates.includesDeload !== undefined) {
+    fields.push('includes_deload = ?');
+    params.push(updates.includesDeload ? 1 : 0);
+  }
+
+  if (fields.length === 0) return;
+  params.push(programId);
+  await db.runAsync(`UPDATE programs SET ${fields.join(', ')} WHERE id = ?`, params);
+};
+
+export const loadFullProgramTree = async (
+  db: SQLiteDatabase,
+  programId: string,
+): Promise<ManualProgramDraft | null> => {
+  const program = await getProgram(db, programId);
+  if (!program) return null;
+
+  const weeks = await getProgramWeeks(db, programId);
+  const exerciseRows = await db.getAllAsync<{
+    id: string;
+    name_en: string;
+    name_zh: string;
+  }>('SELECT id, name_en, name_zh FROM exercises');
+  const exerciseMap = new Map(exerciseRows.map((row) => [row.id, row]));
+
+  const weekDrafts: ManualWeekDraft[] = [];
+  for (const week of weeks) {
+    const days = await getProgramDays(db, week.id);
+    const dayDrafts: ManualDayDraft[] = [];
+    for (const day of days) {
+      const planned = await getPlannedExercises(db, day.id);
+      dayDrafts.push({
+        id: day.id,
+        dayNumber: day.dayNumber,
+        title: day.title,
+        mainFocus: day.mainFocus,
+        estimatedDuration: day.estimatedDuration,
+        scheduledDate: day.scheduledDate,
+        exercises: planned.map((ex) => {
+          const meta = exerciseMap.get(ex.exerciseId);
+          return {
+            id: ex.id,
+            exerciseId: ex.exerciseId,
+            exerciseNameEn: meta?.name_en,
+            exerciseNameZh: meta?.name_zh,
+            orderIndex: ex.orderIndex,
+            targetSets: ex.targetSets,
+            targetReps: ex.targetReps,
+            targetRepRange: ex.targetRepRange,
+            targetLoad: ex.targetLoad,
+            targetRpe: ex.targetRpe,
+            targetPercent: ex.targetPercent,
+            notes: ex.notes,
+          };
+        }),
+      });
+    }
+    weekDrafts.push({
+      id: week.id,
+      weekNumber: week.weekNumber,
+      phase: week.phase,
+      focus: week.focus,
+      notes: week.notes,
+      days: dayDrafts,
+    });
+  }
+
+  return {
+    id: program.id,
+    name: program.name,
+    type: program.type,
+    goal: program.goal,
+    description: program.description,
+    includesDeload: program.includesDeload,
+    weeks: weekDrafts,
+  };
+};
+
+export const cloneProgram = async (
+  db: SQLiteDatabase,
+  sourceProgramId: string,
+  newName?: string,
+): Promise<Program> => {
+  const source = await getProgram(db, sourceProgramId);
+  if (!source) {
+    throw new Error(`Program not found: ${sourceProgramId}`);
+  }
+
+  const weeks = await getProgramWeeks(db, sourceProgramId);
+  const createdAt = new Date().toISOString();
+  const clonedName = newName?.trim() || `${source.name} (Copy)`;
+  let clonedProgram!: Program;
+
+  const performClone = async () => {
+    clonedProgram = await createProgram(db, {
+      name: clonedName,
+      type: source.type,
+      goal: source.goal,
+      source: 'manual',
+      durationWeeks: Math.max(1, weeks.length || source.durationWeeks),
+      includesDeload: source.includesDeload,
+      description: source.description,
+      requiresInstantiation: false,
+      createdAt,
+    });
+
+    for (const week of weeks) {
+      const savedWeek = await createProgramWeek(db, {
+        programId: clonedProgram.id,
+        weekNumber: week.weekNumber,
+        phase: week.phase,
+        focus: week.focus,
+        notes: week.notes,
+      });
+
+      const days = await getProgramDays(db, week.id);
+      for (const day of days) {
+        const savedDay = await createProgramDay(db, {
+          programWeekId: savedWeek.id,
+          dayNumber: day.dayNumber,
+          title: day.title,
+          mainFocus: day.mainFocus,
+          estimatedDuration: day.estimatedDuration,
+        });
+
+        const plannedExercises = await getPlannedExercises(db, day.id);
+        for (const ex of plannedExercises) {
+          const savedEx = await createPlannedExercise(db, {
+            programDayId: savedDay.id,
+            exerciseId: ex.exerciseId,
+            orderIndex: ex.orderIndex,
+            targetSets: ex.targetSets,
+            targetReps: ex.targetReps,
+            targetRepRange: ex.targetRepRange,
+            targetLoad: ex.targetLoad,
+            targetRpe: ex.targetRpe,
+            targetPercent: ex.targetPercent,
+            accessoryCategory: ex.accessoryCategory,
+            notes: ex.notes,
+          });
+
+          const plannedSets = await getPlannedSets(db, ex.id);
+          if (plannedSets.length > 0) {
+            await createPlannedSets(
+              db,
+              savedEx.id,
+              plannedSets.map((ps) => ({
+                setNumber: ps.setNumber,
+                setLabel: ps.setLabel,
+                targetReps: ps.targetReps,
+                targetRepRange: ps.targetRepRange,
+                targetLoad: ps.targetLoad,
+                targetRpe: ps.targetRpe,
+                targetPercent: ps.targetPercent,
+                baseTargetLoad: ps.baseTargetLoad,
+                notes: ps.notes,
+              })),
+            );
+          }
+        }
+      }
+    }
+  };
+
+  if (db.withBatchAsync) {
+    await db.withBatchAsync(performClone);
+  } else {
+    await performClone();
+  }
+
+  return clonedProgram;
+};
+
+/**
+ * Atomically creates a new manual program OR updates an existing non-seed program
+ * with the full week/day/exercise tree, preserving existing scheduled dates when matching.
+ */
+export const saveManualProgramTree = async (
+  db: SQLiteDatabase,
+  draft: ManualProgramDraft,
+): Promise<Program> => {
+  const trimmedName = draft.name.trim();
+  if (!trimmedName) {
+    throw new Error('Program name is required');
+  }
+  if (!draft.weeks.length) {
+    throw new Error('Program must contain at least one week');
+  }
+
+  const now = new Date().toISOString();
+  const normalizedWeeks = draft.weeks.map((week, wIdx) => ({
+    ...week,
+    weekNumber: wIdx + 1,
+    days: week.days.map((day, dIdx) => ({
+      ...day,
+      dayNumber: dIdx + 1,
+      title: day.title.trim() || `Day ${dIdx + 1}`,
+      exercises: day.exercises.map((ex, eIdx) => ({
+        ...ex,
+        orderIndex: eIdx,
+      })),
+    })),
+  }));
+
+  const includesDeload =
+    draft.includesDeload || normalizedWeeks.some((w) => w.phase === 'deload');
+
+  let savedProgram!: Program;
+
+  const persistTree = async () => {
+    const existing = draft.id ? await getProgram(db, draft.id) : null;
+    const isEditingExisting = Boolean(existing && !existing.id.startsWith('seed-program-'));
+
+    // Preserve scheduled dates from existing days if editing in-place
+    const existingDateByDayId = new Map<string, string>();
+    const existingDateByWeekDay = new Map<string, string>();
+
+    if (isEditingExisting && existing) {
+      const oldWeeks = await getProgramWeeks(db, existing.id);
+      for (const oldWeek of oldWeeks) {
+        const oldDays = await getProgramDays(db, oldWeek.id);
+        for (const oldDay of oldDays) {
+          if (oldDay.scheduledDate) {
+            existingDateByDayId.set(oldDay.id, oldDay.scheduledDate);
+            existingDateByWeekDay.set(`${oldWeek.weekNumber}:${oldDay.dayNumber}`, oldDay.scheduledDate);
+          }
+        }
+      }
+
+      // Delete old tree bottom-up (FK safe)
+      await db.runAsync(
+        `DELETE FROM planned_sets WHERE planned_exercise_id IN (
+           SELECT pe.id FROM planned_exercises pe
+           JOIN program_days pd ON pd.id = pe.program_day_id
+           JOIN program_weeks pw ON pw.id = pd.program_week_id
+           WHERE pw.program_id = ?
+         )`,
+        [existing.id],
+      );
+      await db.runAsync(
+        `DELETE FROM planned_exercises WHERE program_day_id IN (
+           SELECT pd.id FROM program_days pd
+           JOIN program_weeks pw ON pw.id = pd.program_week_id
+           WHERE pw.program_id = ?
+         )`,
+        [existing.id],
+      );
+      await db.runAsync(
+        `DELETE FROM program_days WHERE program_week_id IN (
+           SELECT id FROM program_weeks WHERE program_id = ?
+         )`,
+        [existing.id],
+      );
+      await db.runAsync('DELETE FROM program_weeks WHERE program_id = ?', [existing.id]);
+
+      await updateProgram(db, existing.id, {
+        name: trimmedName,
+        type: draft.type.trim() || existing.type,
+        goal: draft.goal.trim() || existing.goal,
+        description: draft.description?.trim() ?? '',
+        durationWeeks: normalizedWeeks.length,
+        includesDeload,
+      });
+
+      savedProgram = {
+        ...existing,
+        name: trimmedName,
+        type: draft.type.trim() || existing.type,
+        goal: draft.goal.trim() || existing.goal,
+        description: draft.description?.trim() ?? '',
+        durationWeeks: normalizedWeeks.length,
+        includesDeload,
+      };
+    } else {
+      savedProgram = await createProgram(db, {
+        name: trimmedName,
+        type: draft.type.trim() || 'custom',
+        goal: draft.goal.trim() || 'strength',
+        source: 'manual',
+        durationWeeks: normalizedWeeks.length,
+        includesDeload,
+        description: draft.description?.trim() || undefined,
+        requiresInstantiation: false,
+        createdAt: now,
+      });
+    }
+
+    for (const week of normalizedWeeks) {
+      const savedWeek = await createProgramWeek(db, {
+        programId: savedProgram.id,
+        weekNumber: week.weekNumber,
+        phase: week.phase,
+        focus: week.focus?.trim() || undefined,
+        notes: week.notes?.trim() || undefined,
+      });
+
+      for (const day of week.days) {
+        const preservedDate =
+          day.scheduledDate ??
+          (day.id ? existingDateByDayId.get(day.id) : undefined) ??
+          existingDateByWeekDay.get(`${week.weekNumber}:${day.dayNumber}`);
+
+        const savedDay = await createProgramDay(db, {
+          programWeekId: savedWeek.id,
+          dayNumber: day.dayNumber,
+          title: day.title,
+          mainFocus: day.mainFocus?.trim() || undefined,
+          estimatedDuration: day.estimatedDuration ?? 75,
+          scheduledDate: preservedDate,
+        });
+
+        for (const ex of day.exercises) {
+          await createPlannedExercise(db, {
+            programDayId: savedDay.id,
+            exerciseId: ex.exerciseId,
+            orderIndex: ex.orderIndex,
+            targetSets: ex.targetSets,
+            targetReps: ex.targetReps,
+            targetRepRange: ex.targetRepRange?.trim() || undefined,
+            targetLoad: ex.targetLoad,
+            targetRpe: ex.targetRpe,
+            targetPercent: ex.targetPercent,
+            notes: ex.notes?.trim() || undefined,
+          });
+        }
+      }
+    }
+  };
+
+  if (db.withBatchAsync) {
+    await db.withBatchAsync(persistTree);
+  } else {
+    await persistTree();
+  }
+
+  return savedProgram;
 };

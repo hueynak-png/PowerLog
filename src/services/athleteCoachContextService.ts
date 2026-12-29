@@ -94,6 +94,250 @@ export function parseBlacklistArray(blacklistText: string): string[] {
     .filter(Boolean);
 }
 
+export function parseWhitelistArray(whitelistText: string): string[] {
+  return whitelistText
+    .split(/[、,，\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export interface BlacklistMatchResult {
+  isBlacklisted: boolean;
+  matchedRule?: string;
+  suggestedWhitelist: string[];
+}
+
+/**
+ * Deterministic name normalization: lowercase + collapse spaces / hyphens /
+ * underscores into a single space so "Bent-Over  Barbell_Row" and
+ * "bent over barbell row" compare identically.
+ */
+function normalizeExerciseName(value?: string): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .toLowerCase()
+    .replace(/[\s\-_]+/g, ' ')
+    .trim();
+}
+
+/** Splits "传统大重量硬拉 (Conventional Heavy Deadlift)" into its ZH + EN parts. */
+function splitRuleParts(rawRule: string): { chinesePart: string; englishPart: string } {
+  const parenMatch = rawRule.match(/[（(]([^）)]*)[）)]/);
+  const englishPart = parenMatch ? parenMatch[1] : '';
+  const chinesePart = rawRule.split(/[（(]/)[0] ?? '';
+  return { chinesePart, englishPart };
+}
+
+/**
+ * Known-safe synonym groups. A whitelist entry that contains ANY term of a
+ * group approves ALL terms of that group (e.g. "直腿硬拉" approves SLDL /
+ * stiff-leg deadlift spellings).
+ */
+const SAFE_SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
+  ['belt squat', '腰带深蹲'],
+  ['ssb', 'safety bar squat', '安全杠深蹲'],
+  ['high bar squat', '高杠深蹲'],
+  ['stiff-leg deadlift', 'stiff leg deadlift', 'straight-leg deadlift', 'sldl', '直腿硬拉'],
+  ['romanian deadlift', 'rdl', '罗马尼亚硬拉'],
+  ['leg extension', '腿屈伸'],
+  ['leg curl', '腿弯举'],
+  ['hip adduction', 'hip abduction', '髋内收', '髋外展'],
+  ['chest-supported row', 'chest supported row', '胸托划船'],
+  ['seal row', '海豹划船'],
+  ['dead bug'],
+  ['bird dog'],
+];
+
+function buildWhitelistAliases(whitelistEntries: string[]): string[] {
+  const aliases = new Set<string>();
+  const add = (value?: string): void => {
+    const normalized = normalizeExerciseName(value);
+    if (normalized.length >= 2) aliases.add(normalized);
+  };
+
+  for (const entry of whitelistEntries) {
+    const { chinesePart, englishPart } = splitRuleParts(entry);
+    add(entry);
+    add(chinesePart);
+    add(englishPart);
+
+    const normalizedEntry = normalizeExerciseName(entry);
+    for (const group of SAFE_SYNONYM_GROUPS) {
+      const hasGroupTerm = group.some((term) =>
+        normalizedEntry.includes(normalizeExerciseName(term)),
+      );
+      if (hasGroupTerm) {
+        for (const term of group) add(term);
+      }
+    }
+  }
+
+  return Array.from(aliases);
+}
+
+const CONVENTIONAL_DEADLIFT_KEYWORDS: ReadonlyArray<string> = [
+  'conventional deadlift',
+  'conventional heavy deadlift',
+  '传统大重量硬拉',
+  '传统硬拉',
+];
+
+const CONVENTIONAL_DEADLIFT_INCLUDES: ReadonlyArray<string> = [
+  'conventional deadlift',
+  'conventional heavy deadlift',
+  'barbell deadlift',
+  '传统硬拉',
+  '传统大重量硬拉',
+];
+
+const CONVENTIONAL_DEADLIFT_EXACT: ReadonlyArray<string> = ['deadlift', '硬拉'];
+
+const BLACKLIST_CANONICAL_PATTERNS: ReadonlyArray<{
+  keywords: ReadonlyArray<string>;
+  include: ReadonlyArray<string>;
+}> = [
+  {
+    keywords: ['leg press', '腿举'],
+    include: ['leg press', '腿举'],
+  },
+  {
+    keywords: ['hack squat', '哈克深蹲'],
+    include: ['hack squat', '哈克深蹲'],
+  },
+  {
+    keywords: ['hip thrust', '臀推'],
+    include: ['hip thrust', '臀推'],
+  },
+  {
+    keywords: ['barbell row', '杠铃划船'],
+    include: [
+      'barbell row',
+      'bent over barbell row',
+      'bent-over barbell row',
+      'pendlay row',
+      '杠铃划船',
+    ],
+  },
+  {
+    keywords: ['bulgarian split squat', '保加利亚分腿蹲'],
+    include: ['bulgarian split squat', '保加利亚分腿蹲', '保加利亚蹲'],
+  },
+];
+
+/**
+ * Extracts every alias a single blacklist rule should match against:
+ * the full rule, its ZH part, its EN part, plus canonical expansions for
+ * well-known banned movement families. Arbitrary user rules still match by
+ * plain substring (any extracted phrase with length >= 2).
+ */
+function collectBlacklistAliases(rawRule: string): { includes: string[]; exact: string[] } {
+  const includes = new Set<string>();
+  const exact = new Set<string>();
+
+  const addInclude = (value?: string): void => {
+    const normalized = normalizeExerciseName(value);
+    if (normalized.length >= 2) includes.add(normalized);
+  };
+  const addExact = (value?: string): void => {
+    const normalized = normalizeExerciseName(value);
+    if (normalized.length >= 2) exact.add(normalized);
+  };
+
+  const { chinesePart, englishPart } = splitRuleParts(rawRule);
+  addInclude(rawRule);
+  addInclude(chinesePart);
+  addInclude(englishPart);
+
+  const normalizedRule = normalizeExerciseName(rawRule);
+
+  const mentionsConventionalDeadlift = CONVENTIONAL_DEADLIFT_KEYWORDS.some((keyword) =>
+    normalizedRule.includes(normalizeExerciseName(keyword)),
+  );
+  if (mentionsConventionalDeadlift) {
+    CONVENTIONAL_DEADLIFT_INCLUDES.forEach(addInclude);
+    CONVENTIONAL_DEADLIFT_EXACT.forEach(addExact);
+  }
+
+  for (const pattern of BLACKLIST_CANONICAL_PATTERNS) {
+    const hit = pattern.keywords.some((keyword) =>
+      normalizedRule.includes(normalizeExerciseName(keyword)),
+    );
+    if (hit) pattern.include.forEach(addInclude);
+  }
+
+  return { includes: Array.from(includes), exact: Array.from(exact) };
+}
+
+export function matchBlacklistedExercise(
+  exercise: { nameEn?: string; nameZh?: string; liftFamily?: string },
+  profile?: AthleteCoachProfile,
+): BlacklistMatchResult {
+  const resolvedProfile = profile ?? getAthleteCoachProfile();
+
+  if (!resolvedProfile.enabled || !resolvedProfile.blacklistExercises.trim()) {
+    return { isBlacklisted: false, suggestedWhitelist: [] };
+  }
+
+  const nameEn = normalizeExerciseName(exercise.nameEn);
+  const nameZh = normalizeExerciseName(exercise.nameZh);
+  const candidateNames = [nameEn, nameZh].filter((name) => name.length > 0);
+
+  if (candidateNames.length === 0) {
+    return { isBlacklisted: false, suggestedWhitelist: [] };
+  }
+
+  // Whitelist FIRST: approved variations must never be false-positived.
+  const whitelistEntries = parseWhitelistArray(resolvedProfile.whitelistExercises);
+  if (whitelistEntries.length > 0) {
+    const whitelistAliases = buildWhitelistAliases(whitelistEntries);
+    const isWhitelisted = whitelistAliases.some((alias) =>
+      candidateNames.some((name) => name.includes(alias)),
+    );
+    if (isWhitelisted) {
+      return { isBlacklisted: false, suggestedWhitelist: [] };
+    }
+  }
+
+  const blacklistRules = parseBlacklistArray(resolvedProfile.blacklistExercises);
+  for (const rule of blacklistRules) {
+    const { includes, exact } = collectBlacklistAliases(rule);
+    const includeHit = includes.some((alias) =>
+      candidateNames.some((name) => name.includes(alias)),
+    );
+    const exactHit = exact.some((alias) => candidateNames.includes(alias));
+    if (includeHit || exactHit) {
+      return {
+        isBlacklisted: true,
+        matchedRule: rule,
+        suggestedWhitelist: whitelistEntries.slice(0, 4),
+      };
+    }
+  }
+
+  return { isBlacklisted: false, suggestedWhitelist: [] };
+}
+
+export function parseWeeklyVolumeBounds(
+  profile?: AthleteCoachProfile,
+): { min: number; max: number } {
+  const resolvedProfile = profile ?? getAthleteCoachProfile();
+
+  if (resolvedProfile.enabled && resolvedProfile.phaseAndGoal.trim()) {
+    const match = resolvedProfile.phaseAndGoal.match(
+      /(\d+)\s*[–\-~至到]\s*(\d+)\s*(?:组|sets)/i,
+    );
+    if (match) {
+      const min = parseInt(match[1], 10);
+      const max = parseInt(match[2], 10);
+      if (Number.isFinite(min) && Number.isFinite(max) && min > 0 && max >= min && max <= 40) {
+        return { min, max };
+      }
+    }
+  }
+
+  return { min: 8, max: 16 };
+}
+
 export function buildAthleteCoachContextPrompt(
   profile: AthleteCoachProfile = getAthleteCoachProfile(),
 ): string | undefined {

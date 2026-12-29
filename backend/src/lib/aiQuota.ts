@@ -15,6 +15,7 @@ export const FLASH_AI_ENDPOINTS: readonly string[] = [
   'nutrition-parse',
   'fatigue-adjustment',
   'parse-plan',
+  'form-analysis',
 ];
 
 const DEFAULT_RATE_LIMIT_PER_MIN = 5;

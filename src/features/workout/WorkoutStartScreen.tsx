@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/src/components/ui/Button';
@@ -12,6 +12,7 @@ import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import type { WorkoutSession } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
+import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { deleteWorkoutSession, getRecentWorkouts } from '@/src/repositories/workoutRepository';
 import {
@@ -32,9 +33,14 @@ export function WorkoutStartScreen() {
   const db = useDatabase();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
+  const horizontalPadding = isDesktop ? spacing.xxl : isTablet ? spacing.xl : spacing.lg;
   const theme = useThemeColors();
   const startWorkout = useActiveWorkoutStore((state) => state.startWorkout);
   const activeSession = useActiveWorkoutStore((state) => state.session);
+  const isActive = useActiveWorkoutStore((state) => state.isActive);
+  const clearActiveSessionIfMatches = useActiveWorkoutStore((state) => state.clearActiveSessionIfMatches);
   const [recentWorkouts, setRecentWorkouts] = useState<WorkoutSession[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isStarting, setIsStarting] = useState(false);
@@ -43,9 +49,9 @@ export function WorkoutStartScreen() {
 
   useEffect(() => {
     setPersistedSessionId(getPersistedActiveSession());
-  }, [activeSession?.id]);
+  }, [activeSession?.id, activeSession?.endedAt, isActive]);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!db) {
       return;
     }
@@ -58,6 +64,7 @@ export function WorkoutStartScreen() {
           setRecentWorkouts(workouts);
         }
       })
+      .catch(() => undefined)
       .finally(() => {
         if (mounted) {
           setIsLoading(false);
@@ -67,7 +74,7 @@ export function WorkoutStartScreen() {
     return () => {
       mounted = false;
     };
-  }, [db]);
+  }, [db]));
 
   const handleStartWorkout = useCallback(async (date?: string) => {
     if (!db) {
@@ -116,25 +123,31 @@ export function WorkoutStartScreen() {
       t('workout.abandonSessionConfirm'),
       async () => {
         await deleteWorkoutSession(db, persistedSessionId);
+        clearActiveSessionIfMatches(persistedSessionId);
         clearPersistedActiveSession();
         setPersistedSessionId(null);
       },
     );
-  }, [db, persistedSessionId, t]);
+  }, [clearActiveSessionIfMatches, db, persistedSessionId, t]);
 
   const webDateInputStyle = useMemo(
     () => ({
-      ...typography.body,
+      fontSize: 16,
+      lineHeight: '22px',
+      fontWeight: '400',
+      height: 48,
       color: theme.textPrimary,
       backgroundColor: theme.surface,
       borderRadius: radius.md,
-      padding: spacing.md,
+      padding: `0 ${spacing.md}px`,
       borderWidth: 1,
-      borderColor: theme.borderLight,
+      borderStyle: 'solid',
+      borderColor: theme.border,
       width: '100%',
+      maxWidth: isWideLayout ? 480 : undefined,
       boxSizing: 'border-box',
     }) as Record<string, unknown>,
-    [theme],
+    [isWideLayout, theme],
   );
 
   const lastWorkout = recentWorkouts[0];
@@ -142,7 +155,8 @@ export function WorkoutStartScreen() {
   return (
     <ScreenTransition variant="push">
       <SafeAreaView edges={['left', 'right', 'bottom']} style={[styles.safeArea, { backgroundColor: theme.background }]}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingHorizontal: horizontalPadding }]}>
+        <View style={[styles.innerContent, isWideLayout && styles.contentWide]}>
         <View style={[styles.hero, { paddingTop: insets.top }]}>
           <Text style={[styles.eyebrow, { color: theme.textSecondary }]}>{t('workout.trainingDeck')}</Text>
           <Text style={[styles.title, { color: theme.textPrimary }]}>{t('workout.readyToLift')}</Text>
@@ -157,7 +171,7 @@ export function WorkoutStartScreen() {
             </View>
             <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>{t('workout.pickUpWhereLeftOff')}</Text>
             <Text style={[styles.lastWorkout, { color: theme.textSecondary }]}>{t('workout.unfinishedWorkout')}</Text>
-            <View style={styles.resumeActions}>
+            <View style={[styles.resumeActions, isWideLayout && styles.ctaWide]}>
               <View style={styles.resumePrimary}>
                 <Button
                   title={t('workout.resumeWorkout')}
@@ -197,7 +211,9 @@ export function WorkoutStartScreen() {
           ) : (
             <Text style={[styles.lastWorkout, { color: theme.textSecondary }]}>{t('home.noWorkoutsRecorded')}</Text>
           )}
-          <Button title={t('workout.startTodaysWorkout')} onPress={() => void handleStartWorkout()} loading={isStarting} disabled={!db} fullWidth />
+          <View style={isWideLayout ? styles.ctaWide : undefined}>
+            <Button title={t('workout.startTodaysWorkout')} onPress={() => void handleStartWorkout()} loading={isStarting} disabled={!db} fullWidth />
+          </View>
         </Card>
 
         <Card variant="tonal" style={styles.startCard}>
@@ -225,8 +241,34 @@ export function WorkoutStartScreen() {
               accessibilityLabel={t('workout.pastWorkoutDate')}
             />
           )}
-          <Button title={t('workout.startPastWorkout')} onPress={handleStartPastWorkout} variant="secondary" disabled={!db || !customDate} />
+          <View style={isWideLayout ? styles.ctaWide : undefined}>
+            <Button title={t('workout.startPastWorkout')} onPress={handleStartPastWorkout} variant="secondary" disabled={!db || !customDate} />
+          </View>
         </Card>
+
+        {Platform.OS === 'web' && (
+          <Card variant="tonal" style={styles.startCard}>
+            <View style={styles.cardTopRow}>
+              <Text style={[styles.cardTitle, { color: theme.textPrimary }]}>
+                {t('formCheck.entryTitle')}
+              </Text>
+              <Text style={[styles.statusPill, { color: theme.recovery, backgroundColor: theme.successSoft }]}>
+                VBT
+              </Text>
+            </View>
+            <Text style={[styles.lastWorkout, { color: theme.textSecondary }]}>
+              {t('formCheck.entrySubtitle')}
+            </Text>
+            <View style={isWideLayout ? styles.ctaWide : undefined}>
+              <Button
+                title={t('formCheck.entryButton')}
+                onPress={() => router.push('/form-check' as Href)}
+                variant="secondary"
+                fullWidth
+              />
+            </View>
+          </Card>
+        )}
 
         {recentWorkouts.length > 1 && (
           <View>
@@ -249,6 +291,7 @@ export function WorkoutStartScreen() {
             ))}
           </View>
         )}
+        </View>
       </ScrollView>
       </SafeAreaView>
     </ScreenTransition>
@@ -257,7 +300,10 @@ export function WorkoutStartScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1 },
-  content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset, gap: spacing.lg },
+  content: { paddingVertical: spacing.lg, paddingBottom: spacing.dockBottomInset },
+  innerContent: { gap: spacing.lg },
+  contentWide: { maxWidth: 860, width: '100%', alignSelf: 'center' },
+  ctaWide: { maxWidth: 480, width: '100%' },
   hero: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
   eyebrow: { ...typography.overline },
   title: { ...typography.largeTitle, marginTop: spacing.sm, maxWidth: 320 },
@@ -268,7 +314,7 @@ const styles = StyleSheet.create({
   resumePrimary: { flex: 1 },
   cardTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
   cardKicker: { ...typography.overline },
-  statusPill: { ...typography.caption, fontWeight: '800', borderRadius: radius.full, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden' },
+  statusPill: { ...typography.caption, fontWeight: '600', borderRadius: radius.xs, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden' },
   resumeEyebrow: { ...typography.overline },
   liveDot: { width: 10, height: 10, borderRadius: 5, marginRight: spacing.xs },
   cardTitle: { ...typography.title3 },

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 
 import type { Env } from '../index';
-import { createAIHandler } from '../lib/aiHandler';
+import { AIValidationError, createAIHandler } from '../lib/aiHandler';
 import { buildDailyStrengthAnalysisPrompt } from '../prompts/dailyStrengthAnalysis';
 import { buildSessionSummaryPrompt } from '../prompts/sessionSummary';
 import { buildWorkoutSuggestionPrompt, buildNutritionTagsPrompt } from '../prompts/workoutSuggestion';
@@ -10,6 +10,8 @@ import { buildNutritionParsePrompt } from '../prompts/nutritionParse';
 import { buildWeeklyReviewPrompt } from '../prompts/weeklyReview';
 import { buildPlanGenerationPrompt } from '../prompts/planGeneration';
 import { buildPlanParsePrompt } from '../prompts/planParse';
+import { buildFatigueAdjustmentPrompt } from '../prompts/fatigueAdjustment';
+import { buildFormAnalysisPrompt } from '../prompts/formAnalysis';
 import {
   createGeminiProvider,
   DEFAULT_GEMINI_FLASH_MODEL,
@@ -35,6 +37,17 @@ const createProProvider = (apiKey: string, env: Env) =>
     tier: 'pro',
     timeoutMs: 50_000,
     totalTimeoutMs: 85_000,
+  });
+
+const createPlanProProvider = (apiKey: string, env: Env) =>
+  createGeminiProvider(apiKey, {
+    baseUrl: env.GEMINI_API_BASE_URL,
+    model: env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
+    fallbackModel: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
+    fallbackModels: ['gemini-4-hydrogen', 'gemini-3.1-pro-preview'],
+    tier: 'pro',
+    timeoutMs: 90_000,
+    totalTimeoutMs: 115_000,
   });
 
 export const aiRoutes = new Hono<{ Bindings: Env }>();
@@ -68,6 +81,8 @@ const dailyStrengthAnalysisSchema = z.object({
     completionRate: z.number(),
     perceivedGoal: z.enum(['hypertrophy', 'strength', 'powerbuilding', 'fat_loss_maintenance', 'technique', 'recovery', 'unknown']).optional(),
     notes: z.string().optional(),
+    currentPhase: z.string().max(40).optional(),
+    weekNumber: z.number().int().positive().max(100).optional(),
   }),
   exercises: z.array(z.object({
     nameEn: z.string(),
@@ -101,6 +116,22 @@ const dailyStrengthAnalysisSchema = z.object({
     setsTotal: z.number().optional(),
     notes: z.string().optional(),
   })).optional(),
+  formAnalyses: z.array(z.object({
+    exerciseNameEn: z.string(),
+    exerciseNameZh: z.string(),
+    liftFamily: z.string(),
+    setNumber: z.number().nullable().optional(),
+    weightKg: z.number().nullable().optional(),
+    repCount: z.number(),
+    velocityLossPct: z.number().nullable().optional(),
+    firstRepMcvMs: z.number().nullable().optional(),
+    lastRepMcvMs: z.number().nullable().optional(),
+    suggestedRpe: z.number().nullable().optional(),
+    actualRpeAtSave: z.number().nullable().optional(),
+    depthPassRate: z.number().nullable().optional(),
+    avgTorsoLeanDeg: z.number().nullable().optional(),
+    flagSummary: z.record(z.string(), z.number()).optional(),
+  })).max(50).optional(),
   recovery: z.object({
     sleepQuality: z.string().optional(),
     soreness: z.string().optional(),
@@ -127,19 +158,92 @@ const workoutSuggestionSchema = z.object({
   athleteContext: z.string().max(4000).optional(),
 });
 
+const fatigueAdjustmentPreviewSetSchema = z.object({
+  plannedSetId: z.string().min(1),
+  weekNumber: z.number().optional(),
+  weekPhase: z.string().optional(),
+  dayNumber: z.number().optional(),
+  scheduledDate: z.string().optional(),
+  exerciseName: z.string().optional(),
+  liftFamily: z.string().optional(),
+  role: z.string().optional(),
+  setLabel: z.string().optional(),
+  targetReps: z.number().optional(),
+  targetRepRange: z.string().optional(),
+  targetLoad: z.number().optional(),
+  targetRpe: z.number().optional(),
+  targetPercent: z.number().optional(),
+});
+
+const fatigueAdjustmentSchema = z.object({
+  programId: z.string().optional(),
+  templateKey: z.string().optional(),
+  strategy: z.string().optional(),
+  adjustmentWindow: z.object({
+    startDate: z.string().optional(),
+    endDate: z.string().optional(),
+    startWeek: z.number().optional(),
+    weeksToAdjust: z.number().optional(),
+  }).optional(),
+  userMaxes: z.object({
+    squat: z.number().optional(),
+    bench: z.number().optional(),
+    deadlift: z.number().optional(),
+  }).optional(),
+  fatigueSignals: z.object({
+    recentCompletionRate: z.number().optional(),
+    recentRpeDeviation: z.number().optional(),
+    lastDeloadWeeksAgo: z.number().optional(),
+    avgRpe: z.number().optional(),
+    painNotes: z.string().optional(),
+  }).optional(),
+  plannedSetsPreview: z.array(fatigueAdjustmentPreviewSetSchema).max(120).optional(),
+  previewSets: z.array(fatigueAdjustmentPreviewSetSchema).max(120).optional(),
+  athleteContext: z.string().max(4000).optional(),
+}).refine(
+  (data) => {
+    const sets =
+      (data.plannedSetsPreview && data.plannedSetsPreview.length > 0
+        ? data.plannedSetsPreview
+        : undefined) ??
+      data.previewSets ??
+      [];
+    return sets.length >= 1 && sets.length <= 120;
+  },
+  {
+    message: 'plannedSetsPreview or previewSets must contain at least 1 item',
+    path: ['plannedSetsPreview'],
+  },
+);
+
 const nutritionTagsSchema = z.object({
   notes: z.string(),
   statusTags: z.array(z.string()),
   bodyweight: z.number().optional(),
 });
 
+const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/;
+
 const nutritionParseSchema = z.object({
-  text: z.string().trim().min(1).max(600),
+  text: z.string().trim().max(600).optional(),
+  imageBase64: z
+    .string()
+    .trim()
+    .max(1_600_000)
+    .transform((val) => val.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/i, '').replace(/\s+/g, ''))
+    .refine((val) => val.length === 0 || BASE64_PATTERN.test(val), {
+      message: 'Invalid base64 image payload',
+    })
+    .optional(),
+  imageMimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
   locale: z.enum(['zh', 'en']).optional(),
   bodyweight: z.number().min(20).max(300).optional(),
   proteinTarget: z.number().min(20).max(500).optional(),
   calorieTarget: z.number().min(500).max(10000).optional(),
-});
+}).refine(
+  (data) => Boolean((data.text && data.text.length > 0) || (data.imageBase64 && data.imageBase64.length > 0)),
+  { message: 'Either text or imageBase64 is required' },
+);
 
 const weeklyReviewSchema = z.object({
   sessions: z.array(z.object({
@@ -153,6 +257,9 @@ const weeklyReviewSchema = z.object({
       topWeight: z.number(),
       topReps: z.number(),
       avgRpe: z.number(),
+      role: z.string().max(40).optional(),
+      workingSets: z.number().int().nonnegative().max(100).optional(),
+      plannedRpe: z.number().min(1).max(10).optional(),
     })),
   })),
   bodyweightEntries: z.array(z.object({
@@ -171,9 +278,70 @@ const weeklyReviewSchema = z.object({
     proteinTarget: z.number().min(20).max(500).optional(),
     calorieTarget: z.number().min(500).max(10000).optional(),
   }).optional(),
+  muscleGroupSets: z.array(z.object({
+    muscle: z.string().max(60),
+    sets: z.number().nonnegative().max(200),
+  })).max(30).optional(),
+  formAnalysisSummary: z.array(z.object({
+    liftFamily: z.enum(['squat', 'bench', 'deadlift', 'generic']),
+    exerciseNameEn: z.string().max(120),
+    exerciseNameZh: z.string().max(120),
+    analyzedSets: z.number().int().nonnegative(),
+    totalReps: z.number().int().nonnegative(),
+    avgWeightKg: z.number().nullable(),
+    avgVelocityLossPct: z.number().nullable(),
+    avgLastRepMcvMs: z.number().nullable(),
+    firstHalfAvgVlPct: z.number().nullable(),
+    secondHalfAvgVlPct: z.number().nullable(),
+    depthPassRate: z.number().nullable(),
+    avgTorsoLeanDeg: z.number().nullable(),
+    avgRpeDelta: z.number().nullable(),
+    topFlags: z.array(z.object({
+      flag: z.string().max(64),
+      count: z.number().int().nonnegative(),
+    })).max(10),
+  })).max(20).optional(),
   currentPhase: z.string().optional(),
   weekNumber: z.number().optional(),
   athleteContext: z.string().max(4000).optional(),
+});
+
+const formAnalysisSchema = z.object({
+  exercise: z.object({
+    nameEn: z.string().min(1).max(120),
+    nameZh: z.string().max(120),
+    liftFamily: z.enum(['squat', 'bench', 'deadlift', 'generic']),
+    weightKg: z.number().nonnegative().max(1000).optional(),
+    plannedReps: z.number().int().positive().max(100).optional(),
+    plannedRpe: z.number().min(1).max(10).optional(),
+  }),
+  report: z.object({
+    activeSide: z.enum(['left', 'right']),
+    durationMs: z.number().nonnegative(),
+    fps: z.number().positive(),
+    repCount: z.number().int().nonnegative().max(100),
+    velocityLossPct: z.number().nullable(),
+    suggestedRpe: z.number().nullable(),
+    firstRepMcvMs: z.number().nullable(),
+    lastRepMcvMs: z.number().nullable(),
+    depthPassRate: z.number().nullable(),
+    avgTorsoLeanDeg: z.number().nullable(),
+    maxBarDriftNorm: z.number().nullable(),
+    flagSummary: z.record(z.string(), z.number()),
+    avgConfidence: z.number(),
+    calibrated: z.boolean(),
+    reps: z.array(z.record(z.string(), z.unknown())).max(50),
+    warnings: z.array(z.string()).max(20),
+  }),
+  keyframes: z.array(z.object({
+    tag: z.enum(['setup', 'bottom', 'sticking_point', 'lockout']),
+    timestampMs: z.number().nonnegative(),
+    mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+    imageBase64: z.string().min(16).max(450_000),
+  })).max(3).optional(),
+  userNotes: z.string().max(500).optional(),
+  locale: z.enum(['zh', 'en']).optional(),
+  athleteContext: z.string().max(12000).optional(),
 });
 
 // --- Helpers ---
@@ -270,12 +438,26 @@ const sanitizeNutritionParseResponse = (content: unknown) => {
  * POST /ai/session-summary
  * Generate AI summary for a completed workout session.
  * Provider: Google AI Studio (Gemini Flash)
+ * @deprecated Legacy compatibility endpoint; active clients use /daily-strength-analysis.
  */
 aiRoutes.post('/session-summary', createAIHandler({
   schema: sessionSummarySchema,
   createProvider: createFlashProvider,
   buildPrompt: buildSessionSummaryPrompt,
   chatOptions: { temperature: 0.5, maxTokens: 4096 },
+  envKey: 'GEMINI_API_KEY',
+}));
+
+/**
+ * POST /ai/fatigue-adjustment
+ * Adjust upcoming sets based on fatigue signals.
+ * Provider: Google AI Studio (Gemini Flash)
+ */
+aiRoutes.post('/fatigue-adjustment', createAIHandler({
+  schema: fatigueAdjustmentSchema,
+  createProvider: createFlashProvider,
+  buildPrompt: buildFatigueAdjustmentPrompt,
+  chatOptions: { temperature: 0.2, maxTokens: 8192 },
   envKey: 'GEMINI_API_KEY',
 }));
 
@@ -341,6 +523,19 @@ aiRoutes.post('/weekly-review', createAIHandler({
   envKey: 'GEMINI_API_KEY',
 }));
 
+/**
+ * POST /ai/form-analysis
+ * Analyze a captured lifting form report (metrics + optional keyframes).
+ * Provider: Google AI Studio (Gemini Flash)
+ */
+aiRoutes.post('/form-analysis', createAIHandler({
+  schema: formAnalysisSchema,
+  createProvider: createFlashProvider,
+  buildPrompt: buildFormAnalysisPrompt,
+  chatOptions: { temperature: 0.3, maxTokens: 2048 },
+  envKey: 'GEMINI_API_KEY',
+}));
+
 // --- Plan Generation ---
 
 const planGenerationSchema = z.object({
@@ -350,9 +545,11 @@ const planGenerationSchema = z.object({
   maxSessionDuration: z.number(),
   durationWeeks: z.number(),
   includesDeload: z.boolean(),
-  squatMax: z.number(),
-  benchMax: z.number(),
-  deadliftMax: z.number(),
+  squatMax: z.number().nonnegative().nullable().optional(),
+  benchMax: z.number().nonnegative().nullable().optional(),
+  deadliftMax: z.number().nonnegative().nullable().optional(),
+  unknownMaxes: z.boolean().optional(),
+  skipBigThree: z.boolean().optional(),
   weakPoints: z.array(z.string()).optional(),
   availableEquipment: z.array(z.string()).optional(),
   limitations: z.array(z.string()).optional(),
@@ -363,7 +560,270 @@ const planGenerationSchema = z.object({
   avoidExercises: z.array(z.string()).optional(),
   includeExercises: z.array(z.string()).optional(),
   athleteContext: z.string().max(4000).optional(),
+  locale: z.enum(['zh-CN', 'en']).optional(),
 });
+
+const VALID_PROGRAM_TYPES = new Set(['strength', 'hypertrophy', 'powerbuilding', 'maintenance']);
+const VALID_PHASES = new Set(['entry', 'accumulation', 'intensification', 'deload', 'peak', 'test', 'maintenance']);
+const VALID_ROLES = new Set(['competition', 'variation', 'accessory']);
+const VALID_CATEGORIES = new Set(['barbell', 'dumbbell', 'cable', 'machine', 'bodyweight']);
+const VALID_LIFT_FAMILIES = new Set(['squat', 'bench', 'deadlift', 'upper', 'lower', 'accessory', 'core']);
+const REST_DAY_RE = /\b(rest|off|recovery)\b|休息|恢复日/i;
+
+type NormalizedPlanSet = {
+  setNumber: number;
+  setLabel?: string;
+  targetReps?: number;
+  targetRepRange?: string;
+  targetLoad?: number;
+  targetRpe?: number;
+  targetPercent?: number;
+  restSeconds?: number;
+  notes?: string;
+};
+
+export const sanitizeGeneratedPlanResponse = (
+  content: unknown,
+  requestData: z.infer<typeof planGenerationSchema>,
+) => {
+  if (!content || typeof content !== 'object' || Array.isArray(content)) {
+    throw new AIValidationError('AI 返回的计划格式异常，请点击重试。');
+  }
+
+  const raw = content as Record<string, unknown>;
+
+  const hasPositiveMax =
+    (typeof requestData.squatMax === 'number' && requestData.squatMax > 0) ||
+    (typeof requestData.benchMax === 'number' && requestData.benchMax > 0) ||
+    (typeof requestData.deadliftMax === 'number' && requestData.deadliftMax > 0);
+  const effectiveUnknownMaxes = Boolean(requestData.unknownMaxes) || !hasPositiveMax;
+
+  const rawWeeks = raw.weeks;
+  if (!Array.isArray(rawWeeks) || rawWeeks.length === 0) {
+    throw new AIValidationError('AI 未能返回有效的训练周数据，请点击重试。');
+  }
+
+  const toTrimmedString = (value: unknown): string =>
+    typeof value === 'string' ? value.trim() : '';
+
+  const toOptionalTrimmedString = (value: unknown): string | undefined => {
+    const trimmedValue = toTrimmedString(value);
+    return trimmedValue.length > 0 ? trimmedValue : undefined;
+  };
+
+  const toFiniteNumber = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+  const toPositiveInt = (val: unknown, min: number, max: number): number | undefined => {
+    const n = toFiniteNumber(val);
+    if (n === undefined) return undefined;
+    const rounded = Math.round(n);
+    if (rounded < min || rounded > max) return undefined;
+    return rounded;
+  };
+
+  const toFiniteInRange = (val: unknown, min: number, max: number): number | undefined => {
+    const n = toFiniteNumber(val);
+    if (n === undefined || n < min || n > max) return undefined;
+    return n;
+  };
+
+  const parseFirstRepNumber = (repRange: unknown): number | undefined => {
+    if (typeof repRange !== 'string') return undefined;
+    const match = repRange.match(/\d+/);
+    if (!match) return undefined;
+    const parsed = Number(match[0]);
+    if (!Number.isFinite(parsed)) return undefined;
+    const rounded = Math.round(parsed);
+    if (rounded < 1 || rounded > 100) return undefined;
+    return rounded;
+  };
+
+  const weeks: Array<Record<string, unknown>> = [];
+  const usedWeekNumbers = new Set<number>();
+  let lastWeekNumber = 0;
+
+  for (let weekIdx = 0; weekIdx < rawWeeks.length; weekIdx++) {
+    const rawWeek = rawWeeks[weekIdx];
+    if (!rawWeek || typeof rawWeek !== 'object' || Array.isArray(rawWeek)) {
+      throw new AIValidationError(`第 ${weekIdx + 1} 周缺少训练日数据，计划不完整，请点击重试。`);
+    }
+
+    const week = rawWeek as Record<string, unknown>;
+    const rawDays = week.days;
+    if (!Array.isArray(rawDays) || rawDays.length === 0) {
+      throw new AIValidationError(`第 ${weekIdx + 1} 周缺少训练日数据，计划不完整，请点击重试。`);
+    }
+
+    const candidateWeekNumber = toPositiveInt(week.weekNumber, 1, 200);
+    let weekNumber = weekIdx + 1;
+    if (
+      candidateWeekNumber !== undefined &&
+      !usedWeekNumbers.has(candidateWeekNumber) &&
+      candidateWeekNumber > lastWeekNumber
+    ) {
+      weekNumber = candidateWeekNumber;
+    }
+    while (usedWeekNumbers.has(weekNumber)) weekNumber += 1;
+    usedWeekNumbers.add(weekNumber);
+    lastWeekNumber = weekNumber;
+
+    const phaseRaw = typeof week.phase === 'string' ? week.phase.trim().toLowerCase() : '';
+    const phase = VALID_PHASES.has(phaseRaw) ? phaseRaw : 'accumulation';
+    const focus = toTrimmedString(week.focus);
+
+    const days: Array<Record<string, unknown>> = [];
+
+    for (const rawDay of rawDays) {
+      if (!rawDay || typeof rawDay !== 'object' || Array.isArray(rawDay)) {
+        throw new AIValidationError(`第 ${weekNumber} 周存在格式异常的训练日数据，请点击重试。`);
+      }
+
+      const day = rawDay as Record<string, unknown>;
+      const rawExercises = day.exercises;
+
+      if (!Array.isArray(rawExercises) || rawExercises.length === 0) {
+        const restProbe = `${toTrimmedString(day.title)} ${toTrimmedString(day.mainFocus)}`.trim();
+        if (REST_DAY_RE.test(restProbe)) continue;
+        throw new AIValidationError(
+          `第 ${weekNumber} 周某训练日缺少动作列表（可能因生成被截断），请点击重试。`,
+        );
+      }
+
+      const exercises: Array<Record<string, unknown>> = [];
+
+      for (const rawExercise of rawExercises) {
+        if (!rawExercise || typeof rawExercise !== 'object' || Array.isArray(rawExercise)) {
+          throw new AIValidationError(`第 ${weekNumber} 周存在缺少名称的异常动作，请点击重试。`);
+        }
+
+        const ex = rawExercise as Record<string, unknown>;
+
+        const exerciseNameEn =
+          toOptionalTrimmedString(ex.exerciseNameEn) ??
+          toOptionalTrimmedString(ex.exerciseName) ??
+          toOptionalTrimmedString(ex.nameEn);
+        if (!exerciseNameEn) {
+          throw new AIValidationError(`第 ${weekNumber} 周存在缺少名称的异常动作，请点击重试。`);
+        }
+
+        const exerciseNameZh = toOptionalTrimmedString(ex.exerciseNameZh);
+        const variation = toOptionalTrimmedString(ex.variation);
+
+        const roleRaw = typeof ex.role === 'string' ? ex.role.trim().toLowerCase() : '';
+        const role = VALID_ROLES.has(roleRaw) ? roleRaw : 'accessory';
+
+        const categoryRaw = typeof ex.category === 'string' ? ex.category.trim().toLowerCase() : '';
+        const category = VALID_CATEGORIES.has(categoryRaw) ? categoryRaw : undefined;
+
+        const liftFamilyRaw = typeof ex.liftFamily === 'string' ? ex.liftFamily.trim().toLowerCase() : '';
+        const liftFamily = VALID_LIFT_FAMILIES.has(liftFamilyRaw) ? liftFamilyRaw : undefined;
+
+        const equipmentRaw = typeof ex.equipment === 'string' ? ex.equipment.trim().toLowerCase() : '';
+        const equipment = VALID_CATEGORIES.has(equipmentRaw) ? equipmentRaw : undefined;
+
+        let muscleGroups: string[] | undefined;
+        if (Array.isArray(ex.muscleGroups)) {
+          const normalizedMuscles = ex.muscleGroups
+            .map((muscle) => toTrimmedString(muscle))
+            .filter((muscle) => muscle.length > 0);
+          if (normalizedMuscles.length > 0) muscleGroups = normalizedMuscles;
+        }
+
+        const targetRepRange = toOptionalTrimmedString(ex.targetRepRange) ?? null;
+
+        let normalizedSets: NormalizedPlanSet[] | undefined;
+        const rawSets = ex.sets;
+        if (Array.isArray(rawSets) && rawSets.length > 0) {
+          normalizedSets = rawSets
+            .filter((s) => Boolean(s) && typeof s === 'object' && !Array.isArray(s))
+            .map((s, idx) => {
+              const set = s as Record<string, unknown>;
+              return {
+                setNumber: toPositiveInt(set.setNumber, 1, 100) ?? idx + 1,
+                setLabel: toOptionalTrimmedString(set.setLabel),
+                targetReps: toPositiveInt(set.targetReps, 1, 100),
+                targetRepRange: toOptionalTrimmedString(set.targetRepRange),
+                targetLoad: effectiveUnknownMaxes
+                  ? undefined
+                  : toFiniteInRange(set.targetLoad, 0.5, 1000),
+                targetRpe: toFiniteInRange(set.targetRpe, 5, 10),
+                targetPercent: effectiveUnknownMaxes
+                  ? undefined
+                  : toFiniteInRange(set.targetPercent, 30, 110),
+                restSeconds: toPositiveInt(set.restSeconds, 15, 600),
+                notes: toOptionalTrimmedString(set.notes),
+              };
+            });
+        }
+
+        const targetSets = normalizedSets ? normalizedSets.length : (toPositiveInt(ex.targetSets, 1, 20) ?? 3);
+        const targetReps =
+          toPositiveInt(ex.targetReps, 1, 100) ??
+          parseFirstRepNumber(targetRepRange) ??
+          normalizedSets?.[0]?.targetReps ??
+          8;
+
+        const exercise: Record<string, unknown> = {
+          exerciseNameEn,
+          exerciseNameZh,
+          variation,
+          role,
+          category,
+          liftFamily,
+          equipment,
+          muscleGroups,
+          targetSets,
+          targetReps,
+          targetRepRange,
+          targetRpe: toFiniteInRange(ex.targetRpe, 5, 10) ?? null,
+          targetPercent: effectiveUnknownMaxes
+            ? null
+            : (toFiniteInRange(ex.targetPercent, 30, 110) ?? null),
+          targetLoad: effectiveUnknownMaxes
+            ? null
+            : (toFiniteInRange(ex.targetLoad, 0.5, 1000) ?? null),
+          restSeconds: toPositiveInt(ex.restSeconds, 15, 600),
+          notes: toTrimmedString(ex.notes),
+        };
+        if (normalizedSets) exercise.sets = normalizedSets;
+
+        exercises.push(exercise);
+      }
+
+      const dayNumber = days.length + 1;
+      days.push({
+        dayNumber,
+        title: toTrimmedString(day.title) || `Day ${dayNumber}`,
+        mainFocus: toTrimmedString(day.mainFocus) || 'upper',
+        estimatedDuration:
+          toPositiveInt(day.estimatedDuration, 15, 240) ?? requestData.maxSessionDuration,
+        exercises,
+      });
+    }
+
+    if (days.length === 0) {
+      throw new AIValidationError(`第 ${weekNumber} 周没有有效训练日，请点击重试。`);
+    }
+
+    weeks.push({
+      weekNumber,
+      phase,
+      focus,
+      days,
+    });
+  }
+
+  const typeRaw = typeof raw.type === 'string' ? raw.type.trim().toLowerCase() : '';
+  const type = VALID_PROGRAM_TYPES.has(typeRaw) ? typeRaw : requestData.goalType;
+
+  return {
+    name: toTrimmedString(raw.name) || 'Training Plan',
+    type,
+    description: toTrimmedString(raw.description),
+    weeks,
+  };
+};
 
 /**
  * POST /ai/generate-plan
@@ -371,9 +831,11 @@ const planGenerationSchema = z.object({
  */
 aiRoutes.post('/generate-plan', createAIHandler({
   schema: planGenerationSchema,
-  createProvider: createProProvider,
+  createProvider: createPlanProProvider,
   buildPrompt: buildPlanGenerationPrompt,
-  chatOptions: { temperature: 0.6, maxTokens: 8192 },
+  chatOptions: { temperature: 0.55, maxTokens: 24576 },
+  rejectTruncated: true,
+  transformResponse: sanitizeGeneratedPlanResponse,
   envKey: 'GEMINI_API_KEY',
 }));
 

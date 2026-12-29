@@ -1,10 +1,12 @@
 import React, { useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { Card } from '@/src/components/ui/Card';
 import type { NutritionEntry, Profile } from '@/src/domain/types';
 import {
+  computeNutritionAdherenceDetails,
   getStatusTagLabel,
-  resolveNutritionTargets,
+  resolveFullMacroTargets,
   summarizeNutritionPeriod,
 } from '@/src/lib/nutrition';
 import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
@@ -31,15 +33,21 @@ export function WeeklyNutritionSummaryCard({
   isZh,
 }: WeeklyNutritionSummaryCardProps) {
   const theme = useThemeColors();
+  const { t } = useTranslation();
 
-  const targets = useMemo(
-    () => resolveNutritionTargets(profile, latestBodyweightKg),
+  const fullTargets = useMemo(
+    () => resolveFullMacroTargets(profile, latestBodyweightKg),
     [profile, latestBodyweightKg],
   );
 
   const summary = useMemo(
-    () => summarizeNutritionPeriod(entries, targets, totalDays),
-    [entries, targets, totalDays],
+    () => summarizeNutritionPeriod(entries, fullTargets, totalDays),
+    [entries, fullTargets, totalDays],
+  );
+
+  const adherence = useMemo(
+    () => computeNutritionAdherenceDetails(summary, fullTargets.fatFloorGrams),
+    [summary, fullTargets.fatFloorGrams],
   );
 
   const hasLogs = summary.loggedDays > 0;
@@ -57,8 +65,8 @@ export function WeeklyNutritionSummaryCard({
     summary.avgProtein !== null ? `${summary.avgProtein}g` : '—';
   const proteinGoalMet =
     summary.avgProtein !== null &&
-    targets.proteinTarget > 0 &&
-    summary.avgProtein >= targets.proteinTarget;
+    fullTargets.proteinTarget > 0 &&
+    summary.avgProtein >= fullTargets.proteinTarget;
 
   const adherenceMain =
     summary.proteinAdherenceRate !== null
@@ -68,6 +76,12 @@ export function WeeklyNutritionSummaryCard({
   const caloriesMain =
     summary.avgCalories !== null ? `${summary.avgCalories}` : '—';
   const caloriesUnit = summary.avgCalories !== null ? 'kcal' : '';
+
+  const coverageLabel = t('nutrition.loggingCoverage', {
+    defaultValue: isZh ? '记录覆盖率' : 'Logging Coverage',
+  });
+  const coveragePctText =
+    adherence.loggingCoverageRate !== null ? `${adherence.loggingCoverageRate}%` : '—';
 
   const visibleStatusTags = summary.topStatusTags.slice(0, MAX_VISIBLE_STATUS_TAGS);
 
@@ -115,7 +129,7 @@ export function WeeklyNutritionSummaryCard({
                 label={isZh ? '日均蛋白' : 'Avg Protein'}
                 value={proteinMain}
                 valueColor={proteinGoalMet ? theme.success : theme.primary}
-                sub={`${targetPrefix} ${targets.proteinTarget}g`}
+                sub={`${targetPrefix} ${fullTargets.proteinTarget}g`}
               />
               <StatCell
                 theme={theme}
@@ -142,6 +156,60 @@ export function WeeklyNutritionSummaryCard({
                       : 'Tags only'
                 }
               />
+            </View>
+
+            <View style={styles.metaStack}>
+              <View
+                style={[
+                  styles.coverageRow,
+                  { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight },
+                ]}
+              >
+                <Text style={[styles.coverageText, { color: theme.textSecondary }]}>
+                  {coverageLabel}
+                </Text>
+                <Text style={[styles.coverageValue, { color: theme.textPrimary }]}>
+                  {`${summary.macroLoggedDays}/${summary.totalDays} ${isZh ? '天' : 'd'} · ${coveragePctText}`}
+                </Text>
+              </View>
+
+              {adherence.isLowCoverageWarning ? (
+                <View
+                  style={[
+                    styles.warningChip,
+                    { backgroundColor: theme.warningSoft, borderColor: theme.warningBorder },
+                  ]}
+                >
+                  <Text style={[styles.warningChipText, { color: theme.warning }]}>
+                    {t('nutrition.lowCoverageHint', {
+                      logged: summary.macroLoggedDays,
+                      total: summary.totalDays,
+                      defaultValue: isZh
+                        ? `本周仅记录 ${summary.macroLoggedDays}/${summary.totalDays} 天，达标率仅供参考`
+                        : `Only ${summary.macroLoggedDays}/${summary.totalDays} days logged — adherence may not reflect full week`,
+                    })}
+                  </Text>
+                </View>
+              ) : null}
+
+              {adherence.fatFloorViolationDays > 0 ? (
+                <View
+                  style={[
+                    styles.warningChip,
+                    { backgroundColor: theme.warningSoft, borderColor: theme.warningBorder },
+                  ]}
+                >
+                  <Text style={[styles.warningChipText, { color: theme.warning }]}>
+                    {t('nutrition.fatFloorWarning', {
+                      days: adherence.fatFloorViolationDays,
+                      floor: fullTargets.fatFloorGrams,
+                      defaultValue: isZh
+                        ? `有 ${adherence.fatFloorViolationDays} 天脂肪低于生理底线（${fullTargets.fatFloorGrams}g）`
+                        : `Fat fell below physiological floor (${fullTargets.fatFloorGrams}g) on ${adherence.fatFloorViolationDays} day(s)`,
+                    })}
+                  </Text>
+                </View>
+              ) : null}
             </View>
 
             {visibleStatusTags.length > 0 ? (
@@ -334,5 +402,40 @@ const styles = StyleSheet.create({
     lineHeight: 15,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+  },
+  metaStack: {
+    gap: spacing.xs + 2,
+  },
+  coverageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  coverageText: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '600',
+  },
+  coverageValue: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  warningChip: {
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  warningChipText: {
+    fontSize: 11,
+    lineHeight: 16,
+    fontWeight: '600',
   },
 });

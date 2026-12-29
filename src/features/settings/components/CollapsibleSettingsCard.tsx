@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
-import { useColorScheme } from '@/components/useColorScheme';
 import { AnimatedAccordion } from '@/src/components/ui/AnimatedAccordion';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { radius, spacing, typography, useThemeColors } from '@/src/theme';
@@ -42,7 +41,6 @@ export function CollapsibleSettingsCard({
   children,
 }: CollapsibleSettingsCardProps) {
   const theme = useThemeColors();
-  const isDark = useColorScheme() === 'dark';
   const reducedMotion = useReducedMotion();
   const isWeb = Platform.OS === 'web';
 
@@ -108,12 +106,9 @@ export function CollapsibleSettingsCard({
     },
   }[badgeTone];
 
-  const webIslandShadow: ViewStyle | undefined = isWeb
+  const webIslandLayout: ViewStyle | undefined = isWeb
     ? ({
         contain: 'layout style',
-        boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 8px 24px rgba(0, 0, 0, 0.34)'
-          : '0 6px 20px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.03)',
       } as unknown as ViewStyle)
     : undefined;
 
@@ -148,10 +143,9 @@ export function CollapsibleSettingsCard({
         styles.island,
         {
           backgroundColor: theme.surface,
-          borderColor: theme.borderLight,
-          shadowColor: theme.shadow,
+          borderColor: theme.border,
         },
-        webIslandShadow,
+        webIslandLayout,
       ]}
     >
       <Pressable
@@ -174,7 +168,7 @@ export function CollapsibleSettingsCard({
           {summary ? (
             <Text
               style={[styles.summary, { color: theme.textSecondary }]}
-              numberOfLines={1}
+              numberOfLines={2}
             >
               {summary}
             </Text>
@@ -228,22 +222,18 @@ export function CollapsibleSettingsCard({
 
 const styles = StyleSheet.create({
   island: {
-    borderRadius: radius.bento,
-    borderWidth: StyleSheet.hairlineWidth,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 1,
-    shadowRadius: 18,
-    elevation: 1,
+    borderRadius: radius.lg,
+    borderWidth: 1,
     overflow: 'hidden',
   },
   header: {
-    minHeight: 58,
+    minHeight: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
     paddingHorizontal: spacing.lg,
-    paddingVertical: 14,
+    paddingVertical: spacing.md,
   },
   headerLeft: {
     flex: 1,
@@ -251,10 +241,14 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.headline,
+    fontWeight: '600',
   },
   summary: {
     ...typography.footnote,
+    fontWeight: '400',
+    lineHeight: 18,
     marginTop: 2,
+    flexShrink: 1,
   },
   headerRight: {
     flexDirection: 'row',
@@ -265,13 +259,13 @@ const styles = StyleSheet.create({
   badge: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radius.full,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 4,
+    borderRadius: radius.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
   },
   badgeText: {
     ...typography.caption,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   chevronWrap: {
     width: 22,

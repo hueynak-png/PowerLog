@@ -15,3 +15,9 @@ jest.mock('expo-localization', () => ({
 jest.mock('expo-font', () => ({
   useFonts: jest.fn(() => [true, null]),
 }));
+
+// Jest CJS fallback for dynamically-imported seed program bundles (Metro web splits them into async chunks)
+(globalThis as Record<string, unknown>).__powerlogLoadSeedPrograms = () => ({
+  bradExcelProgram: require('@/src/db/seedPrograms/bradExcelProgram').bradExcelProgram,
+  archetypePrograms: require('@/src/db/seedPrograms/archetypePrograms').archetypePrograms,
+});

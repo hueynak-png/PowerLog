@@ -15,6 +15,8 @@ export interface UserState {
     recentCompletionRate?: number;
     recentRpeDeviation?: number;
     lastDeloadWeeksAgo?: number;
+    avgRpe?: number;
+    painNotes?: string;
   };
   goal?: string;
   equipment?: string[];
@@ -33,6 +35,8 @@ export interface InstantiationOptions {
   mode?: 'deterministic' | 'ai_assisted';
   enableAiFatigueAdjustment?: boolean;
   adjustmentWeeks?: number;
+  plateIncrementKg?: number;
+  benchIncrementKg?: number;
 }
 
 export interface ScheduledDay {

@@ -12,6 +12,7 @@ import {
 import { AnimatedSheet, Button, Card, NumberField, SafeAreaView, SectionHeader, TextField } from '@/src/components/ui';
 import type { Program, ProgramDay } from '@/src/domain/types';
 import type { PlanGenerationResponse } from '@/src/services/aiService';
+import { matchBlacklistedExercise } from '@/src/services/athleteCoachContextService';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
 
@@ -36,6 +37,92 @@ import {
 } from './ProgramFormControls';
 
 type TranslateFn = (key: string, options?: Record<string, unknown>) => string;
+
+const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'] as const;
+
+function normalizeWeekdays(days: number[]): number[] {
+  const unique = Array.from(new Set(days)).filter(
+    (d) => Number.isInteger(d) && d >= 0 && d < WEEKDAY_LABELS.length,
+  );
+  return unique.sort((a, b) => a - b);
+}
+
+function toggleWeekday(prev: number[], dayIndex: number): number[] {
+  if (prev.includes(dayIndex)) {
+    // 至少保留 1 个训练日：最后一个已选星期不允许取消勾选
+    if (prev.length <= 1) {
+      return prev;
+    }
+    return prev.filter((d) => d !== dayIndex);
+  }
+  return normalizeWeekdays([...prev, dayIndex]);
+}
+
+function formatWeekdaySchedule(days: number[]): string {
+  const sorted = normalizeWeekdays(days);
+  if (sorted.length === 0) {
+    return '未选择训练日';
+  }
+  const labels = sorted.map((d) => WEEKDAY_LABELS[d]).join('、');
+  return `每周${labels}（每周 ${sorted.length} 天）`;
+}
+
+function scanPlanForBlacklistedExercises(plan: PlanGenerationResponse | null): {
+  matchedNames: string[];
+  alternatives: string[];
+} {
+  if (!plan) {
+    return { matchedNames: [], alternatives: [] };
+  }
+
+  const seenNames = new Set<string>();
+  const matchedNames: string[] = [];
+  const seenAlts = new Set<string>();
+  const alternatives: string[] = [];
+
+  const weeks = plan.data?.weeks;
+  if (!Array.isArray(weeks)) {
+    return { matchedNames, alternatives };
+  }
+
+  for (const week of weeks) {
+    const days = week?.days;
+    if (!Array.isArray(days)) {
+      continue;
+    }
+    for (const day of days) {
+      const exercises = day?.exercises;
+      if (!Array.isArray(exercises)) {
+        continue;
+      }
+      for (const ex of exercises) {
+        if (!ex || typeof ex.exerciseNameEn !== 'string' || !ex.exerciseNameEn.trim()) {
+          continue;
+        }
+        const result = matchBlacklistedExercise({
+          nameEn: ex.exerciseNameEn,
+          nameZh: ex.exerciseNameZh,
+        });
+        if (result.isBlacklisted) {
+          const displayName = ex.exerciseNameEn.trim();
+          const normalized = displayName.toLowerCase();
+          if (displayName && !seenNames.has(normalized)) {
+            seenNames.add(normalized);
+            matchedNames.push(displayName);
+          }
+          for (const alt of result.suggestedWhitelist) {
+            if (!seenAlts.has(alt)) {
+              seenAlts.add(alt);
+              alternatives.push(alt);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { matchedNames, alternatives };
+}
 
 function ModalHeaderBar({
   kicker,
@@ -100,6 +187,10 @@ export interface AIProgramGeneratorModalProps {
   setProgressionStyle: (value: ProgressionStyle) => void;
   includeDeload: boolean;
   setIncludeDeload: (value: boolean) => void;
+  unknownMaxes: boolean;
+  setUnknownMaxes: (value: boolean) => void;
+  skipBigThree: boolean;
+  setSkipBigThree: (value: boolean) => void;
   squatMax: number | null;
   setSquatMax: (value: number | null) => void;
   benchMax: number | null;
@@ -108,6 +199,13 @@ export interface AIProgramGeneratorModalProps {
   setDeadliftMax: (value: number | null) => void;
   generating: boolean;
   onGenerate: () => void;
+  maxSourceSummary?: string | null;
+  streamProgress?: { chars: number; elapsedSec: number; model?: string } | null;
+  onCancelGenerate?: () => void;
+  generatedPlan?: PlanGenerationResponse | null;
+  savingGeneratedPlan?: boolean;
+  onBackToForm?: () => void;
+  onSaveGenerated?: (activateAfterSave: boolean) => void;
 }
 
 export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
@@ -115,53 +213,236 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { t } = props;
 
+  const previewPlan = useMemo(
+    () => (props.generatedPlan ? parsedPlanToImportedPlan(props.generatedPlan) : null),
+    [props.generatedPlan],
+  );
+  const blacklistScan = useMemo(
+    () => scanPlanForBlacklistedExercises(props.generatedPlan ?? null),
+    [props.generatedPlan],
+  );
+  const isPreviewMode = Boolean(props.generatedPlan && previewPlan && !props.generating);
+
   return (
     <AnimatedSheet visible={props.visible} onClose={props.onClose}>
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
         <ModalHeaderBar
           kicker={t('program.aiProgramGenerator')}
-          title={t('programOpts.configureCycle')}
+          title={
+            isPreviewMode
+              ? t('programOpts.generatedPreviewTitle', { defaultValue: '生成计划预览' })
+              : t('programOpts.configureCycle')
+          }
           cancelLabel={t('common.cancel')}
           onClose={props.onClose}
           styles={styles}
         />
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          <Card variant="outlined" style={styles.card}>
-            <SelectChips label={t('program.goal')} value={props.goalType} options={goalTypeOptions} onChange={props.setGoalType} t={t} />
-            <SelectChips label={t('program.experience')} value={props.experienceLevel} options={experienceOptions} onChange={props.setExperienceLevel} t={t} />
-            <NumberField label={t('programOpts.daysPerWeek')} value={props.daysPerWeek} onChangeValue={props.setDaysPerWeek} step={1} min={2} max={6} />
-            <NumberField label={t('programOpts.sessionDuration')} value={props.sessionDuration} onChangeValue={props.setSessionDuration} step={5} min={45} max={150} unit="分钟" />
-            <NumberField label={t('programOpts.programWeeks')} value={props.durationWeeks} onChangeValue={props.setDurationWeeks} step={1} min={3} max={16} />
-            <MultiSelectChips label={t('program.weakPoints')} values={props.weakPoints} options={weakPointOptions} onChange={props.setWeakPoints} t={t} />
-            <MultiSelectChips label={t('program.availableEquipment')} values={props.availableEquipment} options={equipmentOptions} onChange={props.setAvailableEquipment} t={t} />
-            <MultiSelectChips label={t('program.limitations')} values={props.limitations} options={limitationOptions} onChange={props.setLimitations} t={t} />
-            <SelectChips label={t('program.volume')} value={props.volumeTolerance} options={volumeOptions} onChange={props.setVolumeTolerance} t={t} />
-            <SelectChips label={t('program.intensity')} value={props.intensityPreference} options={intensityOptions} onChange={props.setIntensityPreference} t={t} />
-            <SelectChips label={t('program.progression')} value={props.progressionStyle} options={progressionOptions} onChange={props.setProgressionStyle} t={t} />
-            <View style={styles.switchRow}>
-              <Text style={styles.switchLabel}>{t('program.includeDeloadWeek')}</Text>
-              <Switch value={props.includeDeload} onValueChange={props.setIncludeDeload} trackColor={{ true: theme.accent }} />
-            </View>
-          </Card>
+          {isPreviewMode && previewPlan ? (
+            <>
+              <SectionHeader
+                title={previewPlan.name}
+                subtitle={`${previewPlan.weeks.length} ${t('programOpts.weeks', { defaultValue: '周' })}`}
+              />
+              {blacklistScan.matchedNames.length > 0 ? (
+                <View style={styles.blacklistBanner} testID="ai-plan-blacklist-warning">
+                  <Text style={styles.blacklistBannerTitle}>
+                    {t('program.blacklistPlanWarningTitle', {
+                      defaultValue: 'Blacklisted exercises detected (SSOT)',
+                    })}
+                  </Text>
+                  <Text style={styles.blacklistBannerBody}>
+                    {t('program.blacklistPlanWarningBody', {
+                      count: blacklistScan.matchedNames.length,
+                      names: blacklistScan.matchedNames.join(', '),
+                      alternatives: blacklistScan.alternatives.join(' / ') || '—',
+                      defaultValue: `Plan contains ${blacklistScan.matchedNames.length} blacklisted exercise(s): ${blacklistScan.matchedNames.join(', ')}. Suggested alternatives: ${blacklistScan.alternatives.join(' / ') || '—'}`,
+                    })}
+                  </Text>
+                </View>
+              ) : null}
+              <ImportedPlanPreview plan={previewPlan} />
+            </>
+          ) : (
+            <>
+              <Card variant="outlined" style={styles.card}>
+                <SelectChips label={t('program.goal')} value={props.goalType} options={goalTypeOptions} onChange={props.setGoalType} t={t} />
+                <SelectChips label={t('program.experience')} value={props.experienceLevel} options={experienceOptions} onChange={props.setExperienceLevel} t={t} />
+                <NumberField label={t('programOpts.daysPerWeek')} value={props.daysPerWeek} onChangeValue={props.setDaysPerWeek} step={1} min={2} max={6} />
+                <NumberField label={t('programOpts.sessionDuration')} value={props.sessionDuration} onChangeValue={props.setSessionDuration} step={5} min={45} max={150} unit="分钟" />
+                <NumberField label={t('programOpts.programWeeks')} value={props.durationWeeks} onChangeValue={props.setDurationWeeks} step={1} min={3} max={16} />
+                <MultiSelectChips label={t('program.weakPoints')} values={props.weakPoints} options={weakPointOptions} onChange={props.setWeakPoints} t={t} />
+                <MultiSelectChips label={t('program.availableEquipment')} values={props.availableEquipment} options={equipmentOptions} onChange={props.setAvailableEquipment} t={t} />
+                <MultiSelectChips label={t('program.limitations')} values={props.limitations} options={limitationOptions} onChange={props.setLimitations} t={t} />
+                <SelectChips label={t('program.volume')} value={props.volumeTolerance} options={volumeOptions} onChange={props.setVolumeTolerance} t={t} />
+                <SelectChips label={t('program.intensity')} value={props.intensityPreference} options={intensityOptions} onChange={props.setIntensityPreference} t={t} />
+                <SelectChips
+                  label={t('program.progression')}
+                  value={props.progressionStyle}
+                  options={progressionOptions}
+                  onChange={props.setProgressionStyle}
+                  t={t}
+                  disabledValues={props.unknownMaxes || props.skipBigThree ? ['percentage'] : undefined}
+                  helperText={
+                    props.unknownMaxes || props.skipBigThree
+                      ? t('programOpts.percentageDisabledHint', {
+                          defaultValue: '未填 1RM 或不做三大项时，将自动按双进阶或 RPE 边练边校准重量',
+                        })
+                      : undefined
+                  }
+                />
+                <View style={styles.switchRow}>
+                  <Text style={styles.switchLabel}>{t('program.includeDeloadWeek')}</Text>
+                  <Switch value={props.includeDeload} onValueChange={props.setIncludeDeload} trackColor={{ true: theme.accent }} />
+                </View>
+              </Card>
 
-          <SectionHeader title={t('program.current1RM')} subtitle={t('programOpts.anchorPercentages')} />
-          <Card variant="outlined" style={styles.card}>
-            <NumberField label={t('analytics.squat')} value={props.squatMax} onChangeValue={props.setSquatMax} step={2.5} min={0} unit="kg" />
-            <NumberField label={t('analytics.bench')} value={props.benchMax} onChangeValue={props.setBenchMax} step={2.5} min={0} unit="kg" />
-            <NumberField label={t('analytics.deadlift')} value={props.deadliftMax} onChangeValue={props.setDeadliftMax} step={2.5} min={0} unit="kg" />
-          </Card>
+              <SectionHeader title={t('program.current1RM')} subtitle={t('programOpts.anchorPercentages')} />
+              <Card variant="outlined" style={styles.card}>
+                <View style={styles.switchRow}>
+                  <View style={styles.switchCopy}>
+                    <Text style={styles.switchLabel}>
+                      {t('programOpts.unknownMaxes', { defaultValue: '不知道三大项 1RM（边练边自动校准）' })}
+                    </Text>
+                    <Text style={styles.subHint}>
+                      {t('programOpts.unknownMaxesHint', { defaultValue: '免填 1RM，每个动作按实际记录与体感 RPE 自动递增重量' })}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={props.unknownMaxes}
+                    onValueChange={props.setUnknownMaxes}
+                    trackColor={{ true: theme.accent }}
+                  />
+                </View>
+                <View style={styles.switchRow}>
+                  <View style={styles.switchCopy}>
+                    <Text style={styles.switchLabel}>
+                      {t('programOpts.skipBigThree', { defaultValue: '不做杠铃三大项（仅用器械 / 哑铃 / 自重）' })}
+                    </Text>
+                    <Text style={styles.subHint}>
+                      {t('programOpts.skipBigThreeHint', { defaultValue: '避开深蹲、卧推、硬拉，改用哑铃、绳索与固定器械编排' })}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={props.skipBigThree}
+                    onValueChange={props.setSkipBigThree}
+                    trackColor={{ true: theme.accent }}
+                  />
+                </View>
+                {!props.unknownMaxes && !props.skipBigThree ? (
+                  <>
+                    {props.maxSourceSummary ? (
+                      <Text style={styles.subHint}>{props.maxSourceSummary}</Text>
+                    ) : null}
+                    <NumberField label={t('analytics.squat')} value={props.squatMax} onChangeValue={props.setSquatMax} step={2.5} min={0} unit="kg" />
+                    <NumberField label={t('analytics.bench')} value={props.benchMax} onChangeValue={props.setBenchMax} step={2.5} min={0} unit="kg" />
+                    <NumberField label={t('analytics.deadlift')} value={props.deadliftMax} onChangeValue={props.setDeadliftMax} step={2.5} min={0} unit="kg" />
+                  </>
+                ) : null}
+              </Card>
 
-          {props.generating ? <Text style={styles.generatingHint}>{t('programOpts.generatingHint')}</Text> : null}
+              {props.generating ? (
+                <View style={styles.progressCard}>
+                  <Text style={styles.progressTitle}>
+                    {props.streamProgress && props.streamProgress.chars > 0
+                      ? t('programOpts.generatingWriting', { defaultValue: 'AI 教练正在编排训练周期…' })
+                      : t('programOpts.generatingConnecting', { defaultValue: '正在连接 AI 教练并分析参数…' })}
+                  </Text>
+                  <Text style={styles.progressStats}>
+                    {props.streamProgress && props.streamProgress.chars > 0
+                      ? t('programOpts.generatingStats', {
+                          seconds: props.streamProgress.elapsedSec,
+                          chars: props.streamProgress.chars,
+                          defaultValue: `已耗时 ${props.streamProgress.elapsedSec} 秒 · 已接收 ${props.streamProgress.chars} 字符`,
+                        })
+                      : t('programOpts.generatingElapsedOnly', {
+                          seconds: props.streamProgress?.elapsedSec ?? 0,
+                          defaultValue: `已耗时 ${props.streamProgress?.elapsedSec ?? 0} 秒`,
+                        })}
+                  </Text>
+                  <Text style={styles.subHint}>{t('programOpts.generatingHint')}</Text>
+                </View>
+              ) : null}
+            </>
+          )}
         </ScrollView>
 
         <View style={styles.stickyFooter}>
-          <Button
-            title={props.generating ? t('program.generating') : t('program.generateProgram')}
-            onPress={props.onGenerate}
-            loading={props.generating}
-            disabled={props.generating}
-            fullWidth
-          />
+          {isPreviewMode ? (
+            <View style={{ gap: spacing.sm }}>
+              <View style={styles.footerActionRow}>
+                <View style={styles.footerHalf}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    title={t('programOpts.backToForm', { defaultValue: '返回调整' })}
+                    onPress={() => props.onBackToForm?.()}
+                    disabled={props.savingGeneratedPlan}
+                    fullWidth
+                  />
+                </View>
+                <View style={styles.footerHalf}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    title={t('programOpts.regeneratePlan', { defaultValue: '重新生成' })}
+                    onPress={props.onGenerate}
+                    disabled={props.savingGeneratedPlan || props.generating}
+                    fullWidth
+                  />
+                </View>
+              </View>
+              <View style={styles.footerActionRow}>
+                <View style={styles.footerHalf}>
+                  <Button
+                    variant="secondary"
+                    title={
+                      props.savingGeneratedPlan
+                        ? t('programOpts.savingPlan', { defaultValue: '正在保存…' })
+                        : t('programOpts.saveOnly', { defaultValue: '仅保存' })
+                    }
+                    onPress={() => props.onSaveGenerated?.(false)}
+                    disabled={props.savingGeneratedPlan}
+                    fullWidth
+                  />
+                </View>
+                <View style={styles.footerHalf}>
+                  <Button
+                    variant="primary"
+                    title={
+                      props.savingGeneratedPlan
+                        ? t('programOpts.savingPlan', { defaultValue: '正在保存…' })
+                        : t('programOpts.saveAndActivate', { defaultValue: '保存并激活' })
+                    }
+                    onPress={() => props.onSaveGenerated?.(true)}
+                    loading={props.savingGeneratedPlan}
+                    disabled={props.savingGeneratedPlan}
+                    fullWidth
+                  />
+                </View>
+              </View>
+            </View>
+          ) : (
+            <>
+              <Button
+                title={props.generating ? t('program.generating') : t('program.generateProgram')}
+                onPress={props.onGenerate}
+                loading={props.generating}
+                disabled={props.generating}
+                fullWidth
+              />
+              {props.generating && props.onCancelGenerate ? (
+                <View style={{ marginTop: spacing.xs }}>
+                  <Button
+                    variant="ghost"
+                    title={t('programOpts.cancelGenerate', { defaultValue: '取消生成' })}
+                    onPress={props.onCancelGenerate}
+                    fullWidth
+                  />
+                </View>
+              ) : null}
+            </>
+          )}
         </View>
       </SafeAreaView>
     </AnimatedSheet>
@@ -206,15 +487,13 @@ export function DayPickerModal({
           <Text style={styles.hintText}>{t('programOpts.pickDayHint', { name: pickingDayProgram?.name ?? '' })}</Text>
           <SectionHeader title="选择每周训练日" subtitle="按你的计划安排训练日期" />
           <View style={styles.weekdayRow}>
-            {['一', '二', '三', '四', '五', '六', '日'].map((label, i) => {
+            {WEEKDAY_LABELS.map((label, i) => {
               const active = scheduleWeekdays.includes(i);
               return (
                 <Pressable
                   key={label}
                   onPress={() => {
-                    setScheduleWeekdays((prev) =>
-                      prev.includes(i) ? prev.filter((d) => d !== i) : [...prev, i].sort(),
-                    );
+                    setScheduleWeekdays((prev) => toggleWeekday(prev, i));
                   }}
                   style={[styles.weekdayPill, active && styles.weekdayPillActive]}
                 >
@@ -267,8 +546,12 @@ export interface ProgramInstantiateModalProps {
   setTrainingMaxPercent: (value: number | null) => void;
   enableAiAdjustment: boolean;
   setEnableAiAdjustment: (value: boolean) => void;
+  fineBenchIncrement: boolean;
+  setFineBenchIncrement: (value: boolean) => void;
   instantiating: boolean;
   onInstantiate: () => void;
+  scheduleWeekdays?: number[];
+  onChangeScheduleWeekdays?: (days: number[]) => void;
 }
 
 export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
@@ -376,7 +659,75 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
               </View>
               <Switch value={props.enableAiAdjustment} onValueChange={props.setEnableAiAdjustment} trackColor={{ true: theme.accent }} />
             </View>
-            <Text style={styles.subHint}>默认排期：每周一、二、四、五</Text>
+
+            <View style={styles.incrementSection}>
+              <Text style={styles.switchLabel}>
+                {t('program.plateIncrement', { defaultValue: 'Plate Rounding Increment' })}
+              </Text>
+              <View style={styles.incrementRow}>
+                <Pressable
+                  testID="plate-increment-standard"
+                  onPress={() => props.setFineBenchIncrement(false)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: !props.fineBenchIncrement }}
+                  style={[styles.incrementChip, !props.fineBenchIncrement && styles.incrementChipSelected]}
+                >
+                  <Text
+                    style={[
+                      styles.incrementChipText,
+                      !props.fineBenchIncrement && styles.incrementChipTextSelected,
+                    ]}
+                  >
+                    {t('program.plateIncrementStandard', { defaultValue: 'Standard 2.5 kg' })}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  testID="plate-increment-fine-bench"
+                  onPress={() => props.setFineBenchIncrement(true)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: props.fineBenchIncrement }}
+                  style={[styles.incrementChip, props.fineBenchIncrement && styles.incrementChipSelected]}
+                >
+                  <Text
+                    style={[
+                      styles.incrementChipText,
+                      props.fineBenchIncrement && styles.incrementChipTextSelected,
+                    ]}
+                  >
+                    {t('program.plateIncrementFineBench', { defaultValue: 'Fine Bench 1.25 kg' })}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {props.scheduleWeekdays && props.onChangeScheduleWeekdays ? (
+              <View style={styles.weekdaySection}>
+                <Text style={styles.switchLabel}>每周训练日</Text>
+                <View style={styles.weekdayRow}>
+                  {WEEKDAY_LABELS.map((label, i) => {
+                    const active = props.scheduleWeekdays?.includes(i) ?? false;
+                    return (
+                      <Pressable
+                        key={label}
+                        testID={`instantiate-weekday-${i}`}
+                        onPress={() => {
+                          if (!props.scheduleWeekdays || !props.onChangeScheduleWeekdays) {
+                            return;
+                          }
+                          props.onChangeScheduleWeekdays(toggleWeekday(props.scheduleWeekdays, i));
+                        }}
+                        style={[styles.weekdayPill, active && styles.weekdayPillActive]}
+                      >
+                        <Text style={[styles.weekdayText, active && styles.weekdayTextActive]}>{label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Text style={styles.weekdaySummary}>
+                  {`已选排期：${formatWeekdaySchedule(props.scheduleWeekdays)}`}
+                </Text>
+              </View>
+            ) : null}
           </Card>
         </ScrollView>
 
@@ -413,27 +764,36 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { t } = props;
 
+  const blacklistScan = useMemo(
+    () => scanPlanForBlacklistedExercises(props.importParsedPlan),
+    [props.importParsedPlan],
+  );
+
   return (
     <AnimatedSheet visible={props.visible} onClose={props.onClose}>
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
         <ModalHeaderBar
-          kicker={t('program.importExternalPlan')}
-          title={t('program.importPlanTitle')}
-          cancelLabel={t('common.cancel')}
+          kicker={t('program.importExternalPlan', { defaultValue: 'Import External Plan' })}
+          title={t('program.importPlanTitle', { defaultValue: 'Import External AI Plan' })}
+          cancelLabel={t('common.cancel', { defaultValue: 'Cancel' })}
           onClose={props.onClose}
           styles={styles}
         />
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          <Text style={styles.hintText}>{t('program.importPlanDescription')}</Text>
+          <Text style={styles.hintText}>{t('program.importPlanDescription', { defaultValue: 'Paste a training plan below.' })}</Text>
           <TextField
-            label={t('program.pastePlanText')}
+            label={t('program.pastePlanText', { defaultValue: 'Paste plan text' })}
             value={props.importPlanText}
             onChangeText={props.setImportPlanText}
-            placeholder={t('program.pastePlanPlaceholder')}
+            placeholder={t('program.pastePlanPlaceholder', { defaultValue: 'Paste your AI-generated training plan here...' })}
             multiline
           />
           <Button
-            title={props.importParsing ? t('program.parsing') : t('program.parsePlan')}
+            title={
+              props.importParsing
+                ? t('program.parsing', { defaultValue: 'Parsing…' })
+                : t('program.parsePlan', { defaultValue: 'Parse Plan' })
+            }
             onPress={props.onParse}
             loading={props.importParsing}
             disabled={props.importParsing || !props.importPlanText.trim()}
@@ -442,10 +802,34 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
 
           {props.importParsedPlan ? (
             <>
-              <SectionHeader title={t('program.parsedPreview')} subtitle={props.importParsedPlan.data.name} />
+              <SectionHeader
+                title={t('program.parsedPreview', { defaultValue: 'Parsed Preview' })}
+                subtitle={props.importParsedPlan.data.name}
+              />
+              {blacklistScan.matchedNames.length > 0 ? (
+                <View style={styles.blacklistBanner} testID="import-blacklist-warning">
+                  <Text style={styles.blacklistBannerTitle}>
+                    {t('program.blacklistPlanWarningTitle', {
+                      defaultValue: 'Blacklisted exercises detected (SSOT)',
+                    })}
+                  </Text>
+                  <Text style={styles.blacklistBannerBody}>
+                    {t('program.blacklistPlanWarningBody', {
+                      count: blacklistScan.matchedNames.length,
+                      names: blacklistScan.matchedNames.join(', '),
+                      alternatives: blacklistScan.alternatives.join(' / ') || '—',
+                      defaultValue: `Plan contains ${blacklistScan.matchedNames.length} blacklisted exercise(s): ${blacklistScan.matchedNames.join(', ')}. Suggested alternatives: ${blacklistScan.alternatives.join(' / ') || '—'}`,
+                    })}
+                  </Text>
+                </View>
+              ) : null}
               <ImportedPlanPreview plan={parsedPlanToImportedPlan(props.importParsedPlan)} />
               <Button
-                title={props.importSaving ? '正在保存…' : t('program.saveToLibrary')}
+                title={
+                  props.importSaving
+                    ? '正在保存…'
+                    : t('program.saveToLibrary', { defaultValue: 'Save to Library' })
+                }
                 onPress={props.onSave}
                 loading={props.importSaving}
                 disabled={props.importSaving}
@@ -500,12 +884,39 @@ const createStyles = (theme: ColorPalette) =>
       justifyContent: 'space-between',
       paddingVertical: spacing.xs,
     },
+    switchCopy: { flex: 1, paddingRight: spacing.sm },
     switchLabel: { ...typography.subhead, color: theme.textPrimary, fontWeight: '600' },
     generatingHint: {
       ...typography.footnote,
       color: theme.textSecondary,
       textAlign: 'center',
       marginTop: spacing.xs,
+    },
+    progressCard: {
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      padding: spacing.md,
+      gap: spacing.xs,
+    },
+    progressTitle: {
+      ...typography.subhead,
+      color: theme.textPrimary,
+      fontWeight: '700',
+    },
+    progressStats: {
+      ...typography.footnote,
+      color: theme.accent,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
+    },
+    footerActionRow: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+    },
+    footerHalf: {
+      flex: 1,
     },
     hintText: { ...typography.subhead, color: theme.textSecondary, lineHeight: 21 },
     subHint: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18 },
@@ -522,6 +933,8 @@ const createStyles = (theme: ColorPalette) =>
     },
     dateFieldWrap: { marginBottom: spacing.sm, gap: spacing.xs },
     fieldLabel: { ...typography.subhead, color: theme.textSecondary, fontWeight: '600' },
+    weekdaySection: { gap: spacing.xs, paddingVertical: spacing.xs },
+    weekdaySummary: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18 },
     weekdayRow: {
       flexDirection: 'row',
       justifyContent: 'space-between',
@@ -562,4 +975,56 @@ const createStyles = (theme: ColorPalette) =>
     },
     planName: { ...typography.headline, color: theme.textPrimary },
     emptyText: { ...typography.subhead, color: theme.textSecondary },
+    incrementSection: {
+      gap: spacing.xs,
+      paddingVertical: spacing.xs,
+    },
+    incrementRow: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+    },
+    incrementChip: {
+      flex: 1,
+      minHeight: 40,
+      borderRadius: radius.full,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 8,
+    },
+    incrementChipSelected: {
+      backgroundColor: theme.primary,
+      borderColor: theme.primary,
+    },
+    incrementChipText: {
+      ...typography.footnote,
+      color: theme.textPrimary,
+      fontWeight: '600',
+      textAlign: 'center',
+    },
+    incrementChipTextSelected: {
+      color: theme.primaryText,
+      fontWeight: '700',
+    },
+    blacklistBanner: {
+      borderRadius: radius.lg,
+      backgroundColor: theme.dangerSoft,
+      borderWidth: 1,
+      borderColor: theme.dangerBorder,
+      padding: spacing.md,
+      gap: spacing.xs,
+    },
+    blacklistBannerTitle: {
+      ...typography.subhead,
+      color: theme.danger,
+      fontWeight: '800',
+    },
+    blacklistBannerBody: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      lineHeight: 19,
+    },
   });

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, jest } from '@je
 
 import { useAuthStore } from '@/src/stores/useAuthStore';
 import {
+  downloadLatestSnapshot,
   getLatestSnapshotMeta,
   getLocalSyncStatus,
   SyncConflictError,
@@ -176,5 +177,71 @@ describe('web snapshot metadata compatibility', () => {
         value: originalWindow,
       });
     }
+  });
+
+  it('verifies downloaded snapshot SHA-256 and rejects mismatched bytes', async () => {
+    const payloadBytes = new Uint8Array([10, 20, 30, 40]);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', payloadBytes);
+    const validSha256 = Array.from(new Uint8Array(digest))
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
+
+    fetchMock.mockResolvedValue(
+      new Response(payloadBytes, {
+        status: 200,
+        headers: {
+          'X-PowerLog-Schema-Version': '11',
+          'X-PowerLog-Snapshot-Sha256': validSha256,
+          'X-PowerLog-Snapshot-Id': 'snap-valid',
+          'X-PowerLog-Created-At': '2026-07-24T00:00:00.000Z',
+        },
+      }),
+    );
+
+    const downloaded = await downloadLatestSnapshot();
+    expect(Array.from(downloaded.bytes)).toEqual([10, 20, 30, 40]);
+    expect(downloaded.meta.sha256).toBe(validSha256);
+
+    fetchMock.mockResolvedValue(
+      new Response(new Uint8Array([99, 98, 97, 96]), {
+        status: 200,
+        headers: {
+          'X-PowerLog-Schema-Version': '11',
+          'X-PowerLog-Snapshot-Sha256': validSha256,
+          'X-PowerLog-Snapshot-Id': 'snap-corrupt',
+          'X-PowerLog-Created-At': '2026-07-24T00:00:00.000Z',
+        },
+      }),
+    );
+
+    await expect(downloadLatestSnapshot()).rejects.toThrow(/integrity mismatch/i);
+  });
+
+  it('enables keepalive without abort signal only for small uploads when requested', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ success: true, data: snapshotMeta }, 200));
+
+    await uploadSnapshot(
+      new Uint8Array(1024),
+      { sha256: snapshotMeta.sha256, schemaVersion: 1 },
+      'auto',
+      { keepalive: true },
+    );
+
+    const [, smallInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(smallInit.keepalive).toBe(true);
+    expect(smallInit.signal).toBeUndefined();
+
+    fetchMock.mockResolvedValue(jsonResponse({ success: true, data: snapshotMeta }, 200));
+
+    await uploadSnapshot(
+      new Uint8Array(60_000),
+      { sha256: snapshotMeta.sha256, schemaVersion: 1 },
+      'auto',
+      { keepalive: true },
+    );
+
+    const [, largeInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(largeInit.keepalive).toBeUndefined();
+    expect(largeInit.signal).toBeDefined();
   });
 });

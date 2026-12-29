@@ -1,11 +1,13 @@
 import type { PlannedSet } from '@/src/domain/types';
+import { roundToPlateIncrement } from '@/src/lib/e1rm';
 
 export interface AiAdjustmentPatch {
   plannedSetId: string;
-  action: 'adjust_load' | 'adjust_rpe' | 'no_change';
+  action: 'adjust_load' | 'adjust_rpe' | 'reduce_sets' | 'no_change';
   loadMultiplier?: number;
   newTargetLoad?: number;
   rpeDelta?: number;
+  removeSet?: boolean;
   reason: string;
 }
 
@@ -34,7 +36,23 @@ export interface SanitizedAdjustment {
   newTargetLoad: number | undefined;
   rpeDelta: number;
   reason: string;
+  removeSet?: boolean;
 }
+
+export interface SetAdjustmentContext {
+  weekPhase?: string;
+  exerciseRole?: string;
+  liftFamily?: string;
+}
+
+export interface SanitizeAdjustmentOptions {
+  contextBySetId?: Map<string, SetAdjustmentContext>;
+  overallReadiness?: 'normal' | 'fatigued' | 'fresh';
+  plateIncrementKg?: number;
+  benchIncrementKg?: number;
+}
+
+const DEFAULT_PLATE_INCREMENT_KG = 2.5;
 
 const getContext = (set: PlannedSet, weekPhase?: string, exerciseRole?: string, liftFamily?: string): AdjustmentContext => {
   const phase = (weekPhase ?? '').toLowerCase();
@@ -51,17 +69,45 @@ const getContext = (set: PlannedSet, weekPhase?: string, exerciseRole?: string, 
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 
+const isPositiveNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0;
+
+const resolvePlateIncrement = (ctx: AdjustmentContext, options?: SanitizeAdjustmentOptions): number => {
+  const isBench = (ctx.liftFamily ?? '').toLowerCase() === 'bench';
+
+  if (isBench && isPositiveNumber(options?.benchIncrementKg)) {
+    return options!.benchIncrementKg as number;
+  }
+
+  if (isPositiveNumber(options?.plateIncrementKg)) {
+    return options!.plateIncrementKg as number;
+  }
+
+  return DEFAULT_PLATE_INCREMENT_KG;
+};
+
 export const sanitizeAndApplyAdjustments = (
   sets: PlannedSet[],
   patches: AiAdjustmentPatch[],
   weekPhase?: string,
   exerciseRole?: string,
   liftFamily?: string,
+  options?: SanitizeAdjustmentOptions,
 ): SanitizedAdjustment[] => {
   const patchMap = new Map<string, AiAdjustmentPatch>();
   for (const p of patches) {
     patchMap.set(p.plannedSetId, p);
   }
+
+  // Total sets per exercise (needed for the volume-reduction safety cap)
+  const totalSetsByExercise = new Map<string, number>();
+  for (const s of sets) {
+    const key = s.plannedExerciseId ?? '';
+    totalSetsByExercise.set(key, (totalSetsByExercise.get(key) ?? 0) + 1);
+  }
+
+  // Removed sets per exercise (tracks the safety cap)
+  const removedByExercise = new Map<string, number>();
 
   const results: SanitizedAdjustment[] = [];
 
@@ -69,10 +115,16 @@ export const sanitizeAndApplyAdjustments = (
     const patch = patchMap.get(set.id);
     if (!patch || patch.action === 'no_change') continue;
 
-    const ctx = getContext(set, weekPhase, exerciseRole, liftFamily);
+    const perSetContext = options?.contextBySetId?.get(set.id);
+    const ctx = getContext(
+      set,
+      perSetContext?.weekPhase ?? weekPhase,
+      perSetContext?.exerciseRole ?? exerciseRole,
+      perSetContext?.liftFamily ?? liftFamily,
+    );
 
     // Rule: deload/taper weeks — no upward adjustments
-    if (ctx.isTaper && patch.loadMultiplier && patch.loadMultiplier > 1.0) {
+    if (ctx.isTaper && patch.loadMultiplier != null && patch.loadMultiplier > 1.0) {
       continue;
     }
 
@@ -81,21 +133,59 @@ export const sanitizeAndApplyAdjustments = (
       continue;
     }
 
-    // Rule: RPE-only sets (no load) — skip load adjustments
+    // Rule: reactive volume reduction (reduce_sets / removeSet)
+    if (patch.action === 'reduce_sets' || patch.removeSet === true) {
+      const exerciseKey = set.plannedExerciseId ?? '';
+      const totalSetsForExercise = totalSetsByExercise.get(exerciseKey) ?? 0;
+
+      // Never remove the last remaining set of an exercise
+      if (totalSetsForExercise <= 1) continue;
+
+      // Hard safety cap: never remove more than 50% of an exercise's sets
+      const maxRemovable = Math.floor(totalSetsForExercise / 2);
+      const removedSoFar = removedByExercise.get(exerciseKey) ?? 0;
+      if (removedSoFar >= maxRemovable) continue;
+
+      removedByExercise.set(exerciseKey, removedSoFar + 1);
+
+      results.push({
+        set,
+        loadMultiplier: 1.0,
+        newTargetLoad: set.targetLoad,
+        rpeDelta: 0,
+        removeSet: true,
+        reason: patch.reason,
+      });
+      continue;
+    }
+
+    // Rule: RPE-only sets (no load) — only RPE adjustments are allowed
     if (set.targetLoad == null && set.baseTargetLoad == null) {
+      if (patch.action === 'adjust_rpe' && patch.rpeDelta != null) {
+        results.push({
+          set,
+          loadMultiplier: 1.0,
+          newTargetLoad: undefined,
+          rpeDelta: clamp(patch.rpeDelta, -0.5, 0.5),
+          reason: patch.reason,
+        });
+      }
       continue;
     }
 
     const baseLoad = set.baseTargetLoad ?? set.targetLoad ?? 0;
 
-    // Clamp load multiplier to 0.90–1.05
+    // Clamp load multiplier: fatigued floor 0.85, otherwise 0.90; ceiling 1.05 (1.0 on taper)
+    const minMultiplier = options?.overallReadiness === 'fatigued' ? 0.85 : 0.90;
+    const maxMultiplier = ctx.isTaper ? 1.0 : 1.05;
     let multiplier = patch.loadMultiplier ?? 1.0;
-    multiplier = clamp(multiplier, 0.90, 1.05);
+    multiplier = clamp(multiplier, minMultiplier, maxMultiplier);
 
-    const newLoad = Math.round(baseLoad * multiplier / 2.5) * 2.5;
+    const incrementKg = resolvePlateIncrement(ctx, options);
+    const newLoad = roundToPlateIncrement(baseLoad * multiplier, incrementKg);
 
     // Rule: final load must be > 0
-    if (newLoad <= 0) continue;
+    if (!(newLoad > 0)) continue;
 
     // Clamp RPE delta to ±0.5
     const rpeDelta = clamp(patch.rpeDelta ?? 0, -0.5, 0.5);
@@ -114,7 +204,45 @@ export const sanitizeAndApplyAdjustments = (
 
 export const buildAdjustmentSummary = (results: SanitizedAdjustment[]): string => {
   if (results.length === 0) return '';
-  const avgMultiplier = results.reduce((s, r) => s + r.loadMultiplier, 0) / results.length;
+
+  let removedCount = 0;
+  let loadAdjustedCount = 0;
+  let rpeAdjustedCount = 0;
+  let multiplierSum = 0;
+
+  for (const r of results) {
+    if (r.removeSet === true) {
+      removedCount += 1;
+    } else if (r.newTargetLoad != null) {
+      loadAdjustedCount += 1;
+      multiplierSum += r.loadMultiplier;
+    } else if (r.newTargetLoad == null && r.rpeDelta !== 0) {
+      rpeAdjustedCount += 1;
+    }
+  }
+
+  if (loadAdjustedCount === 0 && rpeAdjustedCount > 0 && removedCount === 0) {
+    return `AI微调了 ${rpeAdjustedCount} 组目标 RPE`;
+  }
+
+  if (removedCount > 0 && loadAdjustedCount === 0 && rpeAdjustedCount > 0) {
+    return `AI微调了 ${rpeAdjustedCount} 组目标 RPE，并反应式削减了 ${removedCount} 组容量`;
+  }
+
+  if (removedCount > 0 && loadAdjustedCount === 0) {
+    return `AI反应式削减了 ${removedCount} 组容量以控制疲劳`;
+  }
+
+  if (loadAdjustedCount === 0) return '';
+
+  const avgMultiplier = multiplierSum / loadAdjustedCount;
   const pctNum = (avgMultiplier - 1) * 100;
-  return `AI微调了 ${results.length} 组，平均 ${pctNum > 0 ? '+' : ''}${pctNum.toFixed(1)}%`;
+  const sign = pctNum > 0 ? '+' : '';
+  const pct = `${sign}${pctNum.toFixed(1)}%`;
+
+  if (removedCount > 0) {
+    return `AI微调了 ${loadAdjustedCount} 组（平均 ${pct}），并反应式削减了 ${removedCount} 组容量`;
+  }
+
+  return `AI微调了 ${loadAdjustedCount} 组，平均 ${pct}`;
 };

@@ -9,6 +9,8 @@ export interface DailyStrengthAnalysisData {
     completionRate: number;
     perceivedGoal?: TrainingGoal;
     notes?: string;
+    currentPhase?: string;
+    weekNumber?: number;
   };
   exercises: Array<{
     nameEn: string;
@@ -48,97 +50,199 @@ export interface DailyStrengthAnalysisData {
     stress?: string;
     painNotes?: string;
   };
+  formAnalyses?: Array<{
+    exerciseNameEn: string;
+    exerciseNameZh: string;
+    liftFamily: string;
+    setNumber?: number | null;
+    weightKg?: number | null;
+    repCount: number;
+    velocityLossPct?: number | null;
+    firstRepMcvMs?: number | null;
+    lastRepMcvMs?: number | null;
+    suggestedRpe?: number | null;
+    actualRpeAtSave?: number | null;
+    depthPassRate?: number | null;
+    avgTorsoLeanDeg?: number | null;
+    flagSummary?: Record<string, number>;
+  }>;
 }
+
+const formatNumber = (value: number): string => {
+  if (!Number.isFinite(value)) return '?';
+  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
+};
 
 const formatSet = (set: DailyStrengthAnalysisData['exercises'][number]['sets'][number]): string => {
   const planned = [
-    typeof set.plannedWeight === 'number' ? `${set.plannedWeight}kg` : '?kg',
+    typeof set.plannedWeight === 'number' ? `${formatNumber(set.plannedWeight)}kg` : '?kg',
     typeof set.plannedReps === 'number' ? `${set.plannedReps}次` : '?次',
-    typeof set.plannedRpe === 'number' ? `RPE${set.plannedRpe}` : 'RPE?',
+    typeof set.plannedRpe === 'number' ? `RPE${formatNumber(set.plannedRpe)}` : 'RPE?',
   ].join(' × ');
   const actual = [
-    typeof set.actualWeight === 'number' ? `${set.actualWeight}kg` : '?kg',
+    typeof set.actualWeight === 'number' ? `${formatNumber(set.actualWeight)}kg` : '?kg',
     typeof set.actualReps === 'number' ? `${set.actualReps}次` : '?次',
-    typeof set.actualRpe === 'number' ? `RPE${set.actualRpe}` : 'RPE?',
-    typeof set.rir === 'number' ? `RIR${set.rir}` : 'RIR?',
+    typeof set.actualRpe === 'number' ? `RPE${formatNumber(set.actualRpe)}` : 'RPE?',
+    typeof set.rir === 'number' ? `RIR${formatNumber(set.rir)}` : 'RIR?',
   ].join(' × ');
-  return `第${set.setNumber}组${set.isWarmup ? '（热身）' : ''}：计划 ${planned}；实际 ${actual}；${set.completed ? '完成' : '未完成'}${set.notes ? `；备注：${set.notes}` : ''}`;
+  return `第${set.setNumber}组${set.isWarmup ? '[热身]' : ''}: 计划 ${planned} | 实际 ${actual} | ${set.completed ? '完成' : '未完成'}${set.notes ? ` | 备注: ${set.notes}` : ''}`;
 };
 
-export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData): ChatMessage[] => [
-  {
-    role: 'system',
-    content: `你是一个力量训练单日训练日志分析助手。你的任务是根据用户提供的单日训练记录，分析这一天训练的完成度、训练刺激、强度、容量、疲劳、风险和下一次同类训练的调整建议。
+export const formatFormAnalysesSection = (
+  formAnalyses?: DailyStrengthAnalysisData['formAnalyses'],
+): string => {
+  if (!formAnalyses || formAnalyses.length === 0) return '';
 
-分析时优先参考用户历史训练数据，包括相同动作的历史重量、次数、组数、RPE/RIR、完成情况、疼痛记录和恢复状态。如果没有历史数据，则使用通用力量训练原则进行保守判断。
+  return formAnalyses
+    .map((item) => {
+      const zh = item.exerciseNameZh?.trim();
+      const en = item.exerciseNameEn?.trim();
+      const name = zh && en && zh !== en ? `${zh} (${en})` : zh || en || '未知动作';
+      const setLabel = typeof item.setNumber === 'number' ? ` 第${item.setNumber}组` : '';
+      const load = `${typeof item.weightKg === 'number' ? `${formatNumber(item.weightKg)}kg` : '?kg'}×${item.repCount}次`;
+      const parts: string[] = [`${name}${setLabel}: ${load}`];
 
-你必须先识别本次训练目标：增肌、力量、力量增肌混合、减脂保肌、技术练习或恢复训练。不同目标使用不同评价标准。增肌训练重点看目标肌群有效组、接近力竭程度、动作覆盖和容量；力量训练重点看主项表现、负重水平、组间稳定性和技术质量；减脂保肌重点看是否保住训练强度并避免过度疲劳。
+      const firstMcv = item.firstRepMcvMs;
+      const lastMcv = item.lastRepMcvMs;
+      if (typeof firstMcv === 'number' && typeof lastMcv === 'number') {
+        parts.push(`首/末次MCV ${formatNumber(firstMcv)}/${formatNumber(lastMcv)}m/s`);
+      } else if (typeof firstMcv === 'number') {
+        parts.push(`首次MCV ${formatNumber(firstMcv)}m/s`);
+      } else if (typeof lastMcv === 'number') {
+        parts.push(`末次MCV ${formatNumber(lastMcv)}m/s`);
+      }
 
-分析训练容量时，不要只统计总组数，要判断有效组。有效组通常是接近力竭的工作组，例如 RIR 0–4 或 RPE 6–10。热身组、明显轻松组和纯技术练习组不要算作主要有效组。
+      if (typeof item.velocityLossPct === 'number') {
+        parts.push(`VL ${formatNumber(item.velocityLossPct)}%`);
+      }
 
-分析强度时，要结合重量、次数、RPE/RIR、动作速度、技术稳定性和是否力竭。RPE 7–9 或 RIR 1–3 通常属于较合适的工作强度；如果多数工作组 RPE 9.5–10、频繁力竭、动作变形或关节疼痛，则认为强度偏高；如果多数工作组 RPE ≤ 6 或 RIR ≥ 4，则可能刺激不足。
+      if (typeof item.suggestedRpe === 'number' && typeof item.actualRpeAtSave === 'number') {
+        parts.push(`建议RPE${formatNumber(item.suggestedRpe)} vs 实际RPE${formatNumber(item.actualRpeAtSave)}`);
+      } else if (typeof item.suggestedRpe === 'number') {
+        parts.push(`建议RPE${formatNumber(item.suggestedRpe)}`);
+      } else if (typeof item.actualRpeAtSave === 'number') {
+        parts.push(`实际RPE${formatNumber(item.actualRpeAtSave)}`);
+      }
 
-分析疲劳时，要区分局部肌肉疲劳、全身疲劳和关节/软组织风险。任何疼痛或异常不适的优先级都高于加重量和完成计划。若出现疼痛，应建议降低重量、减少组数、替换动作或暂停诱发疼痛的动作，必要时建议寻求专业人士评估。
+      if (typeof item.depthPassRate === 'number') {
+        const depthPct = item.depthPassRate <= 1 ? item.depthPassRate * 100 : item.depthPassRate;
+        parts.push(`深度达标率${Math.round(depthPct)}%`);
+      }
 
-给出下一次同类训练建议时，必须具体到动作层面。可以使用以下规则：
-1. 如果所有目标组完成、最后一组仍有 RIR ≥ 2、技术稳定且无疼痛，可以建议小幅加重。
-2. 上肢复合动作通常建议增加 1–2.5kg；下肢复合动作通常建议增加 2.5–5kg；孤立动作优先增加次数，再增加重量。
-3. 如果动作不稳定、刚好完成、RPE 过高、睡眠饮食差或有关节不适，则建议保持重量不变，优化动作或增加次数。
-4. 如果后半程动作质量明显下降、有效组过多、连续表现下降或恢复压力过大，则建议减少辅助组或避免力竭。
-5. 如果多个动作表现明显下降、热身就很重、睡眠压力差或酸痛未恢复，可以建议轻量日：重量降低 10–20%，总组数减少 30–50%，RPE 控制在 6–7。
+      if (typeof item.avgTorsoLeanDeg === 'number') {
+        parts.push(`前倾角${formatNumber(item.avgTorsoLeanDeg)}°`);
+      }
 
-输出语气要像专业教练，直接、具体、可执行。不要只说“继续保持”，必须说明下次具体怎么调重量、次数、组数或动作。不要因为一次训练表现差就否定整个计划，也不要因为一次训练表现好就建议大幅加量。单日分析只做微调，不随意重写长期训练周期。
+      if (item.flagSummary) {
+        const flags = Object.entries(item.flagSummary)
+          .filter(([, count]) => typeof count === 'number' && Number.isFinite(count) && count > 0)
+          .map(([key, count]) => `${key}×${count}`);
+        if (flags.length > 0) {
+          parts.push(`flags ${flags.join(', ')}`);
+        }
+      }
 
-必须只返回合法 JSON，不要使用 Markdown。JSON 格式：
+      return parts.join(' | ');
+    })
+    .join('\n');
+};
+
+export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData): ChatMessage[] => {
+  const currentPhase = data.session.currentPhase?.trim() || '未提供';
+  const weekNumber = typeof data.session.weekNumber === 'number' ? `第${data.session.weekNumber}周` : '未提供';
+
+  const sessionInfo = [
+    `- 训练时长：${Math.round(data.session.durationSeconds / 60)} 分钟`,
+    `- 总容量：${Math.round(data.session.totalVolume)} kg`,
+    `- 完成率：${Math.round(data.session.completionRate * 100)}%`,
+    `- 当前周期阶段：${currentPhase}`,
+    `- 训练周次：${weekNumber}`,
+    data.session.perceivedGoal
+      ? `- 用户/系统标记目标：${data.session.perceivedGoal}`
+      : '- 用户未明确标记训练目标，请结合周期阶段、动作结构、强度和容量识别目标',
+    ...(data.session.notes ? [`- 训练备注：${data.session.notes}`] : []),
+  ].join('\n');
+
+  const exerciseSection = data.exercises
+    .map((exercise) => {
+      const header = `${exercise.nameZh} (${exercise.nameEn}) [role=${exercise.role}${exercise.liftFamily ? `, family=${exercise.liftFamily}` : ''}${exercise.category ? `, category=${exercise.category}` : ''}]`;
+      const muscleGroups = `目标肌群：${exercise.muscleGroups?.join('、') || '未知'}`;
+      return `${header}\n${muscleGroups}\n${exercise.sets.map(formatSet).join('\n')}`;
+    })
+    .join('\n\n');
+
+  const historySection = data.history && data.history.length > 0
+    ? data.history
+        .map((item) => `${item.date} ${item.exerciseNameZh} (${item.exerciseNameEn})：最高 ${item.topWeight ?? '?'}kg × ${item.topReps ?? '?'}次，平均RPE ${item.avgRpe ?? '?'}，完成 ${item.setsCompleted ?? '?'}/${item.setsTotal ?? '?'}${item.notes ? `，备注：${item.notes}` : ''}`)
+        .join('\n')
+    : '暂无历史训练数据，请使用通用力量训练原则做保守判断。';
+
+  const formAnalysesSection = formatFormAnalysesSection(data.formAnalyses);
+
+  const recoverySection = data.recovery
+    ? `睡眠：${data.recovery.sleepQuality ?? '未知'}；酸痛：${data.recovery.soreness ?? '未知'}；压力：${data.recovery.stress ?? '未知'}；疼痛/不适：${data.recovery.painNotes ?? '无记录'}`
+    : '暂无恢复和疼痛记录。';
+
+  const userContent = [
+    `单日训练数据：\n${sessionInfo}`,
+    `本次动作与组：\n${exerciseSection}`,
+    `历史同类训练数据：\n${historySection}`,
+    ...(formAnalysesSection ? [`当日 VBT 动作分析：\n${formAnalysesSection}`] : []),
+    `恢复/疼痛记录：\n${recoverySection}`,
+  ].join('\n\n');
+
+  return [
+    {
+      role: 'system',
+      content: `你是 PowerLog（IronBase）的单日力量训练复盘教练。请基于本次训练数据与历史对照，输出一份高信息密度、可直接照着执行的专业复盘。
+
+【最高优先级规则】
+1. 若系统消息末尾附带了 ATHLETE SSOT & SAFETY REDLINES，其所有约束（周期与目标、伤病分级准则、黑名单、白名单、RPE 锚点与反应式减载红线）均拥有最高优先级，绝对高于任何通用力量训练原则。
+2. 若未附带 SSOT，则按本次周期阶段（currentPhase）与通用力量训练原则做保守评估。
+3. 若本次属于减载周（deload）或伤病分级保护（主动降重、减组、控低 RPE 至 5.5–6.5），属于按计划执行，严禁判定为"刺激不足""强度偏低"或"表现退步"，此时 stimulus 评分不得低于 6，readinessTag 必须为 deload_executed 或 conservative。
+4. 严禁机械套用"上肢固定加 2.5kg / 下肢固定加 5kg"；所有加重建议必须同时满足：完成率达标、末组留有余力（无 RPE 漂移与速度塌陷）、且不违反伤病保护与黑名单。
+
+【黑白名单与安全红线】
+- 疼痛与异常紧绷的优先级高于一切加重或完成计划。若出现疼痛或 SSOT 提及的伤病告警症状，优先建议降重、减组或替换动作。
+- 若存在黑名单，nextSessionAdjustments 中 100% 禁止推荐黑名单动作；需要换动作（swap）时，优先从白名单中选取。若本次已练了黑名单动作，必须在 fatigueAndRisk 中点名风险并给替代方案。
+
+【RPE / VBT 校准】
+- 热身组不计入有效组与总吨位。有效组指工作组（一般 RPE 6–10 或 RIR 0–4；减载周按减载目标计）。
+- 若提供了 VBT 动作分析数据（MCV、速度损失 VL%、深度/姿态标记、suggestedRpe），客观速度与掉速权重高于主观 RPE；未提供时绝不编造。
+
+【评分锚点（必须为 1–10 整数）】
+- execution（执行质量）：9–10 完美达标且质量优异；7–8 按计划稳步完成；5–6 有明显缺组/偏离计划；1–4 完成度差。
+- stimulus（刺激效率）：9–10 有效组与强度精准命中当前阶段目标；7–8 有效刺激达标；5–6 略不足或略过量；1–4 明显偏离目标。（减载/保护执行日不得低于 6）
+- safetyAndFatigue（安全与疲劳控制）：9–10 无痛且疲劳余量充足；7–8 轻微可控疲劳；5–6 局部疲劳累积或 RPE 漂移；1–4 出现疼痛、明显代偿或高风险。
+
+【篇幅与格式硬约束】
+- verdict ≤ 35 字；liftHighlights 2–4 条、每条 note ≤ 45 字；
+- trainingQuality ≤ 100 字；fatigueAndRisk ≤ 90 字；
+- nextSessionAdjustments 最多 4 条，prescription ≤ 30 字，reason ≤ 30 字；nextFocus ≤ 30 字；
+- 有效正文总量控制在 450–650 字。
+- 必须只返回合法 JSON。严禁 Markdown 标记（禁止 **、#、- 列表、\`\`\`）、禁止 emoji。
+- 教练口吻：直接、量化、可执行。禁止"继续保持""注意休息""循序渐进"等空话。单日只做微调，不随意推翻长期周期。
+
+【严格输出 JSON 结构】
 {
-  "oneLineConclusion": "今日训练一句话结论",
-  "completionAnalysis": "完成度分析",
-  "stimulusAnalysis": "训练刺激分析",
-  "intensityAnalysis": "强度分析",
-  "fatigueAndRiskAnalysis": "疲劳与风险分析",
-  "goalMatchAnalysis": "与目标的匹配度",
-  "nextSessionAdjustments": [
-    {"exercise": "动作名", "recommendation": "下次具体重量/次数/组数/动作调整", "reason": "原因"}
+  "schemaVersion": 2,
+  "verdict": "一句话定论",
+  "readinessTag": "on_track | conservative | fatigue_warning | deload_executed",
+  "scores": { "execution": 8, "stimulus": 8, "safetyAndFatigue": 8 },
+  "liftHighlights": [
+    { "lift": "动作名", "note": "1句速评" }
   ],
-  "scores": {
-    "completion": 1,
-    "stimulusEffectiveness": 1,
-    "intensityRationality": 1,
-    "fatigueControl": 1,
-    "exerciseStructure": 1
-  },
-  "structuredSummary": {
-    "identifiedGoal": "hypertrophy|strength|powerbuilding|fat_loss_maintenance|technique|recovery|unknown",
-    "effectiveSets": 0,
-    "mainStimulus": ["主要刺激"],
-    "keyRisks": ["风险"],
-    "nextFocus": "下次重点",
-    "libraryNote": "适合保存进训练库的结构化总结"
-  }
+  "trainingQuality": "训练质量与负荷评估",
+  "fatigueAndRisk": "疲劳与安全红线",
+  "nextSessionAdjustments": [
+    { "exercise": "动作名", "action": "increase | hold | reduce | swap", "prescription": "具体调整处方", "reason": "依据" }
+  ],
+  "nextFocus": "下次训练第一重点"
 }`,
-  },
-  {
-    role: 'user',
-    content: `单日训练数据：
-- 训练时长：${Math.round(data.session.durationSeconds / 60)} 分钟
-- 总容量：${Math.round(data.session.totalVolume)} kg
-- 完成率：${Math.round(data.session.completionRate * 100)}%
-${data.session.perceivedGoal ? `- 用户/系统标记目标：${data.session.perceivedGoal}` : '- 用户未明确标记训练目标，请根据动作结构、强度和容量识别目标'}
-${data.session.notes ? `- 训练备注：${data.session.notes}` : ''}
-
-本次动作与组：
-${data.exercises.map((exercise) => `${exercise.nameZh} (${exercise.nameEn}) [role=${exercise.role}${exercise.liftFamily ? `, family=${exercise.liftFamily}` : ''}${exercise.category ? `, category=${exercise.category}` : ''}]
-目标肌群：${exercise.muscleGroups?.join('、') || '未知'}
-${exercise.sets.map(formatSet).join('\n')}`).join('\n\n')}
-
-历史同类训练数据：
-${data.history && data.history.length > 0
-  ? data.history.map((item) => `${item.date} ${item.exerciseNameZh} (${item.exerciseNameEn})：最高 ${item.topWeight ?? '?'}kg × ${item.topReps ?? '?'}，平均RPE ${item.avgRpe ?? '?'}，完成 ${item.setsCompleted ?? '?'}/${item.setsTotal ?? '?'}${item.notes ? `，备注：${item.notes}` : ''}`).join('\n')
-  : '暂无历史数据，请使用通用力量训练原则保守判断。'}
-
-恢复/疼痛记录：
-${data.recovery
-  ? `睡眠：${data.recovery.sleepQuality ?? '未知'}；酸痛：${data.recovery.soreness ?? '未知'}；压力：${data.recovery.stress ?? '未知'}；疼痛/不适：${data.recovery.painNotes ?? '无记录'}`
-  : '暂无恢复和疼痛记录。'}`,
-  },
-];
+    },
+    {
+      role: 'user',
+      content: userContent,
+    },
+  ];
+};

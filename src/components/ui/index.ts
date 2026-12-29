@@ -6,6 +6,8 @@ export { TextField } from './TextField';
 export { NumberField } from './NumberField';
 export { GlassView } from './GlassView';
 export { GlassTabBar } from './GlassTabBar';
+export { NavIcon } from './NavIcons';
+export type { NavIconName, NavIconProps } from './NavIcons';
 export { GeminiBackdrop, GeminiGlassCard, GeminiSparkle } from './GeminiBackdrop';
 export { SafeAreaView, normalizeSafeAreaEdges } from './SafeAreaView';
 export {

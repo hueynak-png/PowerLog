@@ -237,7 +237,7 @@ export function BarbellPlateVisualizer({
     variant === 'island'
       ? {
           backgroundColor: theme.surface,
-          borderRadius: radius.island,
+          borderRadius: radius.xl,
           borderWidth: 1,
           borderColor: theme.borderLight,
           paddingHorizontal: spacing.md + 2,
@@ -257,11 +257,11 @@ export function BarbellPlateVisualizer({
         }
       : {
           backgroundColor: theme.surfaceMuted,
-          borderRadius: radius.well,
+          borderRadius: radius.md,
           borderWidth: 1,
           borderColor: theme.borderLight,
           paddingHorizontal: spacing.md,
-          paddingVertical: spacing.sm,
+          paddingVertical: compact ? spacing.xs + 3 : spacing.sm,
         };
 
   return (
@@ -306,7 +306,11 @@ export function BarbellPlateVisualizer({
         </View>
       )}
 
-      <Svg width="100%" height={compact ? 98 : 112} viewBox="0 0 320 112">
+      <Svg
+        width="100%"
+        height={compact ? (equipment === 'dumbbell' ? 68 : 78) : 112}
+        viewBox="0 0 320 112"
+      >
         <Defs>
           <LinearGradient id={shaftGradId} x1="0" y1="0" x2="0" y2="1">
             <Stop offset="0" stopColor={isDark ? '#AAB4C4' : '#EDF1F7'} />
@@ -406,7 +410,7 @@ export function BarbellPlateVisualizer({
               x={leftHeadX + (dbHeadW - 3) / 2}
               y={PLATE_CENTER_Y + 4.5}
               fontSize={12.5}
-              fontWeight="800"
+              fontWeight="700"
               fill="#FFFFFF"
               textAnchor="middle"
             >
@@ -445,7 +449,7 @@ export function BarbellPlateVisualizer({
               x={rightHeadX + (dbHeadW + 3) / 2}
               y={PLATE_CENTER_Y + 4.5}
               fontSize={12.5}
-              fontWeight="800"
+              fontWeight="700"
               fill="#FFFFFF"
               textAnchor="middle"
             >
@@ -488,7 +492,7 @@ export function BarbellPlateVisualizer({
                           x={px + p.width / 2}
                           y={py + ph / 2 + 2.5}
                           fontSize={6.5}
-                          fontWeight="800"
+                          fontWeight="700"
                           fill={p.textColor}
                           textAnchor="middle"
                         >
@@ -628,7 +632,7 @@ export function BarbellPlateVisualizer({
                 x={plate.x + plate.width / 2}
                 y={PLATE_CENTER_Y + 2.4}
                 fontSize={6.2}
-                fontWeight="800"
+                fontWeight="700"
                 fill={plate.textColor}
                 textAnchor="middle"
               >
@@ -720,7 +724,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   pill: {
-    borderRadius: 999,
+    borderRadius: radius.xs,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 8,
     paddingVertical: 2,

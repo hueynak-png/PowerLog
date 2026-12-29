@@ -1,13 +1,19 @@
 import { describe, expect, it } from '@jest/globals';
 
 import type { PowerLogDatabase } from '@/src/db/types';
+import { resolveProgramOptionPromptLabel } from '@/src/features/program/components/ProgramFormControls';
 import {
+  createPlannedSets,
+  deleteProgram,
   getDefaultScheduleOffsets,
+  getPlannedSets,
   markDateAsRestDayAndShift,
   rescheduleProgramDayCascade,
   rescheduleSingleProgramDay,
   scheduleProgramDays,
   scheduleProgramFromDate,
+  updatePlannedSetLoad,
+  updatePlannedSetRpe,
 } from '@/src/repositories/programRepository';
 
 const weeks = [
@@ -431,5 +437,450 @@ describe('rescheduleProgramDayCascade', () => {
     });
     expect(reschedules).toHaveLength(5);
     expect(reschedules.every((entry) => entry.operationType === 'cascade')).toBe(true);
+  });
+});
+
+// --- P0-2 regression support: planned_sets persistence ---
+
+interface MockPlannedSetRow {
+  id: string;
+  planned_exercise_id: string;
+  set_number: number;
+  set_label: string | null;
+  target_reps: number | null;
+  target_rep_range: string | null;
+  target_load: number | null;
+  target_rpe: number | null;
+  target_percent: number | null;
+  base_target_load: number | null;
+  adjustment_factor: number | null;
+  adjustment_reason: string | null;
+  adjustment_source: string | null;
+  adjustment_created_at: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string | null;
+}
+
+const makePlannedSetRow = (overrides: Partial<MockPlannedSetRow> = {}): MockPlannedSetRow => ({
+  id: 'set-1',
+  planned_exercise_id: 'exercise-1',
+  set_number: 1,
+  set_label: null,
+  target_reps: null,
+  target_rep_range: null,
+  target_load: null,
+  target_rpe: null,
+  target_percent: null,
+  base_target_load: null,
+  adjustment_factor: null,
+  adjustment_reason: null,
+  adjustment_source: null,
+  adjustment_created_at: null,
+  notes: null,
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: null,
+  ...overrides,
+});
+
+const toNullableNumberValue = (value: unknown): number | null =>
+  value == null ? null : Number(value);
+
+const toNullableStringValue = (value: unknown): string | null =>
+  value == null ? null : String(value);
+
+/**
+ * Extends the existing `makeProgramDb` helper with an in-memory `planned_sets`
+ * table so the P0-2 load/RPE adjustment writes can be round-tripped end to end.
+ */
+const makePlannedSetsDb = (initialRows: MockPlannedSetRow[] = []) => {
+  const base = makeProgramDb();
+  const sets = new Map<string, MockPlannedSetRow>();
+  for (const row of initialRows) sets.set(row.id, { ...row });
+
+  const parseAssignments = (sql: string): Array<{ column: string; token: string }> => {
+    const match = /\bSET\b([\s\S]*?)\bWHERE\b/i.exec(sql);
+    if (!match) return [];
+    return match[1]
+      .split(',')
+      .map((chunk) => chunk.trim())
+      .filter((chunk) => chunk.length > 0)
+      .map((chunk) => {
+        const separator = chunk.indexOf('=');
+        return {
+          column: chunk.slice(0, separator).trim(),
+          token: chunk.slice(separator + 1).trim(),
+        };
+      });
+  };
+
+  const db: PowerLogDatabase = {
+    ...base.db,
+    runAsync: async (sql, params = []) => {
+      if (sql.includes('INSERT INTO planned_sets')) {
+        const [
+          id,
+          plannedExerciseId,
+          setNumber,
+          setLabel,
+          targetReps,
+          targetRepRange,
+          targetLoad,
+          targetRpe,
+          targetPercent,
+          baseTargetLoad,
+          adjustmentFactor,
+          adjustmentReason,
+          adjustmentSource,
+          adjustmentCreatedAt,
+          notes,
+          createdAt,
+        ] = params;
+
+        sets.set(String(id), {
+          id: String(id),
+          planned_exercise_id: String(plannedExerciseId),
+          set_number: Number(setNumber),
+          set_label: toNullableStringValue(setLabel),
+          target_reps: toNullableNumberValue(targetReps),
+          target_rep_range: toNullableStringValue(targetRepRange),
+          target_load: toNullableNumberValue(targetLoad),
+          target_rpe: toNullableNumberValue(targetRpe),
+          target_percent: toNullableNumberValue(targetPercent),
+          base_target_load: toNullableNumberValue(baseTargetLoad),
+          adjustment_factor: toNullableNumberValue(adjustmentFactor),
+          adjustment_reason: toNullableStringValue(adjustmentReason),
+          adjustment_source: toNullableStringValue(adjustmentSource),
+          adjustment_created_at: toNullableStringValue(adjustmentCreatedAt),
+          notes: toNullableStringValue(notes),
+          created_at: String(createdAt ?? ''),
+          updated_at: null,
+        });
+
+        return { changes: 1, lastInsertRowId: 0 };
+      }
+
+      if (sql.includes('UPDATE planned_sets')) {
+        const assignments = parseAssignments(sql);
+        const setId = String(params[params.length - 1]);
+        const row = sets.get(setId);
+        if (row) {
+          let paramIndex = 0;
+          for (const assignment of assignments) {
+            const value =
+              assignment.token === '?'
+                ? params[paramIndex++]
+                : Number(assignment.token);
+            (row as unknown as Record<string, unknown>)[assignment.column] = value;
+          }
+        }
+        return { changes: row ? 1 : 0, lastInsertRowId: 0 };
+      }
+
+      return base.db.runAsync(sql, params);
+    },
+    getAllAsync: async <T>(sql: string, params: unknown[] = []): Promise<T[]> => {
+      if (sql.includes('FROM planned_sets')) {
+        const plannedExerciseId = String(params[0]);
+        return Array.from(sets.values())
+          .filter((row) => row.planned_exercise_id === plannedExerciseId)
+          .sort((a, b) => a.set_number - b.set_number) as unknown as T[];
+      }
+      return base.db.getAllAsync<T>(
+        sql,
+        params as Parameters<PowerLogDatabase['getAllAsync']>[1],
+      );
+    },
+  };
+
+  return { db, sets };
+};
+
+describe('createPlannedSets (P0-2)', () => {
+  it('persists load adjustment metadata and reads it back instead of writing NULL', async () => {
+    const { db, sets } = makePlannedSetsDb();
+
+    const created = await createPlannedSets(db, 'exercise-1', [
+      {
+        setNumber: 1,
+        setLabel: 'Top set',
+        targetReps: 5,
+        targetLoad: 90,
+        targetRpe: 8,
+        baseTargetLoad: 100,
+        adjustmentFactor: 0.9,
+        adjustmentReason: 'auto_deload',
+        adjustmentSource: 'auto',
+        adjustmentCreatedAt: '2026-03-01T08:00:00.000Z',
+        notes: 'p0-2 regression',
+      },
+    ]);
+
+    expect(created).toHaveLength(1);
+
+    const rawRow = sets.get(created[0].id);
+    expect(rawRow).toBeDefined();
+    expect(rawRow?.base_target_load).toBe(100);
+    expect(rawRow?.adjustment_factor).toBe(0.9);
+    expect(rawRow?.adjustment_reason).toBe('auto_deload');
+    expect(rawRow?.adjustment_source).toBe('auto');
+    expect(rawRow?.adjustment_created_at).toBe('2026-03-01T08:00:00.000Z');
+
+    const readBack = await getPlannedSets(db, 'exercise-1');
+    expect(readBack).toHaveLength(1);
+    expect(readBack[0]).toMatchObject({
+      id: created[0].id,
+      plannedExerciseId: 'exercise-1',
+      setNumber: 1,
+      setLabel: 'Top set',
+      targetReps: 5,
+      targetLoad: 90,
+      targetRpe: 8,
+      baseTargetLoad: 100,
+      adjustmentFactor: 0.9,
+      adjustmentReason: 'auto_deload',
+      adjustmentSource: 'auto',
+      adjustmentCreatedAt: '2026-03-01T08:00:00.000Z',
+      notes: 'p0-2 regression',
+    });
+  });
+});
+
+describe('updatePlannedSetLoad (P0-2)', () => {
+  it('updates target_load and target_rpe when the optional seventh argument is supplied', async () => {
+    const { db, sets } = makePlannedSetsDb();
+    const created = await createPlannedSets(db, 'exercise-1', [
+      {
+        setNumber: 1,
+        targetLoad: 100,
+        targetRpe: 8,
+        baseTargetLoad: 100,
+        adjustmentFactor: 1,
+      },
+    ]);
+
+    await updatePlannedSetLoad(db, created[0].id, 92.5, 0.925, 'auto_deload', 'auto', 7);
+
+    const rawRow = sets.get(created[0].id);
+    expect(rawRow?.target_load).toBe(92.5);
+    expect(rawRow?.target_rpe).toBe(7);
+    expect(rawRow?.base_target_load).toBe(100);
+    expect(rawRow?.adjustment_factor).toBe(0.925);
+    expect(rawRow?.adjustment_reason).toBe('auto_deload');
+    expect(rawRow?.adjustment_source).toBe('auto');
+    expect(rawRow?.adjustment_created_at).toEqual(expect.any(String));
+
+    const readBack = await getPlannedSets(db, 'exercise-1');
+    expect(readBack).toHaveLength(1);
+    expect(readBack[0]).toMatchObject({
+      id: created[0].id,
+      targetLoad: 92.5,
+      targetRpe: 7,
+      baseTargetLoad: 100,
+      adjustmentFactor: 0.925,
+      adjustmentReason: 'auto_deload',
+      adjustmentSource: 'auto',
+    });
+    expect(typeof readBack[0].adjustmentCreatedAt).toBe('string');
+  });
+
+  it('keeps the existing target_rpe when the optional seventh argument is omitted', async () => {
+    const { db, sets } = makePlannedSetsDb();
+    const created = await createPlannedSets(db, 'exercise-2', [
+      {
+        setNumber: 1,
+        targetLoad: 80,
+        targetRpe: 8.5,
+        baseTargetLoad: 80,
+        adjustmentFactor: 1,
+      },
+    ]);
+
+    await updatePlannedSetLoad(db, created[0].id, 76, 0.95, 'fatigue', 'manual');
+
+    const rawRow = sets.get(created[0].id);
+    expect(rawRow?.target_load).toBe(76);
+    expect(rawRow?.target_rpe).toBe(8.5);
+    expect(rawRow?.adjustment_factor).toBe(0.95);
+    expect(rawRow?.adjustment_reason).toBe('fatigue');
+    expect(rawRow?.adjustment_source).toBe('manual');
+  });
+});
+
+describe('updatePlannedSetRpe (P0-2)', () => {
+  it('updates target_rpe and adjustment metadata for a pure RPE set', async () => {
+    const { db, sets } = makePlannedSetsDb([
+      makePlannedSetRow({
+        id: 'set-rpe-1',
+        planned_exercise_id: 'exercise-rpe',
+        target_reps: 8,
+        target_rpe: 8,
+      }),
+    ]);
+
+    await updatePlannedSetRpe(db, 'set-rpe-1', 9, 'rpe_overload', 'manual');
+
+    const rawRow = sets.get('set-rpe-1');
+    expect(rawRow?.target_rpe).toBe(9);
+    expect(rawRow?.target_load).toBeNull();
+    expect(rawRow?.adjustment_factor).toBe(1);
+    expect(rawRow?.adjustment_reason).toBe('rpe_overload');
+    expect(rawRow?.adjustment_source).toBe('manual');
+    expect(rawRow?.adjustment_created_at).toEqual(expect.any(String));
+
+    const readBack = await getPlannedSets(db, 'exercise-rpe');
+    expect(readBack).toHaveLength(1);
+    expect(readBack[0]).toMatchObject({
+      id: 'set-rpe-1',
+      plannedExerciseId: 'exercise-rpe',
+      targetReps: 8,
+      targetRpe: 9,
+      adjustmentFactor: 1,
+      adjustmentReason: 'rpe_overload',
+      adjustmentSource: 'manual',
+    });
+    expect(readBack[0].targetLoad).toBeUndefined();
+    expect(typeof readBack[0].adjustmentCreatedAt).toBe('string');
+  });
+});
+
+// --- P1-5 regression support: program deletion cleanup & prompt labels ---
+
+const normalizeSql = (sql: string): string => sql.replace(/\s+/g, ' ').trim();
+
+describe('deleteProgram (P1-5)', () => {
+  it('deletes program_day_reschedules rows and nulls workout_sessions.program_day_id before removing the plan', async () => {
+    const executed: Array<{ sql: string; params: readonly unknown[] }> = [];
+
+    const db: PowerLogDatabase = {
+      execAsync: async () => {},
+      runAsync: async (sql, params = []) => {
+        executed.push({ sql, params });
+        return { changes: 1, lastInsertRowId: 0 };
+      },
+      getFirstAsync: async () => null,
+      getAllAsync: async <T>(): Promise<T[]> => [],
+      withBatchAsync: async <T>(fn: () => Promise<T>) => fn(),
+    };
+
+    await deleteProgram(db, 'imported-plan');
+
+    const statements = executed.map((entry) => ({
+      sql: normalizeSql(entry.sql),
+      params: entry.params,
+    }));
+
+    const findIndexBySql = (predicate: (sql: string) => boolean): number =>
+      statements.findIndex((entry) => predicate(entry.sql));
+
+    const rescheduleCleanupIndex = findIndexBySql((sql) =>
+      sql.startsWith('DELETE FROM program_day_reschedules'),
+    );
+    const sessionUnlinkIndex = findIndexBySql((sql) =>
+      sql.startsWith('UPDATE workout_sessions SET program_day_id = NULL'),
+    );
+    const daysDeleteIndex = findIndexBySql((sql) => sql.startsWith('DELETE FROM program_days WHERE'));
+    const programDeleteIndex = findIndexBySql((sql) => sql === 'DELETE FROM programs WHERE id = ?');
+
+    expect(rescheduleCleanupIndex).toBeGreaterThanOrEqual(0);
+    expect(sessionUnlinkIndex).toBeGreaterThanOrEqual(0);
+    expect(daysDeleteIndex).toBeGreaterThanOrEqual(0);
+    expect(programDeleteIndex).toBeGreaterThanOrEqual(0);
+
+    // Cleanup must happen before the plan rows (days/weeks/program) are removed,
+    // otherwise the referenced program_day_id rows would already be gone.
+    expect(rescheduleCleanupIndex).toBeLessThan(daysDeleteIndex);
+    expect(sessionUnlinkIndex).toBeLessThan(daysDeleteIndex);
+    expect(daysDeleteIndex).toBeLessThan(programDeleteIndex);
+
+    const rescheduleCleanup = statements.find((entry) =>
+      entry.sql.startsWith('DELETE FROM program_day_reschedules'),
+    );
+    const sessionUnlink = statements.find((entry) =>
+      entry.sql.startsWith('UPDATE workout_sessions SET program_day_id = NULL'),
+    );
+
+    expect(rescheduleCleanup?.sql).toContain('program_day_id IN');
+    expect(rescheduleCleanup?.sql).toContain('SELECT pd.id FROM program_days pd');
+    expect(rescheduleCleanup?.params).toEqual(['imported-plan']);
+
+    expect(sessionUnlink?.sql).toContain('SET program_day_id = NULL');
+    expect(sessionUnlink?.sql).toContain('program_day_id IN');
+    expect(sessionUnlink?.sql).toContain('SELECT pd.id FROM program_days pd');
+    expect(sessionUnlink?.params).toEqual(['imported-plan']);
+
+    // Every statement in the deletion path is scoped to the requested program id.
+    expect(
+      statements.every(
+        (entry) => entry.params.length > 0 && String(entry.params[0]) === 'imported-plan',
+      ),
+    ).toBe(true);
+  });
+
+  it('runs the full cleanup inside withBatchAsync when the database supports batching', async () => {
+    const executed: string[] = [];
+    let batchCalls = 0;
+
+    const db: PowerLogDatabase = {
+      execAsync: async () => {},
+      runAsync: async (sql) => {
+        executed.push(normalizeSql(sql));
+        return { changes: 1, lastInsertRowId: 0 };
+      },
+      getFirstAsync: async () => null,
+      getAllAsync: async <T>(): Promise<T[]> => [],
+      withBatchAsync: async <T>(fn: () => Promise<T>) => {
+        batchCalls += 1;
+        return fn();
+      },
+    };
+
+    await deleteProgram(db, 'imported-plan');
+
+    expect(batchCalls).toBe(1);
+    expect(executed.some((sql) => sql.startsWith('DELETE FROM program_day_reschedules'))).toBe(true);
+    expect(
+      executed.some((sql) => sql.startsWith('UPDATE workout_sessions SET program_day_id = NULL')),
+    ).toBe(true);
+  });
+});
+
+describe('resolveProgramOptionPromptLabel (P1-5)', () => {
+  const mappedKeys = [
+    'programOpts.equipFullGym',
+    'programOpts.limitLowerBack',
+    'programOpts.weakBenchLockout',
+  ];
+
+  it('translates programOpts keys into natural-language English descriptions without the raw prefix', () => {
+    const labels = mappedKeys.map((key) => resolveProgramOptionPromptLabel(key));
+
+    for (let index = 0; index < mappedKeys.length; index += 1) {
+      const key = mappedKeys[index];
+      const label = labels[index];
+
+      expect(typeof label).toBe('string');
+      expect(label.trim().length).toBeGreaterThan(0);
+      expect(label).not.toBe(key);
+      expect(label).not.toContain('programOpts.');
+      // A natural-language English description (printable ASCII, contains letters).
+      expect(label).toMatch(/^[\x20-\x7E]+$/);
+      expect(label).toMatch(/[A-Za-z]/);
+    }
+
+    // Each option resolves to its own human description.
+    expect(new Set(labels).size).toBe(mappedKeys.length);
+    expect(resolveProgramOptionPromptLabel('programOpts.equipFullGym')).not.toBe(
+      resolveProgramOptionPromptLabel('programOpts.limitLowerBack'),
+    );
+  });
+
+  it('returns custom free text unchanged', () => {
+    const custom = 'Only a barbell and a bench at home';
+
+    expect(resolveProgramOptionPromptLabel(custom)).toBe(custom);
+    expect(resolveProgramOptionPromptLabel('Avoid heavy singles on Fridays')).toBe(
+      'Avoid heavy singles on Fridays',
+    );
   });
 });

@@ -15,7 +15,9 @@ import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
 import { ExerciseMediaThumb } from '@/src/components/workout/ExerciseMediaPreview';
 import type { Exercise } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
+import { confirmAction } from '@/src/lib/alert';
 import { getAllExercises } from '@/src/repositories/exerciseRepository';
+import { matchBlacklistedExercise } from '@/src/services/athleteCoachContextService';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useThemeColors } from '@/src/theme/colors';
 import type { ColorPalette } from '@/src/theme/colors';
@@ -255,16 +257,43 @@ export function ExercisePickerModal({
                       ? exercise.nameZh
                       : null;
                   const isSelected = selectedId === exercise.id;
+                  const blacklistMatch = matchBlacklistedExercise(exercise);
+                  const alternativesText =
+                    blacklistMatch.suggestedWhitelist.length > 0
+                      ? blacklistMatch.suggestedWhitelist.join(isZh ? '、' : ', ')
+                      : isZh
+                        ? '白名单动作'
+                        : 'whitelist alternatives';
 
                   return (
                     <Pressable
                       key={exercise.id}
-                      onPress={() => void handleSelect(exercise.id)}
+                      onPress={() => {
+                        if (blacklistMatch.isBlacklisted) {
+                          confirmAction(
+                            t('workout.blacklistConfirmTitle', {
+                              defaultValue: isZh ? '黑名单动作提醒' : 'Blacklisted Exercise Warning',
+                            }),
+                            t('workout.blacklistConfirmMessage', {
+                              name: primaryName,
+                              rule: blacklistMatch.matchedRule ?? '',
+                              alternatives: alternativesText,
+                              defaultValue: isZh
+                                ? `「${primaryName}」命中你的伤病黑名单（${blacklistMatch.matchedRule ?? ''}）。推荐白名单替代：${alternativesText}。仍要添加到本次训练吗？`
+                                : `"${primaryName}" matches your injury blacklist (${blacklistMatch.matchedRule ?? ''}). Suggested alternatives: ${alternativesText}. Add anyway?`,
+                            }),
+                            () => handleSelect(exercise.id),
+                          );
+                          return;
+                        }
+                        void handleSelect(exercise.id);
+                      }}
                       disabled={Boolean(selectedId)}
                       accessibilityRole="button"
                       accessibilityLabel={primaryName}
                       style={({ pressed }) => [
                         styles.item,
+                        blacklistMatch.isBlacklisted && styles.itemBlacklisted,
                         isSelected && styles.itemSelected,
                         pressed && styles.itemPressed,
                       ]}
@@ -278,12 +307,40 @@ export function ExercisePickerModal({
                       </View>
 
                       <View style={styles.itemText}>
-                        <Text style={styles.name} numberOfLines={1}>
-                          {primaryName}
-                        </Text>
+                        <View style={styles.nameRow}>
+                          <Text style={styles.name} numberOfLines={1}>
+                            {primaryName}
+                          </Text>
+                          {blacklistMatch.isBlacklisted ? (
+                            <View style={styles.blacklistBadge}>
+                              <Text style={styles.blacklistBadgeText}>
+                                {t('workout.blacklistBadge', {
+                                  defaultValue: isZh ? '黑名单' : 'Banned',
+                                })}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
                         {secondaryName ? (
                           <Text style={styles.subtitle} numberOfLines={1}>
                             {secondaryName}
+                          </Text>
+                        ) : null}
+                        {blacklistMatch.isBlacklisted ? (
+                          <Text style={styles.blacklistHint} numberOfLines={2}>
+                            {blacklistMatch.suggestedWhitelist.length > 0
+                              ? t('workout.blacklistWhitelistHint', {
+                                  alternatives: alternativesText,
+                                  defaultValue: isZh
+                                    ? `建议替代：${alternativesText}`
+                                    : `Suggested alternatives: ${alternativesText}`,
+                                })
+                              : t('workout.blacklistWarning', {
+                                  rule: blacklistMatch.matchedRule ?? '',
+                                  defaultValue: isZh
+                                    ? `SSOT 黑名单动作（匹配：${blacklistMatch.matchedRule ?? ''}）`
+                                    : `Blacklisted (${blacklistMatch.matchedRule ?? ''})`,
+                                })}
                           </Text>
                         ) : null}
                       </View>
@@ -409,6 +466,9 @@ const createStyles = (theme: ColorPalette) =>
     itemSelected: {
       backgroundColor: theme.primarySoft,
     },
+    itemBlacklisted: {
+      backgroundColor: theme.dangerSoft,
+    },
     itemPressed: {
       backgroundColor: theme.surfacePressed,
     },
@@ -422,15 +482,43 @@ const createStyles = (theme: ColorPalette) =>
       flex: 1,
       minWidth: 0,
     },
+    nameRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      minWidth: 0,
+    },
     name: {
       ...typography.callout,
       color: theme.textPrimary,
       fontWeight: '600',
+      flexShrink: 1,
+    },
+    blacklistBadge: {
+      borderRadius: radius.sm,
+      backgroundColor: theme.dangerSoft,
+      borderWidth: 1,
+      borderColor: theme.dangerBorder,
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      flexShrink: 0,
+    },
+    blacklistBadgeText: {
+      ...typography.caption,
+      fontSize: 10,
+      color: theme.danger,
+      fontWeight: '800',
     },
     subtitle: {
       ...typography.footnote,
       color: theme.textSecondary,
       marginTop: 2,
+    },
+    blacklistHint: {
+      ...typography.caption,
+      color: theme.danger,
+      marginTop: 3,
+      lineHeight: 16,
     },
     roleTag: {
       ...typography.caption,

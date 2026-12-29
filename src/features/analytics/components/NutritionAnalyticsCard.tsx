@@ -8,13 +8,15 @@ import {
   type ViewStyle,
 } from 'react-native';
 
+import { useTranslation } from 'react-i18next';
 import { LineChart } from '@/src/components/charts/LineChart';
 import { SegmentedSlider } from '@/src/components/ui';
 import type { NutritionEntry, Profile } from '@/src/domain/types';
 import { formatLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import {
-  resolveNutritionTargets,
+  computeNutritionAdherenceDetails,
+  resolveFullMacroTargets,
   summarizeNutritionPeriod,
 } from '@/src/lib/nutrition';
 import { useThemeColors } from '@/src/theme/colors';
@@ -94,12 +96,13 @@ export function NutritionAnalyticsCard({
   cardStyle,
 }: NutritionAnalyticsCardProps) {
   const theme = useThemeColors();
+  const { t } = useTranslation();
   const [windowKey, setWindowKey] = React.useState<WindowKey>('14');
   const windowDays = Number(windowKey);
   const [metric, setMetric] = React.useState<NutritionMetric>('protein');
 
-  const targets = React.useMemo(
-    () => resolveNutritionTargets(profile, latestBodyweightKg ?? null),
+  const fullTargets = React.useMemo(
+    () => resolveFullMacroTargets(profile, latestBodyweightKg ?? null),
     [profile, latestBodyweightKg],
   );
 
@@ -127,8 +130,13 @@ export function NutritionAnalyticsCard({
   );
 
   const summary = React.useMemo(
-    () => summarizeNutritionPeriod(windowEntries, targets, windowDays),
-    [windowEntries, targets, windowDays],
+    () => summarizeNutritionPeriod(windowEntries, fullTargets, windowDays),
+    [windowEntries, fullTargets, windowDays],
+  );
+
+  const adherence = React.useMemo(
+    () => computeNutritionAdherenceDetails(summary, fullTargets.fatFloorGrams),
+    [summary, fullTargets.fatFloorGrams],
   );
 
   const bodyweightDelta = React.useMemo<number | null>(() => {
@@ -170,11 +178,11 @@ export function NutritionAnalyticsCard({
   const chartTitle =
     metric === 'protein'
       ? isZh
-        ? `每日蛋白质 · 目标 ${targets.proteinTarget}g`
-        : `Daily Protein · Target ${targets.proteinTarget}g`
+        ? `每日蛋白质 · 目标 ${fullTargets.proteinTarget}g`
+        : `Daily Protein · Target ${fullTargets.proteinTarget}g`
       : isZh
-        ? `每日热量 · 目标 ${targets.calorieTarget} kcal`
-        : `Daily Calories · Target ${targets.calorieTarget} kcal`;
+        ? `每日热量 · 目标 ${fullTargets.calorieTarget} kcal`
+        : `Daily Calories · Target ${fullTargets.calorieTarget} kcal`;
 
   const emptyMessage = isZh
     ? `近 ${windowDays} 天暂无饮食宏量记录，可在首页「今日营养」快速记录`
@@ -184,6 +192,11 @@ export function NutritionAnalyticsCard({
   const avgCaloriesValue = summary.avgCalories != null ? `${summary.avgCalories} kcal` : '—';
   const adherenceValue =
     summary.proteinAdherenceRate != null ? `${summary.proteinAdherenceRate}%` : '—';
+  const coverageLabel = t('nutrition.loggingCoverage', {
+    defaultValue: isZh ? '记录覆盖率' : 'Logging Coverage',
+  });
+  const coveragePctText =
+    adherence.loggingCoverageRate != null ? `${adherence.loggingCoverageRate}%` : '—';
 
   return (
     <View
@@ -209,15 +222,15 @@ export function NutritionAnalyticsCard({
         <MetricTile
           label={isZh ? '日均蛋白' : 'Avg Protein'}
           value={avgProteinValue}
-          sub={isZh ? `目标 ${targets.proteinTarget}g` : `Target ${targets.proteinTarget}g`}
+          sub={isZh ? `目标 ${fullTargets.proteinTarget}g` : `Target ${fullTargets.proteinTarget}g`}
         />
         <MetricTile
           label={isZh ? '蛋白达标率' : 'Protein Adherence'}
           value={adherenceValue}
           sub={
             isZh
-              ? `${summary.proteinGoalDays}/${summary.macroLoggedDays} 天达标`
-              : `${summary.proteinGoalDays}/${summary.macroLoggedDays} days on target`
+              ? `${summary.proteinGoalDays}/${summary.macroLoggedDays} 天 · 覆盖 ${summary.macroLoggedDays}/${summary.totalDays} (${coveragePctText})`
+              : `${summary.proteinGoalDays}/${summary.macroLoggedDays} hit · ${summary.macroLoggedDays}/${summary.totalDays}d (${coveragePctText})`
           }
         />
       </View>
@@ -226,13 +239,71 @@ export function NutritionAnalyticsCard({
         <MetricTile
           label={isZh ? '日均热量' : 'Avg Calories'}
           value={avgCaloriesValue}
-          sub={isZh ? `目标 ${targets.calorieTarget} kcal` : `Target ${targets.calorieTarget} kcal`}
+          sub={
+            isZh
+              ? `目标 ${fullTargets.calorieTarget} kcal`
+              : `Target ${fullTargets.calorieTarget} kcal`
+          }
         />
         <MetricTile
           label={isZh ? '同期体重变化' : 'Weight Change'}
           value={bodyweightDeltaLabel}
           sub={isZh ? `${windowDays}天趋势` : `${windowDays}-day trend`}
         />
+      </View>
+
+      <View style={styles.coverageMetaWrap}>
+        <View
+          style={[
+            styles.coverageRow,
+            { backgroundColor: theme.surfaceSecondary, borderColor: theme.borderLight },
+          ]}
+        >
+          <Text style={[styles.coverageLabel, { color: theme.textSecondary }]}>
+            {coverageLabel}
+          </Text>
+          <Text style={[styles.coverageValue, { color: theme.textPrimary }]}>
+            {`${summary.macroLoggedDays}/${summary.totalDays}${isZh ? ' 天' : 'd'} · ${coveragePctText}`}
+          </Text>
+        </View>
+
+        {adherence.isLowCoverageWarning ? (
+          <View
+            style={[
+              styles.warningLine,
+              { backgroundColor: theme.warningSoft, borderColor: theme.warningBorder },
+            ]}
+          >
+            <Text style={[styles.warningText, { color: theme.warning }]}>
+              {t('nutrition.lowCoverageHint', {
+                logged: summary.macroLoggedDays,
+                total: summary.totalDays,
+                defaultValue: isZh
+                  ? `本周仅记录 ${summary.macroLoggedDays}/${summary.totalDays} 天，达标率仅供参考`
+                  : `Only ${summary.macroLoggedDays}/${summary.totalDays} days logged — adherence may not reflect full week`,
+              })}
+            </Text>
+          </View>
+        ) : null}
+
+        {adherence.fatFloorViolationDays > 0 ? (
+          <View
+            style={[
+              styles.warningLine,
+              { backgroundColor: theme.warningSoft, borderColor: theme.warningBorder },
+            ]}
+          >
+            <Text style={[styles.warningText, { color: theme.warning }]}>
+              {t('nutrition.fatFloorWarning', {
+                days: adherence.fatFloorViolationDays,
+                floor: fullTargets.fatFloorGrams,
+                defaultValue: isZh
+                  ? `有 ${adherence.fatFloorViolationDays} 天脂肪低于生理底线（${fullTargets.fatFloorGrams}g）`
+                  : `Fat fell below physiological floor (${fullTargets.fatFloorGrams}g) on ${adherence.fatFloorViolationDays} day(s)`,
+              })}
+            </Text>
+          </View>
+        ) : null}
       </View>
 
       <View style={styles.toggleRow}>
@@ -299,7 +370,7 @@ export function NutritionAnalyticsCard({
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: radius.bento,
+    borderRadius: radius.lg,
     borderWidth: 1,
     padding: spacing.lg,
     shadowOffset: { width: 0, height: 8 },
@@ -328,7 +399,7 @@ const styles = StyleSheet.create({
   tileValue: {
     fontSize: 20,
     lineHeight: 26,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: -0.3,
     fontVariant: ['tabular-nums'],
     marginTop: 2,
@@ -340,6 +411,40 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     marginTop: 2,
   },
+  coverageMetaWrap: {
+    gap: spacing.xs + 2,
+    marginBottom: spacing.sm,
+  },
+  coverageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 3,
+  },
+  coverageLabel: {
+    ...typography.caption,
+    fontWeight: '600',
+  },
+  coverageValue: {
+    ...typography.caption,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  warningLine: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 2,
+  },
+  warningText: {
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '600',
+  },
   toggleRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -349,7 +454,7 @@ const styles = StyleSheet.create({
   toggleTrack: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: radius.full,
+    borderRadius: radius.md,
     borderWidth: 1,
     padding: 3,
     gap: 3,
@@ -357,7 +462,7 @@ const styles = StyleSheet.create({
   togglePill: {
     paddingHorizontal: spacing.md,
     paddingVertical: 6,
-    borderRadius: radius.full,
+    borderRadius: radius.sm,
     borderWidth: 1,
     borderColor: 'transparent',
   },

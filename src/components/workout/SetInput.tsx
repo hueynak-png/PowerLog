@@ -16,6 +16,12 @@ import { MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
 import { spacing } from '@/src/theme/spacing';
 import { radius } from '@/src/theme/radius';
 
+export interface SetInputPendingUpdates {
+  actualWeight?: number | null;
+  actualReps?: number | null;
+  actualRpe?: number | null;
+}
+
 export interface SetInputProps {
   setNumber: number;
   setLabel?: string;
@@ -31,6 +37,7 @@ export interface SetInputProps {
   completed: boolean;
   isWarmup?: boolean;
   onUpdate: (field: string, value: number | null | boolean) => void;
+  onCommitCompletion?: (nextCompleted: boolean, pendingUpdates: SetInputPendingUpdates) => void;
   rpeRequired?: boolean;
   isSpotlight?: boolean;
   onFocusSet?: () => void;
@@ -53,6 +60,7 @@ export function SetInput({
   completed,
   isWarmup,
   onUpdate,
+  onCommitCompletion,
   rpeRequired,
   isSpotlight = false,
   onFocusSet,
@@ -74,6 +82,9 @@ export function SetInput({
   const weightRef = useRef<TextInput>(null);
   const repsRef = useRef<TextInput>(null);
   const rpeRef = useRef<TextInput>(null);
+  const weightDirtyRef = useRef(false);
+  const repsDirtyRef = useRef(false);
+  const rpeDirtyRef = useRef(false);
   const prevCompletedRef = useRef(completed);
   const checkScale = useRef(new Animated.Value(1)).current;
 
@@ -107,11 +118,15 @@ export function SetInput({
   // input like "7." is never stripped while typing.
   useEffect(() => {
     if (weightText === '' || weightText === '.') {
-      if (actualWeight != null) setWeightText(String(actualWeight));
+      if (actualWeight != null) {
+        setWeightText(String(actualWeight));
+        weightDirtyRef.current = false;
+      }
     } else {
       const parsed = Number(weightText);
       if (!Number.isFinite(parsed) || parsed !== actualWeight) {
         setWeightText(actualWeight != null ? String(actualWeight) : '');
+        weightDirtyRef.current = false;
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -119,11 +134,15 @@ export function SetInput({
 
   useEffect(() => {
     if (repsText === '') {
-      if (actualReps != null) setRepsText(String(actualReps));
+      if (actualReps != null) {
+        setRepsText(String(actualReps));
+        repsDirtyRef.current = false;
+      }
     } else {
       const parsed = parseInt(repsText, 10);
       if (!Number.isFinite(parsed) || parsed !== actualReps) {
         setRepsText(actualReps != null ? String(actualReps) : '');
+        repsDirtyRef.current = false;
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -131,22 +150,28 @@ export function SetInput({
 
   useEffect(() => {
     if (rpeText === '') {
-      if (actualRpe != null) setRpeText(String(actualRpe));
+      if (actualRpe != null) {
+        setRpeText(String(actualRpe));
+        rpeDirtyRef.current = false;
+      }
     } else {
       const parsed = Number(rpeText);
       if (!Number.isFinite(parsed) || parsed !== actualRpe) {
         setRpeText(actualRpe != null ? String(actualRpe) : '');
+        rpeDirtyRef.current = false;
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actualRpe]);
 
   const handleWeightText = (text: string) => {
+    weightDirtyRef.current = true;
     if (!/^\d*\.?\d*$/.test(text)) return;
     setWeightText(text);
   };
 
   const commitWeight = () => {
+    weightDirtyRef.current = false;
     if (weightText === '' || weightText === '.') {
       onUpdate('actualWeight', null);
       setWeightText('');
@@ -163,6 +188,7 @@ export function SetInput({
   };
 
   const handleRepsText = (text: string) => {
+    repsDirtyRef.current = true;
     if (!/^\d*$/.test(text)) return;
     setRepsText(text);
     if (text === '') {
@@ -174,6 +200,7 @@ export function SetInput({
   };
 
   const commitReps = () => {
+    repsDirtyRef.current = false;
     if (repsText === '') {
       onUpdate('actualReps', null);
       setRepsText('');
@@ -190,6 +217,7 @@ export function SetInput({
   };
 
   const handleRpeText = (text: string) => {
+    rpeDirtyRef.current = true;
     if (!/^\d*\.?\d*$/.test(text)) return;
     setRpeText(text);
     if (text === '') {
@@ -203,6 +231,7 @@ export function SetInput({
   };
 
   const commitRpe = () => {
+    rpeDirtyRef.current = false;
     if (rpeText === '' || rpeText === '.') {
       onUpdate('actualRpe', null);
       setRpeText('');
@@ -225,6 +254,89 @@ export function SetInput({
     commitWeight();
     commitReps();
     commitRpe();
+  };
+
+  // Collect all pending (unblurred) input values in one pass, mirroring the
+  // parsing / clamping / display-text normalization of commitWeight,
+  // commitReps and commitRpe — but WITHOUT firing three separate onUpdate
+  // calls. Only dirty fields are included so untouched inputs can't overwrite
+  // externally-set values. Used by the atomic completion path.
+  const collectPendingUpdates = (): SetInputPendingUpdates => {
+    const pendingUpdates: SetInputPendingUpdates = {};
+
+    if (weightDirtyRef.current) {
+      let nextWeight: number | null;
+      if (weightText === '' || weightText === '.') {
+        nextWeight = null;
+        setWeightText('');
+      } else {
+        const n = Number(weightText);
+        if (Number.isFinite(n)) {
+          nextWeight = n;
+          setWeightText(String(n));
+        } else {
+          nextWeight = null;
+          setWeightText('');
+        }
+      }
+      weightDirtyRef.current = false;
+      pendingUpdates.actualWeight = nextWeight;
+    }
+
+    if (repsDirtyRef.current) {
+      let nextReps: number | null;
+      if (repsText === '') {
+        nextReps = null;
+        setRepsText('');
+      } else {
+        const n = parseInt(repsText, 10);
+        if (Number.isFinite(n) && n > 0) {
+          nextReps = n;
+          setRepsText(String(n));
+        } else {
+          nextReps = null;
+          setRepsText('');
+        }
+      }
+      repsDirtyRef.current = false;
+      pendingUpdates.actualReps = nextReps;
+    }
+
+    if (rpeDirtyRef.current) {
+      let nextRpe: number | null;
+      if (rpeText === '' || rpeText === '.') {
+        nextRpe = null;
+        setRpeText('');
+      } else {
+        const n = Number(rpeText);
+        if (Number.isFinite(n)) {
+          const clamped = Math.min(10, Math.max(1, Math.round(n * 2) / 2));
+          nextRpe = clamped;
+          setRpeText(String(clamped));
+        } else {
+          nextRpe = null;
+          setRpeText('');
+        }
+      }
+      rpeDirtyRef.current = false;
+      pendingUpdates.actualRpe = nextRpe;
+    }
+
+    return pendingUpdates;
+  };
+
+  // Single completion toggle path shared by the check button and the
+  // spotlight footer's "complete set" button. When the parent opts into the
+  // atomic path (onCommitCompletion), pending inputs are handed over in one
+  // payload instead of racing with a separate `completed` write.
+  const handleToggleComplete = () => {
+    if (onCommitCompletion) {
+      const pendingUpdates = collectPendingUpdates();
+      onCommitCompletion(!completed, pendingUpdates);
+      return;
+    }
+    flushPendingInputs();
+    onUpdate('completed', !completed);
   };
 
   // Build compact planned summary: e.g. "3 次 · 105kg · RPE 5.5 · film"
@@ -398,10 +510,7 @@ export function SetInput({
 
         <Pressable
           style={styles.completeButton}
-          onPress={() => {
-            flushPendingInputs();
-            onUpdate('completed', !completed);
-          }}
+          onPress={handleToggleComplete}
           accessibilityRole="checkbox"
           accessibilityState={{ checked: completed }}
           accessibilityLabel={
@@ -481,7 +590,7 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     spotlightIsland: {
       width: '100%',
       alignSelf: 'stretch',
-      borderRadius: radius.bento,
+      borderRadius: radius.lg,
       borderWidth: 1,
       borderColor: theme.borderLight,
       backgroundColor: theme.surface,
@@ -519,7 +628,7 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     spotlightDot: {
       width: 6,
       height: 6,
-      borderRadius: 3,
+      borderRadius: radius.full,
       backgroundColor: theme.primary,
     },
     plannedSummary: {
@@ -541,7 +650,7 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       backgroundColor: theme.warningSoft,
       borderWidth: 1,
       borderColor: theme.warningBorder,
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       paddingHorizontal: 7,
       paddingVertical: 1,
       overflow: 'hidden',
@@ -553,13 +662,14 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     setLabelCol: {
       minWidth: 28,
+      minHeight: 44,
       flexShrink: 0,
       alignItems: 'center',
       justifyContent: 'center',
     },
     setLabel: {
       fontSize: 13,
-      fontWeight: '800',
+      fontWeight: '600',
       fontVariant: ['tabular-nums'],
       color: theme.textSecondary,
     },
@@ -571,8 +681,8 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     input: {
       minWidth: 0,
-      minHeight: 40,
-      fontSize: 15,
+      minHeight: 44,
+      fontSize: 16,
       fontWeight: '700',
       fontVariant: ['tabular-nums'],
       textAlign: 'center',
@@ -581,11 +691,11 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.borderLight,
-      borderRadius: radius.full,
+      borderRadius: radius.md,
       paddingVertical: 0,
     },
     spotlightInput: {
-      minHeight: 42,
+      minHeight: 44,
       fontSize: 16,
       borderColor: isDark ? theme.border : theme.borderLight,
     },
@@ -619,7 +729,7 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     checkCircle: {
       width: 36,
       height: 36,
-      borderRadius: 18,
+      borderRadius: radius.full,
       borderWidth: 2,
       alignItems: 'center',
       justifyContent: 'center',
@@ -627,7 +737,7 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     checkGlyph: {
       color: '#FFFFFF',
       fontSize: 17,
-      fontWeight: '800',
+      fontWeight: '700',
       lineHeight: 19,
     },
     spotlightFooterWrap: {

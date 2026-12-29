@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --local-upstream localhost:8787 --upstream-protocol http --var ENVIRONMENT:development --var LOCAL_DEV_EMAIL:hueynak@gmail.com",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit"
   },

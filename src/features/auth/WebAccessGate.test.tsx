@@ -1,26 +1,70 @@
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { Platform, Text } from 'react-native';
 
 import { useAuthStore } from '@/src/stores/useAuthStore';
 
 let WebAccessGate: typeof import('./WebAccessGate').WebAccessGate;
+let clearCachedAccessSession: typeof import('./WebAccessGate').clearCachedAccessSession;
+let getReauthTargetUrl: typeof import('./WebAccessGate').getReauthTargetUrl;
 
 const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: { 'content-type': 'application/json' },
 });
 
+const createMockStorage = () => {
+  const store = new Map<string, string>();
+  return {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => { store.set(key, String(value)); },
+    removeItem: (key: string) => { store.delete(key); },
+    clear: () => { store.clear(); },
+    key: (index: number) => Array.from(store.keys())[index] ?? null,
+    get length() { return store.size; },
+  };
+};
+
 describe('WebAccessGate (Cloudflare Access)', () => {
   const originalFetch = global.fetch;
   const originalPlatformOS = Platform.OS;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+
+  let storageMock: ReturnType<typeof createMockStorage>;
+  let windowListeners: Map<string, Set<() => void>>;
 
   beforeAll(() => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
-    WebAccessGate = require('./WebAccessGate').WebAccessGate;
+    const mod = require('./WebAccessGate') as typeof import('./WebAccessGate');
+    WebAccessGate = mod.WebAccessGate;
+    clearCachedAccessSession = mod.clearCachedAccessSession;
+    getReauthTargetUrl = mod.getReauthTargetUrl;
   });
 
   beforeEach(() => {
+    storageMock = createMockStorage();
+    windowListeners = new Map();
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        ...(typeof originalWindow === 'object' && originalWindow ? originalWindow : {}),
+        localStorage: storageMock,
+        addEventListener: jest.fn((event: string, listener: () => void) => {
+          const set = windowListeners.get(event) ?? new Set();
+          set.add(listener);
+          windowListeners.set(event, set);
+        }),
+        removeEventListener: jest.fn((event: string, listener: () => void) => {
+          windowListeners.get(event)?.delete(listener);
+        }),
+      },
+    });
+    clearCachedAccessSession();
     useAuthStore.getState().clearAuthSession();
+  });
+
+  afterEach(() => {
+    clearCachedAccessSession();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
   });
 
   afterAll(() => {
@@ -117,5 +161,135 @@ describe('WebAccessGate (Cloudflare Access)', () => {
     fireEvent.press(screen.getByRole('button', { name: '重新检查' }));
 
     await waitFor(() => expect(screen.getByText('Unlocked application')).toBeTruthy());
+  });
+
+  it('unlocks with cached session on network failure, shows offline banner, and auto-reverifies on online event', async () => {
+    storageMock.setItem(
+      'ironbase:cached-access-session:v1',
+      JSON.stringify({
+        userId: 'cached-user-1',
+        email: 'cached@example.com',
+        role: 'owner',
+        verifiedAt: Date.now(),
+      }),
+    );
+
+    global.fetch = jest.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          authenticated: true,
+          userId: 'cached-user-1',
+          email: 'cached@example.com',
+          role: 'owner',
+        }),
+      );
+
+    const screen = render(
+      <WebAccessGate>
+        <Text>Unlocked application</Text>
+      </WebAccessGate>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Unlocked application')).toBeTruthy();
+      expect(screen.getByTestId('offline-access-banner')).toBeTruthy();
+      expect(screen.getByText('离线模式 · 使用本地数据')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '重新验证' })).toBeTruthy();
+    });
+
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: true,
+      isOfflineSession: true,
+      userId: 'cached-user-1',
+      email: 'cached@example.com',
+      role: 'owner',
+    });
+
+    const onlineHandlers = Array.from(windowListeners.get('online') ?? []);
+    expect(onlineHandlers.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      onlineHandlers.forEach((handler) => handler());
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('offline-access-banner')).toBeNull();
+      expect(screen.getByText('Unlocked application')).toBeTruthy();
+    });
+
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: true,
+      isOfflineSession: false,
+      userId: 'cached-user-1',
+      email: 'cached@example.com',
+      role: 'owner',
+    });
+  });
+
+  it('revokes offline access and locks back to gate if background re-verify returns forbidden_email', async () => {
+    storageMock.setItem(
+      'ironbase:cached-access-session:v1',
+      JSON.stringify({
+        userId: 'cached-user-2',
+        email: 'revoked@example.com',
+        role: 'member',
+        verifiedAt: Date.now(),
+      }),
+    );
+
+    global.fetch = jest.fn()
+      .mockRejectedValueOnce(new TypeError('Network down'))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          authenticated: false,
+          reason: 'forbidden_email',
+        }),
+      );
+
+    const screen = render(
+      <WebAccessGate>
+        <Text>Unlocked application</Text>
+      </WebAccessGate>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('offline-access-banner')).toBeTruthy();
+      expect(screen.getByText('Unlocked application')).toBeTruthy();
+    });
+
+    const onlineHandlers = Array.from(windowListeners.get('online') ?? []);
+    expect(onlineHandlers.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      onlineHandlers.forEach((handler) => handler());
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Unlocked application')).toBeNull();
+      expect(screen.getByText('当前登录账号暂无访问权限，请切换已授权账号或联系管理员开通。')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '切换 Cloudflare 账号' })).toBeTruthy();
+    });
+
+    expect(storageMock.getItem('ironbase:cached-access-session:v1')).toBeNull();
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: false,
+      isOfflineSession: false,
+      userId: null,
+    });
+  });
+
+  it('preserves deep-link path, query, and hash in getReauthTargetUrl', () => {
+    expect(
+      getReauthTargetUrl({
+        pathname: '/workout/session',
+        search: '?dayId=42&week=3',
+        hash: '#set-2',
+      }),
+    ).toBe('/workout/session?dayId=42&week=3#set-2');
+
+    expect(getReauthTargetUrl({ pathname: '', search: '', hash: '' })).toBe('/');
+    expect(getReauthTargetUrl({ pathname: '//evil.example.com', search: '', hash: '' })).toBe('/');
+    expect(getReauthTargetUrl(null)).toBe('/');
   });
 });

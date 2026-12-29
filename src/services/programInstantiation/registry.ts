@@ -12,6 +12,11 @@ export const resolveStrategy = (templateKey: string): ProgramInstantiationStrate
       return strategy;
     }
   }
+  for (const strategy of strategies.values()) {
+    if (strategy.supportedTemplateKeys.includes('*')) {
+      return strategy;
+    }
+  }
   return null;
 };
 

@@ -3,17 +3,203 @@ import initSqlJs, { type Database } from 'sql.js';
 import { getActiveUserId, isOwnerUser, scopedStorageKey } from '@/src/lib/storageNamespace';
 
 import { runMigrations } from './migrations';
-import { notifyDatabasePersisted } from './persistenceEvents';
+import { notifyDatabasePersisted, registerActiveDatabaseGetter } from './persistenceEvents';
 import type { PowerLogDatabase } from './types';
 
 const LEGACY_DB_STORAGE_KEY = 'powerlog-db';
 const LEGACY_BACKUP_KEY_PREFIX = 'powerlog-db-backup';
+const DB_LOCK_PREFIX = 'powerlog-db-lock:';
+const DB_SYNC_CHANNEL_NAME = 'powerlog-db-sync';
+const DB_REVISION_KEY_PREFIX = 'powerlog-db-rev:';
+const MAX_LOCAL_BACKUPS = 5;
+
+type DbSyncMessage = {
+  type: 'db-updated';
+  dbKey: string;
+  revision: number;
+  senderId: string;
+};
+
+const createTabSenderId = (): string => {
+  const cryptoApi =
+    typeof globalThis !== 'undefined'
+      ? (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+      : undefined;
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    try {
+      return cryptoApi.randomUUID();
+    } catch {
+      // Fall through to random id.
+    }
+  }
+  return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+const TAB_SENDER_ID = createTabSenderId();
+const localRevisions = new Map<string, number>();
+const appliedRevisions = new Map<string, number>();
+const bypassedLockKeys = new Map<string, number>();
+
+let storagePersistenceRequested = false;
+let syncChannel: BroadcastChannel | null = null;
+let syncChannelCtor: unknown = null;
+let lastBackupTimestamp = '';
+let sameMsBackupSeq = 0;
 
 const getActiveDbKey = (): string =>
   scopedStorageKey(LEGACY_DB_STORAGE_KEY, getActiveUserId());
 
 const getActiveBackupPrefix = (): string =>
   scopedStorageKey(LEGACY_BACKUP_KEY_PREFIX, getActiveUserId());
+
+const requestPersistentStorageOnce = (): void => {
+  if (storagePersistenceRequested) return;
+  storagePersistenceRequested = true;
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.storage?.persist === 'function') {
+      void navigator.storage.persist().catch(() => undefined);
+    }
+  } catch {
+    // Best-effort only.
+  }
+};
+
+const runWithLockBypass = async <T>(dbKey: string, fn: () => Promise<T>): Promise<T> => {
+  bypassedLockKeys.set(dbKey, (bypassedLockKeys.get(dbKey) ?? 0) + 1);
+  try {
+    return await fn();
+  } finally {
+    const remaining = (bypassedLockKeys.get(dbKey) ?? 1) - 1;
+    if (remaining <= 0) {
+      bypassedLockKeys.delete(dbKey);
+    } else {
+      bypassedLockKeys.set(dbKey, remaining);
+    }
+  }
+};
+
+const withDbLock = async <T>(dbKey: string, fn: () => Promise<T>): Promise<T> => {
+  if ((bypassedLockKeys.get(dbKey) ?? 0) > 0) {
+    return fn();
+  }
+
+  const locks =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & {
+          locks?: {
+            request?: <R>(name: string, callback: () => Promise<R> | R) => Promise<R>;
+          };
+        }).locks
+      : undefined;
+
+  if (locks && typeof locks.request === 'function') {
+    return locks.request(`${DB_LOCK_PREFIX}${dbKey}`, () => fn());
+  }
+
+  return fn();
+};
+
+const readDbRevision = (dbKey: string): number => {
+  let stored = 0;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(`${DB_REVISION_KEY_PREFIX}${dbKey}`);
+      if (raw != null) {
+        const parsed = Number.parseInt(raw, 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          stored = parsed;
+        }
+      }
+    }
+  } catch {
+    // Ignore localStorage read errors.
+  }
+  return Math.max(stored, localRevisions.get(dbKey) ?? 0);
+};
+
+const bumpDbRevision = (dbKey: string): number => {
+  const next = readDbRevision(dbKey) + 1;
+  localRevisions.set(dbKey, next);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`${DB_REVISION_KEY_PREFIX}${dbKey}`, String(next));
+    }
+  } catch {
+    // Ignore localStorage write errors.
+  }
+  return next;
+};
+
+let activePeerReloader: ((revision: number) => void) | null = null;
+
+const handleSyncMessage = (data: unknown): void => {
+  if (!data || typeof data !== 'object') return;
+  const msg = data as Partial<DbSyncMessage>;
+  if (
+    msg.type !== 'db-updated' ||
+    typeof msg.dbKey !== 'string' ||
+    typeof msg.revision !== 'number' ||
+    !Number.isFinite(msg.revision) ||
+    typeof msg.senderId !== 'string'
+  ) {
+    return;
+  }
+  if (msg.senderId === TAB_SENDER_ID) return;
+  if (msg.dbKey !== activeDbKey) return;
+  if (msg.revision <= (appliedRevisions.get(msg.dbKey) ?? 0)) return;
+
+  activePeerReloader?.(msg.revision);
+};
+
+const ensureSyncChannel = (): BroadcastChannel | null => {
+  if (typeof BroadcastChannel !== 'function') {
+    return null;
+  }
+  if (syncChannel && syncChannelCtor === BroadcastChannel) {
+    return syncChannel;
+  }
+  if (syncChannel) {
+    try {
+      syncChannel.close();
+    } catch {
+      // Ignore close errors.
+    }
+    syncChannel = null;
+    syncChannelCtor = null;
+  }
+  try {
+    const channel = new BroadcastChannel(DB_SYNC_CHANNEL_NAME);
+    channel.onmessage = (event: MessageEvent) => {
+      handleSyncMessage(event.data);
+    };
+    // Node.js's BroadcastChannel keeps the event loop alive when a listener is
+    // attached; unref() is a no-op in browsers and prevents Jest worker hangs.
+    (channel as unknown as { unref?: () => void }).unref?.();
+    syncChannel = channel;
+    syncChannelCtor = BroadcastChannel;
+    return channel;
+  } catch {
+    return null;
+  }
+};
+
+const publishDbUpdated = (dbKey: string): void => {
+  const revision = bumpDbRevision(dbKey);
+  appliedRevisions.set(dbKey, revision);
+  const channel = ensureSyncChannel();
+  if (!channel) return;
+  try {
+    const message: DbSyncMessage = {
+      type: 'db-updated',
+      dbKey,
+      revision,
+      senderId: TAB_SENDER_ID,
+    };
+    channel.postMessage(message);
+  } catch {
+    // Ignore BroadcastChannel postMessage errors.
+  }
+};
 
 const getSqlJsConfig = (): { locateFile: () => string } | undefined => {
   const isJest =
@@ -126,42 +312,257 @@ const saveToIndexedDB = (data: Uint8Array, key = LEGACY_DB_STORAGE_KEY): Promise
     request.onerror = () => reject(request.error);
   });
 
+const pruneIndexedDbBackups = (prefix: string, maxKeep = MAX_LOCAL_BACKUPS): Promise<void> =>
+  new Promise((resolve) => {
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open('PowerLogStorage', 1);
+    } catch {
+      resolve();
+      return;
+    }
+
+    request.onupgradeneeded = () => {
+      try {
+        request.result.createObjectStore('databases');
+      } catch {
+        // Store already exists.
+      }
+    };
+
+    request.onsuccess = () => {
+      const database = request.result;
+      let settled = false;
+
+      const closeDatabase = (): void => {
+        if (typeof database.close === 'function') {
+          database.close();
+        }
+      };
+
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        closeDatabase();
+        resolve();
+      };
+
+      try {
+        const tx = database.transaction('databases', 'readwrite');
+        const store = tx.objectStore('databases');
+        if (typeof store.getAllKeys !== 'function' || typeof store.delete !== 'function') {
+          done();
+          return;
+        }
+
+        const supportsTransactionCompletion =
+          'oncomplete' in tx ||
+          typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
+
+        tx.oncomplete = done;
+        tx.onerror = done;
+        tx.onabort = done;
+
+        const getAllKeysReq = store.getAllKeys();
+        getAllKeysReq.onerror = done;
+        getAllKeysReq.onsuccess = () => {
+          const rawKeys = Array.isArray(getAllKeysReq.result) ? getAllKeysReq.result : [];
+          const keyPrefix = `${prefix}-`;
+          const matchingKeys = rawKeys
+            .filter((key): key is string => typeof key === 'string' && key.startsWith(keyPrefix))
+            .sort();
+
+          if (matchingKeys.length <= maxKeep) {
+            if (!supportsTransactionCompletion) done();
+            return;
+          }
+
+          const toDelete = matchingKeys.slice(0, matchingKeys.length - maxKeep);
+          let remaining = toDelete.length;
+          const onDeleteSettled = () => {
+            remaining -= 1;
+            if (!supportsTransactionCompletion && remaining <= 0) {
+              done();
+            }
+          };
+
+          for (const key of toDelete) {
+            try {
+              const delReq = store.delete(key);
+              delReq.onsuccess = onDeleteSettled;
+              delReq.onerror = onDeleteSettled;
+            } catch {
+              onDeleteSettled();
+            }
+          }
+        };
+      } catch {
+        done();
+      }
+    };
+
+    request.onerror = () => resolve();
+  });
+
 let activeSqlDb: Database | null = null;
 let swapActiveSqlDb: ((next: Database) => void) | null = null;
 let activeWrapper: PowerLogDatabase | null = null;
 let activeDbKey: string | null = null;
+let activeFlushPersist: (() => Promise<void>) | null = null;
+let dbSwitchGeneration = 0;
+let dbLifecycleChain: Promise<void> = Promise.resolve();
 
-const createWebDatabase = async (targetKey: string): Promise<PowerLogDatabase> => {
+const createWebDatabase = async (
+  targetKey: string,
+  generation: number,
+): Promise<PowerLogDatabase> => {
+  requestPersistentStorageOnce();
+  ensureSyncChannel();
+
   const SQL = await initSqlJs(getSqlJsConfig());
 
-  let savedData = await loadFromIndexedDB(targetKey);
-  if (!savedData && targetKey !== LEGACY_DB_STORAGE_KEY && isOwnerUser()) {
-    const legacyData = await loadFromIndexedDB(LEGACY_DB_STORAGE_KEY);
-    if (legacyData) {
-      await saveToIndexedDB(legacyData, targetKey);
-      savedData = legacyData;
+  let savedData = await withDbLock(targetKey, async () => {
+    let loaded = await loadFromIndexedDB(targetKey);
+    if (!loaded && targetKey !== LEGACY_DB_STORAGE_KEY && isOwnerUser()) {
+      const legacyData = await loadFromIndexedDB(LEGACY_DB_STORAGE_KEY);
+      if (legacyData) {
+        await saveToIndexedDB(legacyData, targetKey);
+        loaded = legacyData;
+      }
     }
-  }
+    appliedRevisions.set(targetKey, readDbRevision(targetKey));
+    return loaded;
+  });
 
   let db = savedData ? new SQL.Database(savedData) : new SQL.Database();
   db.run('PRAGMA foreign_keys = ON');
 
+  if (generation !== dbSwitchGeneration) {
+    try {
+      db.close();
+    } catch {
+      // Ignore close errors for a superseded connection.
+    }
+    return getDatabase();
+  }
+
   let batchDepth = 0;
   let batchDirty = false;
+  let persistQueue: Promise<void> = Promise.resolve();
+  let pendingPersistPromise: Promise<void> | null = null;
+  let persistInFlightCount = 0;
+  let pendingPeerRevision = 0;
+  let peerReloadInFlight = false;
 
-  const persist = async (): Promise<void> => {
-    const data = db.export();
-    await saveToIndexedDB(data, targetKey);
-    notifyDatabasePersisted();
+  const isIdleForPeerReload = (): boolean =>
+    batchDepth === 0 && persistInFlightCount === 0 && pendingPersistPromise === null;
+
+  const maybeReloadFromPeer = async (): Promise<void> => {
+    if (peerReloadInFlight || !isIdleForPeerReload()) return;
+    if (pendingPeerRevision <= (appliedRevisions.get(targetKey) ?? 0)) return;
+    if (generation !== dbSwitchGeneration || activeDbKey !== targetKey) return;
+
+    peerReloadInFlight = true;
+    try {
+      while (
+        pendingPeerRevision > (appliedRevisions.get(targetKey) ?? 0) &&
+        isIdleForPeerReload() &&
+        generation === dbSwitchGeneration &&
+        activeDbKey === targetKey
+      ) {
+        const targetRevision = pendingPeerRevision;
+        await withDbLock(targetKey, async () => {
+          if (
+            !isIdleForPeerReload() ||
+            generation !== dbSwitchGeneration ||
+            activeDbKey !== targetKey ||
+            targetRevision <= (appliedRevisions.get(targetKey) ?? 0)
+          ) {
+            return;
+          }
+
+          const latestBytes = await loadFromIndexedDB(targetKey);
+          if (!latestBytes) return;
+          if (
+            !isIdleForPeerReload() ||
+            generation !== dbSwitchGeneration ||
+            activeDbKey !== targetKey
+          ) {
+            return;
+          }
+
+          const nextDb = new SQL.Database(latestBytes);
+          nextDb.run('PRAGMA foreign_keys = ON');
+          const previousDb = db;
+          db = nextDb;
+          activeSqlDb = nextDb;
+          try {
+            previousDb.close();
+          } catch {
+            // Ignore close errors on superseded DB.
+          }
+          appliedRevisions.set(targetKey, Math.max(targetRevision, readDbRevision(targetKey)));
+        });
+      }
+    } catch {
+      // Peer-tab hot reload is best-effort.
+    } finally {
+      peerReloadInFlight = false;
+    }
   };
 
-  const runWrite = async (fn: () => void): Promise<void> => {
-    fn();
+  const persist = (): Promise<void> => {
+    if (pendingPersistPromise) {
+      return pendingPersistPromise;
+    }
+
+    const scheduled: Promise<void> = persistQueue
+      .catch(() => undefined)
+      .then(async () => {
+        if (pendingPersistPromise === scheduled) {
+          pendingPersistPromise = null;
+        }
+        persistInFlightCount += 1;
+        try {
+          await withDbLock(targetKey, async () => {
+            const data = db.export();
+            // sql.js db.export() closes and reopens the underlying SQLite handle,
+            // resetting PRAGMA foreign_keys back to OFF; re-enable it immediately.
+            db.run('PRAGMA foreign_keys = ON');
+            await saveToIndexedDB(data, targetKey);
+            publishDbUpdated(targetKey);
+          });
+        } finally {
+          persistInFlightCount -= 1;
+        }
+        notifyDatabasePersisted();
+        if (pendingPeerRevision > (appliedRevisions.get(targetKey) ?? 0) && isIdleForPeerReload()) {
+          void maybeReloadFromPeer();
+        }
+      });
+
+    pendingPersistPromise = scheduled;
+    persistQueue = scheduled;
+    return scheduled;
+  };
+
+  const flushPersist = async (): Promise<void> => {
+    let current = persistQueue;
+    while (true) {
+      await current.catch(() => undefined);
+      if (persistQueue === current) break;
+      current = persistQueue;
+    }
+  };
+
+  const runWrite = async <T>(fn: () => T): Promise<T> => {
+    const result = fn();
     if (batchDepth > 0) {
       batchDirty = true;
-      return;
+      return result;
     }
     await persist();
+    return result;
   };
 
   const wrapper: PowerLogDatabase = {
@@ -170,7 +571,7 @@ const createWebDatabase = async (targetKey: string): Promise<PowerLogDatabase> =
     },
 
     runAsync: async (sql: string, params?: unknown[]) => {
-      await runWrite(() => {
+      return runWrite(() => {
         const stmt = db.prepare(sql);
         try {
           stmt.bind(params as never[] | undefined);
@@ -178,12 +579,12 @@ const createWebDatabase = async (targetKey: string): Promise<PowerLogDatabase> =
         } finally {
           stmt.free();
         }
+        const changesResult = db.exec('SELECT changes() as c');
+        const changes = (changesResult[0]?.values[0]?.[0] as number) ?? 0;
+        const lastIdResult = db.exec('SELECT last_insert_rowid() as id');
+        const lastInsertRowId = (lastIdResult[0]?.values[0]?.[0] as number) ?? 0;
+        return { changes, lastInsertRowId };
       });
-      const changesResult = db.exec('SELECT changes() as c');
-      const changes = changesResult[0]?.values[0]?.[0] as number ?? 0;
-      const lastIdResult = db.exec('SELECT last_insert_rowid() as id');
-      const lastInsertRowId = lastIdResult[0]?.values[0]?.[0] as number ?? 0;
-      return { changes, lastInsertRowId };
     },
 
     getFirstAsync: async <T>(sql: string, params?: unknown[]): Promise<T | null> => {
@@ -229,6 +630,7 @@ const createWebDatabase = async (targetKey: string): Promise<PowerLogDatabase> =
         enteredBatch = true;
         const result = await fn();
         batchDepth -= 1;
+        enteredBatch = false;
 
         if (isOuterBatch) {
           db.run('COMMIT');
@@ -236,12 +638,17 @@ const createWebDatabase = async (targetKey: string): Promise<PowerLogDatabase> =
           if (batchDirty) {
             batchDirty = false;
             await persist();
+          } else if (pendingPeerRevision > (appliedRevisions.get(targetKey) ?? 0) && isIdleForPeerReload()) {
+            void maybeReloadFromPeer();
           }
         }
 
         return result;
       } catch (error) {
-        if (enteredBatch) batchDepth -= 1;
+        if (enteredBatch) {
+          batchDepth = Math.max(0, batchDepth - 1);
+          enteredBatch = false;
+        }
         if (isOuterBatch && transactionStarted) {
           try {
             db.run('ROLLBACK');
@@ -249,6 +656,9 @@ const createWebDatabase = async (targetKey: string): Promise<PowerLogDatabase> =
             // Preserve the original failure; a rollback error is secondary.
           }
           batchDirty = false;
+        }
+        if (isOuterBatch && pendingPeerRevision > (appliedRevisions.get(targetKey) ?? 0) && isIdleForPeerReload()) {
+          void maybeReloadFromPeer();
         }
         throw error;
       }
@@ -262,6 +672,13 @@ const createWebDatabase = async (targetKey: string): Promise<PowerLogDatabase> =
   };
   activeWrapper = wrapper;
   activeDbKey = targetKey;
+  activeFlushPersist = flushPersist;
+  activePeerReloader = (revision: number) => {
+    pendingPeerRevision = Math.max(pendingPeerRevision, revision);
+    if (isIdleForPeerReload()) {
+      void maybeReloadFromPeer();
+    }
+  };
 
   return wrapper;
 };
@@ -283,22 +700,54 @@ export const getDatabase = async (): Promise<PowerLogDatabase> => {
     return databasePromise;
   }
 
-  if (activeDbKey && activeDbKey !== targetKey) {
-    if (activeSqlDb) {
-      try {
-        activeSqlDb.close();
-      } catch {
-        // Ignore close errors while switching between user databases.
-      }
-    }
+  const isSwitching = Boolean(activeDbKey && activeDbKey !== targetKey);
+  const prevFlush = isSwitching ? activeFlushPersist : null;
+  const prevSqlDb = isSwitching ? activeSqlDb : null;
+
+  if (isSwitching) {
     activeSqlDb = null;
     swapActiveSqlDb = null;
     activeWrapper = null;
+    activeFlushPersist = null;
+    activePeerReloader = null;
     databasePromise = null;
   }
 
   activeDbKey = targetKey;
-  const pending = createWebDatabase(targetKey);
+  const generation = ++dbSwitchGeneration;
+
+  const previousLifecycle = dbLifecycleChain;
+  let releaseLifecycle: () => void = () => undefined;
+  dbLifecycleChain = new Promise<void>((resolve) => {
+    releaseLifecycle = resolve;
+  });
+
+  const pending = (async (): Promise<PowerLogDatabase> => {
+    try {
+      await previousLifecycle.catch(() => undefined);
+      if (isSwitching) {
+        if (prevFlush) {
+          await prevFlush().catch(() => undefined);
+        }
+        if (prevSqlDb) {
+          try {
+            prevSqlDb.close();
+          } catch {
+            // Ignore close errors while switching between user databases.
+          }
+        }
+      }
+    } finally {
+      releaseLifecycle();
+    }
+
+    if (generation !== dbSwitchGeneration) {
+      return getDatabase();
+    }
+
+    return createWebDatabase(targetKey, generation);
+  })();
+
   databasePromise = pending;
 
   try {
@@ -312,8 +761,12 @@ export const getDatabase = async (): Promise<PowerLogDatabase> => {
   }
 };
 
+export const getActiveDatabase = (): PowerLogDatabase | null => activeWrapper;
+registerActiveDatabaseGetter(getActiveDatabase);
+
 export const exportDatabaseSnapshot = async (): Promise<Uint8Array> => {
   await getDatabase();
+  await activeFlushPersist?.();
   const data = await loadFromIndexedDB(getActiveDbKey());
   if (!data) throw new Error('No local database snapshot found.');
   return data;
@@ -322,8 +775,17 @@ export const exportDatabaseSnapshot = async (): Promise<Uint8Array> => {
 export const createDatabaseSnapshotBackup = async (snapshot?: Uint8Array): Promise<{ backupId: string; createdAt: string }> => {
   const data = snapshot ?? await exportDatabaseSnapshot();
   const createdAt = new Date().toISOString();
-  const backupId = `${getActiveBackupPrefix()}-${createdAt}`;
+  const prefix = getActiveBackupPrefix();
+  let backupId = `${prefix}-${createdAt}`;
+  if (createdAt === lastBackupTimestamp) {
+    sameMsBackupSeq += 1;
+    backupId = `${prefix}-${createdAt}-${String(sameMsBackupSeq).padStart(3, '0')}`;
+  } else {
+    lastBackupTimestamp = createdAt;
+    sameMsBackupSeq = 0;
+  }
   await saveToIndexedDB(data, backupId);
+  await pruneIndexedDbBackups(prefix, MAX_LOCAL_BACKUPS).catch(() => undefined);
   return { backupId, createdAt };
 };
 
@@ -339,20 +801,42 @@ export const replaceDatabaseSnapshot = async (data: Uint8Array): Promise<void> =
   }
 
   const targetKey = getActiveDbKey();
-  await saveToIndexedDB(data, targetKey);
+  await activeFlushPersist?.().catch(() => undefined);
 
-  if (activeWrapper && activeSqlDb && swapActiveSqlDb && activeDbKey === targetKey) {
-    const oldDb = activeSqlDb;
-    const nextDb = new SQL.Database(data);
-    nextDb.run('PRAGMA foreign_keys = ON');
-    oldDb.close();
-    swapActiveSqlDb(nextDb);
-    await runMigrationsForDatabase(activeWrapper);
-    return;
-  }
+  await withDbLock(targetKey, async () => {
+    await saveToIndexedDB(data, targetKey);
 
-  databasePromise = null;
-  activeDbKey = null;
-  const nextDb = await getDatabase();
-  await runMigrationsForDatabase(nextDb);
+    if (activeWrapper && activeSqlDb && swapActiveSqlDb && activeDbKey === targetKey) {
+      const oldDb = activeSqlDb;
+      const nextDb = new SQL.Database(data);
+      nextDb.run('PRAGMA foreign_keys = ON');
+      oldDb.close();
+      swapActiveSqlDb(nextDb);
+      await runWithLockBypass(targetKey, () => runMigrationsForDatabase(activeWrapper!));
+      publishDbUpdated(targetKey);
+      return;
+    }
+
+    if (activeSqlDb) {
+      try {
+        activeSqlDb.close();
+      } catch {
+        // Ignore close errors while replacing snapshot.
+      }
+    }
+    dbSwitchGeneration += 1;
+    activeSqlDb = null;
+    swapActiveSqlDb = null;
+    activeWrapper = null;
+    activeFlushPersist = null;
+    activePeerReloader = null;
+    databasePromise = null;
+    activeDbKey = null;
+
+    await runWithLockBypass(targetKey, async () => {
+      const nextDb = await getDatabase();
+      await runMigrationsForDatabase(nextDb);
+    });
+    publishDbUpdated(targetKey);
+  });
 };

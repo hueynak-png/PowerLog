@@ -3,6 +3,7 @@ import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Button, GeminiSparkle, TextField } from '@/src/components/ui';
 import type { PowerLogDatabase } from '@/src/db/types';
+import { confirmAction } from '@/src/lib/alert';
 import {
   getAthleteCoachProfile,
   resetAthleteCoachProfile,
@@ -16,6 +17,7 @@ import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
 interface AthleteCoachSSOTSectionProps {
   db: PowerLogDatabase | null;
+  part?: 'all' | 'ssot' | 'migration';
   onMigrated?: () => Promise<void> | void;
 }
 
@@ -58,11 +60,17 @@ const PROFILE_FIELDS: ReadonlyArray<{
   },
 ];
 
-export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoachSSOTSectionProps) {
+export default function AthleteCoachSSOTSection({
+  db,
+  part = 'all',
+  onMigrated,
+}: AthleteCoachSSOTSectionProps) {
   const colors = useThemeColors();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const authRole = useAuthStore((state) => state.role);
   const isOwner = Platform.OS !== 'web' || authRole === 'owner';
+  const showSsot = part === 'all' || part === 'ssot';
+  const showMigration = (part === 'all' || part === 'migration') && isOwner;
 
   const [profile, setProfile] = useState<AthleteCoachProfile>(() => getAthleteCoachProfile());
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
@@ -89,8 +97,9 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
   };
 
   const handleToggleEnabled = (nextEnabled: boolean): void => {
-    const saved = saveAthleteCoachProfile({ ...profile, enabled: nextEnabled });
-    setProfile(saved);
+    const persisted = getAthleteCoachProfile();
+    saveAthleteCoachProfile({ ...persisted, enabled: nextEnabled });
+    setProfile((prev) => ({ ...prev, enabled: nextEnabled }));
     setSavedMessage(nextEnabled ? '已启用：教练档案将自动注入每次生成' : '已暂停注入（档案内容仍保留）');
   };
 
@@ -101,12 +110,14 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
   };
 
   const handleReset = (): void => {
-    const reset = resetAthleteCoachProfile();
-    setProfile(reset);
-    setSavedMessage('已恢复默认教练档案');
+    confirmAction('恢复默认教练档案', '确定将伤病红线、黑名单、白名单与减载规则重置为默认空配置吗？', () => {
+      const reset = resetAthleteCoachProfile();
+      setProfile(reset);
+      setSavedMessage('已恢复默认教练档案');
+    });
   };
 
-  const handleImport = async (): Promise<void> => {
+  const runImport = async (): Promise<void> => {
     if (!db || importing) return;
     setImporting(true);
     setImportMessage(null);
@@ -131,51 +142,68 @@ export default function AthleteCoachSSOTSection({ db, onMigrated }: AthleteCoach
     }
   };
 
+  const handleImport = (): void => {
+    if (!db || importing) return;
+    confirmAction(
+      '确认导入个人配置与历史',
+      '该操作会写入体重 90kg、三大项参考 1RM（185/140/240）并激活 V2 周期，可能覆盖当前已有的基准数值。确定继续吗？',
+      () => {
+        void runImport();
+      },
+    );
+  };
+
+  if (!showSsot && !showMigration) {
+    return null;
+  }
+
   return (
     <View style={{ gap: spacing.sm }}>
-      <CollapsibleSettingsCard
-        title="AI 教练档案与伤病红线"
-        summary={`禁用黑名单 ${blacklistCount} 项 · RPE 锚点与减载规则`}
-        badge={profile.enabled ? '已启用' : '已暂停'}
-        badgeTone={profile.enabled ? 'success' : 'default'}
-      >
-        <View style={styles.headerRow}>
-          <View style={styles.headerTitleRow}>
-            <GeminiSparkle size={16} />
-            <Text style={styles.headerTitle}>自动注入伤病黑名单与 RPE 减载铁律</Text>
-          </View>
-          <Switch
-            value={profile.enabled}
-            onValueChange={handleToggleEnabled}
-            trackColor={{ false: colors.disabledBorder, true: colors.primaryBorder }}
-            thumbColor={profile.enabled ? colors.primary : colors.surfaceMuted}
-            ios_backgroundColor={colors.disabledBorder}
-            accessibilityLabel="启用 AI 教练档案自动注入"
-          />
-        </View>
-
-        <View style={styles.fields}>
-          {PROFILE_FIELDS.map((field) => (
-            <TextField
-              key={field.key}
-              label={field.label}
-              placeholder={field.placeholder}
-              value={profile[field.key]}
-              onChangeText={(text: string) => handleFieldChange(field.key, text)}
-              multiline
+      {showSsot ? (
+        <CollapsibleSettingsCard
+          title="AI 教练档案与伤病红线"
+          summary={`禁用黑名单 ${blacklistCount} 项 · RPE 锚点与减载规则`}
+          badge={profile.enabled ? '已启用' : '已暂停'}
+          badgeTone={profile.enabled ? 'success' : 'default'}
+        >
+          <View style={styles.headerRow}>
+            <View style={styles.headerTitleRow}>
+              <GeminiSparkle size={16} />
+              <Text style={styles.headerTitle}>自动注入伤病黑名单与 RPE 减载铁律</Text>
+            </View>
+            <Switch
+              value={profile.enabled}
+              onValueChange={handleToggleEnabled}
+              trackColor={{ false: colors.disabledBorder, true: colors.primaryBorder }}
+              thumbColor={profile.enabled ? colors.primary : colors.surfaceMuted}
+              ios_backgroundColor={colors.disabledBorder}
+              accessibilityLabel="启用 AI 教练档案自动注入"
             />
-          ))}
-        </View>
+          </View>
 
-        <View style={styles.actions}>
-          <Button title="保存教练档案" onPress={handleSave} variant="primary" size="md" />
-          <Button title="恢复默认档案" onPress={handleReset} variant="ghost" size="sm" />
-        </View>
+          <View style={styles.fields}>
+            {PROFILE_FIELDS.map((field) => (
+              <TextField
+                key={field.key}
+                label={field.label}
+                placeholder={field.placeholder}
+                value={profile[field.key]}
+                onChangeText={(text: string) => handleFieldChange(field.key, text)}
+                multiline
+              />
+            ))}
+          </View>
 
-        {savedMessage ? <Text style={styles.successMessage}>{savedMessage}</Text> : null}
-      </CollapsibleSettingsCard>
+          <View style={styles.actions}>
+            <Button title="保存教练档案" onPress={handleSave} variant="primary" size="md" />
+            <Button title="恢复默认档案" onPress={handleReset} variant="ghost" size="sm" />
+          </View>
 
-      {isOwner ? (
+          {savedMessage ? <Text style={styles.successMessage}>{savedMessage}</Text> : null}
+        </CollapsibleSettingsCard>
+      ) : null}
+
+      {showMigration ? (
         <CollapsibleSettingsCard
           title="原表格迁移与初始接管"
           summary="导入档案、V2 周期与 W19 记录"

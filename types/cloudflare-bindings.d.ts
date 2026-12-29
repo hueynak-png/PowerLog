@@ -45,3 +45,9 @@ interface ExecutionContext {
   passThroughOnException(): void;
   props: unknown;
 }
+
+interface ScheduledController {
+  readonly scheduledTime: number;
+  readonly cron: string;
+  noRetry(): void;
+}

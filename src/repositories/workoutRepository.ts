@@ -44,20 +44,62 @@ interface WorkoutSetRow {
   notes: string | null;
 }
 
-interface ExerciseHistoryRow {
+interface ExerciseHistorySetRow {
+  session_id: string;
   date: string;
+  session_notes: string | null;
   exercise_name_en: string;
   exercise_name_zh: string;
-  top_weight: number | null;
-  top_reps: number | null;
-  avg_rpe: number | null;
-  sets_completed: number | null;
-  sets_total: number | null;
-  session_notes: string | null;
   exercise_notes: string | null;
+  set_id: string;
+  set_number: number;
+  actual_weight: number | null;
+  actual_reps: number | null;
+  actual_rpe: number | null;
+  completed: number;
+}
+
+interface ExerciseHistoryBucket {
+  date: string;
+  exerciseNameEn: string;
+  exerciseNameZh: string;
+  sessionNotes: string | null;
+  exerciseNotes: string | null;
+  sets: ExerciseHistorySetRow[];
+}
+
+interface BatchCapableDatabase {
+  withBatchAsync?: (task: () => Promise<void>) => Promise<void>;
 }
 
 const toOptional = <T>(value: T | null | undefined): T | undefined => value ?? undefined;
+
+const runWithOptionalBatch = async (db: SQLiteDatabase, task: () => Promise<void>): Promise<void> => {
+  const batchable = db as unknown as BatchCapableDatabase;
+
+  if (typeof batchable.withBatchAsync === 'function') {
+    await batchable.withBatchAsync(task);
+    return;
+  }
+
+  await task();
+};
+
+const compareNullableDesc = (a: number | null, b: number | null): number => {
+  if (a === b) {
+    return 0;
+  }
+
+  if (a === null) {
+    return 1;
+  }
+
+  if (b === null) {
+    return -1;
+  }
+
+  return b - a;
+};
 
 const toWorkoutSession = (row: WorkoutSessionRow): WorkoutSession => ({
   id: row.id,
@@ -172,18 +214,20 @@ export const getRecentExerciseHistory = async (
   setsTotal?: number;
   notes?: string;
 }>> => {
-  const rows = await db.getAllAsync<ExerciseHistoryRow>(
+  const rows = await db.getAllAsync<ExerciseHistorySetRow>(
     `SELECT
-      ws.date,
+      ws.id AS session_id,
+      ws.date AS date,
+      ws.notes AS session_notes,
       e.name_en AS exercise_name_en,
       e.name_zh AS exercise_name_zh,
-      MAX(wset.actual_weight) AS top_weight,
-      MAX(wset.actual_reps) AS top_reps,
-      AVG(wset.actual_rpe) AS avg_rpe,
-      SUM(CASE WHEN wset.completed = 1 THEN 1 ELSE 0 END) AS sets_completed,
-      COUNT(wset.id) AS sets_total,
-      ws.notes AS session_notes,
-      we.notes AS exercise_notes
+      we.notes AS exercise_notes,
+      wset.id AS set_id,
+      wset.set_number AS set_number,
+      wset.actual_weight AS actual_weight,
+      wset.actual_reps AS actual_reps,
+      wset.actual_rpe AS actual_rpe,
+      wset.completed AS completed
     FROM workout_sets wset
     JOIN workout_exercises we ON we.id = wset.workout_exercise_id
     JOIN workout_sessions ws ON ws.id = we.workout_session_id
@@ -191,23 +235,94 @@ export const getRecentExerciseHistory = async (
     WHERE we.exercise_id = ?
       AND ws.id <> ?
       AND wset.is_warmup = 0
-    GROUP BY ws.id, e.name_en, e.name_zh
-    ORDER BY ws.date DESC, ws.started_at DESC
-    LIMIT ?`,
-    [exerciseId, excludeSessionId, limit],
+      AND ws.id IN (
+        SELECT ws2.id
+        FROM workout_sessions ws2
+        JOIN workout_exercises we2 ON we2.workout_session_id = ws2.id
+        JOIN workout_sets wset2 ON wset2.workout_exercise_id = we2.id
+        WHERE we2.exercise_id = ?
+          AND ws2.id <> ?
+          AND wset2.is_warmup = 0
+        GROUP BY ws2.id
+        ORDER BY ws2.date DESC, ws2.started_at DESC
+        LIMIT ?
+      )
+    ORDER BY ws.date DESC, ws.started_at DESC, wset.set_number ASC`,
+    [exerciseId, excludeSessionId, exerciseId, excludeSessionId, limit],
   );
 
-  return rows.map((row) => ({
-    date: row.date,
-    exerciseNameEn: row.exercise_name_en,
-    exerciseNameZh: row.exercise_name_zh,
-    topWeight: toOptional(row.top_weight),
-    topReps: toOptional(row.top_reps),
-    avgRpe: typeof row.avg_rpe === 'number' ? Math.round(row.avg_rpe * 10) / 10 : undefined,
-    setsCompleted: toOptional(row.sets_completed),
-    setsTotal: toOptional(row.sets_total),
-    notes: [row.session_notes, row.exercise_notes].filter(Boolean).join('；') || undefined,
-  }));
+  const sessions = new Map<string, ExerciseHistoryBucket>();
+
+  for (const row of rows) {
+    const existing = sessions.get(row.session_id);
+
+    if (existing) {
+      existing.sets.push(row);
+
+      if (!existing.exerciseNotes && row.exercise_notes) {
+        existing.exerciseNotes = row.exercise_notes;
+      }
+
+      continue;
+    }
+
+    sessions.set(row.session_id, {
+      date: row.date,
+      exerciseNameEn: row.exercise_name_en,
+      exerciseNameZh: row.exercise_name_zh,
+      sessionNotes: row.session_notes,
+      exerciseNotes: row.exercise_notes,
+      sets: [row],
+    });
+  }
+
+  return Array.from(sessions.values()).map((bucket) => {
+    const setsTotal = bucket.sets.length;
+    const completedSets = bucket.sets.filter((set) => set.completed === 1);
+    const setsCompleted = completedSets.length;
+
+    const rpeValues = completedSets
+      .map((set) => set.actual_rpe)
+      .filter((value): value is number => value !== null && value !== undefined);
+
+    const avgRpe = rpeValues.length > 0
+      ? Math.round((rpeValues.reduce((total, value) => total + value, 0) / rpeValues.length) * 10) / 10
+      : undefined;
+
+    let candidates = completedSets.filter((set) => set.actual_weight !== null);
+
+    if (candidates.length === 0) {
+      candidates = completedSets.filter((set) => set.actual_reps !== null);
+    }
+
+    const topSet = [...candidates].sort((a, b) => {
+      const weightDiff = compareNullableDesc(a.actual_weight, b.actual_weight);
+
+      if (weightDiff !== 0) {
+        return weightDiff;
+      }
+
+      const repsDiff = compareNullableDesc(a.actual_reps, b.actual_reps);
+
+      if (repsDiff !== 0) {
+        return repsDiff;
+      }
+
+      return a.set_number - b.set_number;
+    })[0];
+
+    return {
+      date: bucket.date,
+      exerciseNameEn: bucket.exerciseNameEn,
+      exerciseNameZh: bucket.exerciseNameZh,
+      topWeight: topSet ? toOptional(topSet.actual_weight) : undefined,
+      topReps: topSet ? toOptional(topSet.actual_reps) : undefined,
+      avgRpe,
+      setsCompleted,
+      setsTotal,
+      notes: [bucket.sessionNotes, bucket.exerciseNotes].filter(Boolean).join('；') || undefined,
+    };
+  });
 };
 
 export const updateWorkoutSession = async (
@@ -343,9 +458,33 @@ export const updateWorkoutExercise = async (
   );
 };
 
+export const updateWorkoutExerciseOrder = async (
+  db: SQLiteDatabase,
+  orderedExerciseIds: string[],
+): Promise<void> => {
+  if (orderedExerciseIds.length === 0) {
+    return;
+  }
+
+  const runUpdate = async (): Promise<void> => {
+    let index = 0;
+
+    for (const exerciseId of orderedExerciseIds) {
+      await db.runAsync('UPDATE workout_exercises SET order_index = ? WHERE id = ?', [index, exerciseId]);
+      index += 1;
+    }
+  };
+
+  await runWithOptionalBatch(db, runUpdate);
+};
+
 export const deleteWorkoutExercise = async (db: SQLiteDatabase, id: string): Promise<void> => {
-  await db.runAsync('DELETE FROM workout_sets WHERE workout_exercise_id = ?', [id]);
-  await db.runAsync('DELETE FROM workout_exercises WHERE id = ?', [id]);
+  const runDelete = async (): Promise<void> => {
+    await db.runAsync('DELETE FROM workout_sets WHERE workout_exercise_id = ?', [id]);
+    await db.runAsync('DELETE FROM workout_exercises WHERE id = ?', [id]);
+  };
+
+  await runWithOptionalBatch(db, runDelete);
 };
 
 export const addWorkoutSet = async (db: SQLiteDatabase, set: Omit<WorkoutSet, 'id'>): Promise<WorkoutSet> => {
@@ -471,14 +610,18 @@ export const getSessionSets = async (db: SQLiteDatabase, sessionId: string): Pro
 };
 
 export const deleteWorkoutSession = async (db: SQLiteDatabase, sessionId: string): Promise<void> => {
-  await db.runAsync(
-    `DELETE FROM workout_sets WHERE workout_exercise_id IN (
-      SELECT id FROM workout_exercises WHERE workout_session_id = ?
-    )`,
-    [sessionId],
-  );
-  await db.runAsync('DELETE FROM workout_exercises WHERE workout_session_id = ?', [sessionId]);
-  await db.runAsync('DELETE FROM workout_sessions WHERE id = ?', [sessionId]);
+  const runDelete = async (): Promise<void> => {
+    await db.runAsync(
+      `DELETE FROM workout_sets WHERE workout_exercise_id IN (
+        SELECT id FROM workout_exercises WHERE workout_session_id = ?
+      )`,
+      [sessionId],
+    );
+    await db.runAsync('DELETE FROM workout_exercises WHERE workout_session_id = ?', [sessionId]);
+    await db.runAsync('DELETE FROM workout_sessions WHERE id = ?', [sessionId]);
+  };
+
+  await runWithOptionalBatch(db, runDelete);
 };
 
 export const getWorkoutsByDateRange = async (
@@ -515,4 +658,159 @@ export const getWorkoutsByDate = async (db: SQLiteDatabase, date: string): Promi
   );
 
   return rows.map(toWorkoutSession);
+};
+
+export const copyWorkoutToDate = async (
+  db: SQLiteDatabase,
+  sourceSessionId: string,
+  targetDate: string,
+): Promise<WorkoutSession> => {
+  const sourceRow = await db.getFirstAsync<WorkoutSessionRow>(
+    'SELECT * FROM workout_sessions WHERE id = ? LIMIT 1',
+    [sourceSessionId],
+  );
+
+  if (!sourceRow) {
+    throw new Error(`Workout session not found: ${sourceSessionId}`);
+  }
+
+  const sourceExercises = await db.getAllAsync<WorkoutExerciseRow>(
+    'SELECT * FROM workout_exercises WHERE workout_session_id = ? ORDER BY order_index ASC',
+    [sourceSessionId],
+  );
+
+  const sourceSets = await db.getAllAsync<WorkoutSetRow>(
+    `SELECT workout_sets.*
+     FROM workout_sets
+     INNER JOIN workout_exercises ON workout_exercises.id = workout_sets.workout_exercise_id
+     WHERE workout_exercises.workout_session_id = ?
+     ORDER BY workout_exercises.order_index ASC, workout_sets.set_number ASC`,
+    [sourceSessionId],
+  );
+
+  const setsByExerciseId = new Map<string, WorkoutSetRow[]>();
+  for (const row of sourceSets) {
+    const existing = setsByExerciseId.get(row.workout_exercise_id);
+    if (existing) {
+      existing.push(row);
+    } else {
+      setsByExerciseId.set(row.workout_exercise_id, [row]);
+    }
+  }
+
+  const newSessionId = generateId();
+  const startedAt = new Date().toISOString();
+  const newSessionRow: WorkoutSessionRow = {
+    id: newSessionId,
+    program_day_id: sourceRow.program_day_id ?? null,
+    date: targetDate,
+    started_at: startedAt,
+    ended_at: null,
+    duration_seconds: null,
+    completion_rate: null,
+    total_volume: 0,
+    notes: sourceRow.notes ?? null,
+    ai_summary_status: 'not_requested',
+    ai_summary_json: null,
+  };
+
+  await runWithOptionalBatch(db, async () => {
+    await db.runAsync(
+      `INSERT INTO workout_sessions (
+        id,
+        program_day_id,
+        date,
+        started_at,
+        ended_at,
+        duration_seconds,
+        completion_rate,
+        total_volume,
+        notes,
+        ai_summary_status,
+        ai_summary_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        newSessionRow.id,
+        newSessionRow.program_day_id,
+        newSessionRow.date,
+        newSessionRow.started_at,
+        newSessionRow.ended_at,
+        newSessionRow.duration_seconds,
+        newSessionRow.completion_rate,
+        newSessionRow.total_volume,
+        newSessionRow.notes,
+        newSessionRow.ai_summary_status,
+        newSessionRow.ai_summary_json,
+      ],
+    );
+
+    for (const sourceEx of sourceExercises) {
+      const newExerciseId = generateId();
+      await db.runAsync(
+        `INSERT INTO workout_exercises (
+          id,
+          workout_session_id,
+          exercise_id,
+          planned_exercise_id,
+          order_index,
+          notes
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          newExerciseId,
+          newSessionId,
+          sourceEx.exercise_id,
+          sourceEx.planned_exercise_id ?? null,
+          sourceEx.order_index,
+          sourceEx.notes ?? null,
+        ],
+      );
+
+      const exSets = setsByExerciseId.get(sourceEx.id) ?? [];
+      for (const sourceSet of exSets) {
+        const newSetId = generateId();
+        const plannedWeight = sourceSet.actual_weight ?? sourceSet.planned_weight ?? null;
+        const plannedReps = sourceSet.actual_reps ?? sourceSet.planned_reps ?? null;
+        const plannedRpe = sourceSet.actual_rpe ?? sourceSet.planned_rpe ?? null;
+
+        await db.runAsync(
+          `INSERT INTO workout_sets (
+            id,
+            workout_exercise_id,
+            set_number,
+            set_label,
+            planned_weight,
+            actual_weight,
+            planned_reps,
+            actual_reps,
+            planned_rep_range,
+            planned_rpe,
+            actual_rpe,
+            planned_percent,
+            completed,
+            is_warmup,
+            notes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            newSetId,
+            newExerciseId,
+            sourceSet.set_number,
+            sourceSet.set_label ?? null,
+            plannedWeight,
+            null,
+            plannedReps,
+            null,
+            sourceSet.planned_rep_range ?? null,
+            plannedRpe,
+            null,
+            sourceSet.planned_percent ?? null,
+            0,
+            sourceSet.is_warmup ? 1 : 0,
+            sourceSet.notes ?? null,
+          ],
+        );
+      }
+    }
+  });
+
+  return toWorkoutSession(newSessionRow);
 };

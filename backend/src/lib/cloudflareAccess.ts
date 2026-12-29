@@ -13,6 +13,8 @@ export type CloudflareAccessResult =
   | { authenticated: false; reason: CloudflareAccessFailureReason; email?: string };
 
 export interface CloudflareAccessEnv {
+  ENVIRONMENT?: string;
+  LOCAL_DEV_EMAIL?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   CF_ACCESS_ALLOWED_EMAIL?: string;
@@ -25,7 +27,6 @@ export interface VerifyCloudflareAccessOptions {
   fetchJwks?: (certsUrl: string) => Promise<CloudflareAccessJwk[]>;
 }
 
-const DEFAULT_ALLOWED_EMAIL = 'hueynak@gmail.com';
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
 const JWKS_FETCH_TIMEOUT_MS = 10_000;
 const encoder = new TextEncoder();
@@ -64,7 +65,7 @@ export const normalizeTeamDomain = (raw: string | undefined): string | null => {
 
 export const parseAllowedEmails = (raw: string | undefined): string[] => {
   const trimmed = raw?.trim();
-  if (!trimmed) return [DEFAULT_ALLOWED_EMAIL];
+  if (!trimmed) return [];
 
   return trimmed
     .split(',')
@@ -142,15 +143,54 @@ export const clearCloudflareAccessJwksCache = (): void => {
   jwksCache.clear();
 };
 
+const LOCALHOST_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+const resolveLocalDevAuth = (
+  request: Request,
+  env: CloudflareAccessEnv,
+): CloudflareAccessResult | null => {
+  if (env.ENVIRONMENT !== 'development') return null;
+
+  const devEmail = env.LOCAL_DEV_EMAIL?.trim();
+  if (!devEmail) return null;
+
+  // Never allow local dev bypass on requests proxied through Cloudflare edge.
+  if (request.headers.get('cf-ray')) return null;
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(request.url);
+  } catch {
+    return null;
+  }
+
+  if (parsedUrl.protocol !== 'http:' || !LOCALHOST_HOSTNAMES.has(parsedUrl.hostname)) {
+    return null;
+  }
+
+  const allowedEmails = parseAllowedEmails(env.CF_ACCESS_ALLOWED_EMAIL);
+  if (!allowedEmails.includes(devEmail.toLowerCase())) {
+    return { authenticated: false, reason: 'forbidden_email', email: devEmail };
+  }
+
+  return { authenticated: true, email: devEmail };
+};
+
 export const verifyCloudflareAccessRequest = async (
   request: Request,
   env: CloudflareAccessEnv,
   options: VerifyCloudflareAccessOptions = {},
 ): Promise<CloudflareAccessResult> => {
+  const localDevAuth = resolveLocalDevAuth(request, env);
+  if (localDevAuth) {
+    return localDevAuth;
+  }
+
   const teamDomain = normalizeTeamDomain(env.CF_ACCESS_TEAM_DOMAIN);
   const expectedAud = env.CF_ACCESS_AUD?.trim();
+  const allowedEmails = parseAllowedEmails(env.CF_ACCESS_ALLOWED_EMAIL);
 
-  if (!teamDomain || !expectedAud) {
+  if (!teamDomain || !expectedAud || allowedEmails.length === 0) {
     return { authenticated: false, reason: 'not_configured' };
   }
 
@@ -281,7 +321,6 @@ export const verifyCloudflareAccessRequest = async (
     return { authenticated: false, reason: 'invalid_token' };
   }
 
-  const allowedEmails = parseAllowedEmails(env.CF_ACCESS_ALLOWED_EMAIL);
   const rawEmail = payload.email;
 
   if (typeof rawEmail !== 'string' || rawEmail.trim().length === 0) {

@@ -13,7 +13,8 @@ export interface AuthState {
   email: string | null;
   role: UserRole | null;
   isAuthenticated: boolean;
-  setAuthSession: (session: AuthSession) => void;
+  isOfflineSession: boolean;
+  setAuthSession: (session: AuthSession, options?: { offline?: boolean }) => void;
   clearAuthSession: () => void;
 }
 
@@ -22,13 +23,15 @@ export const useAuthStore = create<AuthState>((set) => ({
   email: null,
   role: null,
   isAuthenticated: false,
+  isOfflineSession: false,
 
-  setAuthSession: (session: AuthSession) =>
+  setAuthSession: (session: AuthSession, options?: { offline?: boolean }) =>
     set({
       userId: session.userId,
       email: session.email,
       role: session.role,
       isAuthenticated: true,
+      isOfflineSession: Boolean(options?.offline),
     }),
 
   clearAuthSession: () =>
@@ -37,5 +40,6 @@ export const useAuthStore = create<AuthState>((set) => ({
       email: null,
       role: null,
       isAuthenticated: false,
+      isOfflineSession: false,
     }),
 }));

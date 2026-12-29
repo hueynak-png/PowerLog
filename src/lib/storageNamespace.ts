@@ -2,6 +2,15 @@ import { Platform } from 'react-native';
 
 import { useAuthStore } from '@/src/stores/useAuthStore';
 
+const getSafeLocalStorage = (): Storage | null => {
+  try {
+    if (typeof window === 'undefined') return null;
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+
 export const getActiveUserId = (): string | null => useAuthStore.getState().userId;
 
 export const isOwnerUser = (): boolean => {
@@ -27,13 +36,12 @@ export const migrateLegacyLocalStorageKey = (
   userId: string | null = getActiveUserId(),
   isOwner: boolean = isOwnerUser()
 ): void => {
-  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) {
+  if (Platform.OS !== 'web' || !userId || !isOwner) {
     return;
   }
 
-  if (!userId || !isOwner) {
-    return;
-  }
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
 
   const scoped = scopedStorageKey(baseKey, userId);
 
@@ -42,10 +50,10 @@ export const migrateLegacyLocalStorageKey = (
   }
 
   try {
-    if (window.localStorage.getItem(scoped) === null) {
-      const legacy = window.localStorage.getItem(baseKey);
+    if (storage.getItem(scoped) === null) {
+      const legacy = storage.getItem(baseKey);
       if (legacy !== null) {
-        window.localStorage.setItem(scoped, legacy);
+        storage.setItem(scoped, legacy);
       }
     }
   } catch {
@@ -54,38 +62,35 @@ export const migrateLegacyLocalStorageKey = (
 };
 
 export const getScopedLocalStorageItem = (baseKey: string): string | null => {
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return null;
-  }
+  const storage = getSafeLocalStorage();
+  if (!storage) return null;
 
   migrateLegacyLocalStorageKey(baseKey);
 
   try {
-    return window.localStorage.getItem(scopedStorageKey(baseKey));
+    return storage.getItem(scopedStorageKey(baseKey));
   } catch {
     return null;
   }
 };
 
 export const setScopedLocalStorageItem = (baseKey: string, value: string): void => {
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return;
-  }
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
 
   try {
-    window.localStorage.setItem(scopedStorageKey(baseKey), value);
+    storage.setItem(scopedStorageKey(baseKey), value);
   } catch {
     // Ignore storage errors.
   }
 };
 
 export const removeScopedLocalStorageItem = (baseKey: string): void => {
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return;
-  }
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
 
   try {
-    window.localStorage.removeItem(scopedStorageKey(baseKey));
+    storage.removeItem(scopedStorageKey(baseKey));
   } catch {
     // Ignore storage errors.
   }

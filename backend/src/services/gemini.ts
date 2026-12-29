@@ -1,10 +1,17 @@
+export interface InlineImagePart {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  data: string;
+}
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
+  inlineImages?: InlineImagePart[];
 }
 
 export interface AIResponse {
   content: string;
+  finishReason?: string;
   model: string;
   usage?: {
     promptTokens: number;
@@ -13,10 +20,24 @@ export interface AIResponse {
   };
 }
 
+export interface AIStreamChunk {
+  delta: string;
+  accumulatedChars: number;
+  model: string;
+}
+
 export interface AIProvider {
   chat(
     messages: ChatMessage[],
     options?: { temperature?: number; maxTokens?: number },
+  ): Promise<AIResponse>;
+  chatStream?(
+    messages: ChatMessage[],
+    options?: {
+      temperature?: number;
+      maxTokens?: number;
+      onChunk?: (chunk: AIStreamChunk) => void;
+    },
   ): Promise<AIResponse>;
 }
 
@@ -49,26 +70,51 @@ interface GeminiGenerateContentResponse {
   };
 }
 
-const FALLBACK_STATUSES = new Set([404, 429, 500, 502, 503]);
+const FALLBACK_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504]);
+const DISCOVERED_MODELS_TTL_MS = 10 * 60 * 1000;
+const discoveredModelsCache = new Map<string, { models: string[]; expiresAtMs: number }>();
 const EXCLUDED_DISCOVERED_MODEL =
   /(embedding|tts|image|audio|veo|imagen|aqa|robotics|computer-use|vision|exp-0827|1\.0|1\.5)/i;
+
+type GeminiPart = { text: string } | { inlineData: { mimeType: string; data: string } };
 
 const buildGeminiRequestBody = (
   messages: ChatMessage[],
   options: { temperature?: number; maxTokens?: number },
 ) => {
   const systemParts: Array<{ text: string }> = [];
-  const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+  const contents: Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> = [];
 
   for (const msg of messages) {
     const trimmed = msg.content.trim();
-    if (!trimmed) continue;
     if (msg.role === 'system') {
-      systemParts.push({ text: trimmed });
-    } else {
+      if (trimmed) {
+        systemParts.push({ text: trimmed });
+      }
+      continue;
+    }
+
+    const parts: GeminiPart[] = [];
+    if (trimmed) {
+      parts.push({ text: trimmed });
+    }
+    if (msg.inlineImages?.length) {
+      for (const img of msg.inlineImages) {
+        if (img.data.trim().length > 0) {
+          parts.push({
+            inlineData: {
+              mimeType: img.mimeType,
+              data: img.data.trim(),
+            },
+          });
+        }
+      }
+    }
+
+    if (parts.length > 0) {
       contents.push({
         role: msg.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: trimmed }],
+        parts,
       });
     }
   }
@@ -92,11 +138,20 @@ const extractCandidateText = (data: GeminiGenerateContentResponse): string => {
   const parts = data.candidates?.[0]?.content?.parts ?? [];
   // Prefer non-thought output parts when Gemini reasoning models return thought segments.
   const outputParts = parts.filter((part) => !part.thought && typeof part.text === 'string');
-  const selected = outputParts.length > 0 ? outputParts : parts;
-  return selected
+  if (outputParts.length > 0) {
+    return outputParts
+      .map((part) => (typeof part.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
+  }
+
+  // Fallback to thought parts ONLY if they appear to contain a JSON object payload;
+  // avoids feeding raw reasoning prose to the JSON parser as if it were structured output.
+  const fallbackText = parts
     .map((part) => (typeof part.text === 'string' ? part.text : ''))
     .join('')
     .trim();
+  return fallbackText.includes('{') ? fallbackText : '';
 };
 
 const parseModelVersion = (id: string): number => {
@@ -131,6 +186,12 @@ const discoverLiveModels = async (
   alreadyTried: Set<string>,
   timeoutBudgetMs = 10_000,
 ): Promise<string[]> => {
+  const cacheKey = `${baseUrl}|${tier}`;
+  const cached = discoveredModelsCache.get(cacheKey);
+  if (cached && cached.expiresAtMs > Date.now()) {
+    return cached.models.filter((id) => !alreadyTried.has(id)).slice(0, 2);
+  }
+
   const controller = new AbortController();
   const discoveryTimeoutMs = Math.max(1, Math.min(10_000, timeoutBudgetMs));
   const timeoutId = setTimeout(() => controller.abort(), discoveryTimeoutMs);
@@ -160,7 +221,7 @@ const discoverLiveModels = async (
       if (!id.startsWith('gemini-')) continue;
       if (!model.supportedGenerationMethods?.includes('generateContent')) continue;
       if (EXCLUDED_DISCOVERED_MODEL.test(id)) continue;
-      if (alreadyTried.has(id) || seenIds.has(id)) continue;
+      if (seenIds.has(id)) continue;
 
       seenIds.add(id);
       discoveredIds.push(id);
@@ -182,7 +243,16 @@ const discoverLiveModels = async (
         return a.id.localeCompare(b.id);
       });
 
-    return ranked.slice(0, 2).map((entry) => entry.id);
+    const rankedIds = ranked.map((entry) => entry.id);
+    if (discoveredModelsCache.size >= 16) {
+      discoveredModelsCache.clear();
+    }
+    discoveredModelsCache.set(cacheKey, {
+      models: rankedIds,
+      expiresAtMs: Date.now() + DISCOVERED_MODELS_TTL_MS,
+    });
+
+    return rankedIds.filter((id) => !alreadyTried.has(id)).slice(0, 2);
   } catch {
     return [];
   } finally {
@@ -223,7 +293,10 @@ export const createGeminiProvider = (
     model: string,
     payload: ReturnType<typeof buildGeminiRequestBody>,
     attemptTimeoutMs: number,
-  ): Promise<{ ok: true; response: AIResponse } | { ok: false; status: number; errorText: string }> => {
+  ): Promise<
+    | { ok: true; response: AIResponse }
+    | { ok: false; status: number; errorText: string; timedOut?: boolean }
+  > => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), attemptTimeoutMs);
 
@@ -245,12 +318,20 @@ export const createGeminiProvider = (
       }
 
       const data = (await response.json()) as GeminiGenerateContentResponse;
+      const finishReason = data.candidates?.[0]?.finishReason;
+      if (finishReason === 'MAX_TOKENS') {
+        console.warn('gemini_response_max_tokens', {
+          model: data.modelVersion ?? model,
+          tier: config.tier ?? 'flash',
+        });
+      }
+
       const content = extractCandidateText(data);
       if (!content) {
         return {
           ok: false,
           status: 502,
-          errorText: `Gemini API returned empty content (finishReason=${data.candidates?.[0]?.finishReason ?? 'unknown'})`,
+          errorText: `Gemini API returned empty content (finishReason=${finishReason ?? 'unknown'})`,
         };
       }
 
@@ -268,7 +349,211 @@ export const createGeminiProvider = (
           content,
           model: data.modelVersion ?? model,
           ...(usage ? { usage } : {}),
+          ...(finishReason ? { finishReason } : {}),
         },
+      };
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        return {
+          ok: false,
+          status: 504,
+          errorText: `Gemini model ${model} timed out after ${attemptTimeoutMs}ms`,
+          timedOut: true,
+        };
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        status: 503,
+        errorText: `Gemini network error: ${message.slice(0, 200)}`,
+      };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const callModelStream = async (
+    model: string,
+    payload: ReturnType<typeof buildGeminiRequestBody>,
+    attemptTimeoutMs: number,
+    onChunk?: (chunk: AIStreamChunk) => void,
+  ): Promise<
+    | { ok: true; response: AIResponse }
+    | { ok: false; status: number; errorText: string; timedOut?: boolean; emittedOutput?: boolean }
+  > => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), attemptTimeoutMs);
+    let emittedOutput = false;
+
+    try {
+      const endpoint = `${baseUrl}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const errorText = (await response.text()).slice(0, 300);
+        return { ok: false, status: response.status, errorText };
+      }
+
+      if (!response.body || typeof response.body.getReader !== 'function') {
+        const data = (await response.json()) as GeminiGenerateContentResponse;
+        const finishReason = data.candidates?.[0]?.finishReason;
+        const content = extractCandidateText(data);
+        if (!content) {
+          return { ok: false, status: 502, errorText: 'Gemini stream returned empty content' };
+        }
+        onChunk?.({ delta: content, accumulatedChars: content.length, model: data.modelVersion ?? model });
+        return {
+          ok: true,
+          response: {
+            content,
+            model: data.modelVersion ?? model,
+            ...(data.usageMetadata
+              ? {
+                  usage: {
+                    promptTokens: data.usageMetadata.promptTokenCount ?? 0,
+                    completionTokens: data.usageMetadata.candidatesTokenCount ?? 0,
+                    totalTokens: data.usageMetadata.totalTokenCount ?? 0,
+                  },
+                }
+              : {}),
+            ...(finishReason ? { finishReason } : {}),
+          },
+        };
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+      let outputText = '';
+      let thoughtText = '';
+      let resolvedModel = model;
+      let finishReason: string | undefined;
+      let usage: AIResponse['usage'];
+
+      const processSseFrame = (rawFrame: string) => {
+        const dataLines: string[] = [];
+        for (const rawLine of rawFrame.split(/\r?\n/)) {
+          const line = rawLine.trimEnd();
+          if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+        if (dataLines.length === 0) return;
+        const joined = dataLines.join('\n').trim();
+        if (!joined || joined === '[DONE]') return;
+
+        let parsed: GeminiGenerateContentResponse;
+        try {
+          parsed = JSON.parse(joined) as GeminiGenerateContentResponse;
+        } catch {
+          return;
+        }
+
+        if (parsed.modelVersion) {
+          resolvedModel = parsed.modelVersion;
+        }
+        if (parsed.candidates?.[0]?.finishReason) {
+          finishReason = parsed.candidates[0].finishReason;
+        }
+        if (parsed.usageMetadata) {
+          usage = {
+            promptTokens: parsed.usageMetadata.promptTokenCount ?? 0,
+            completionTokens: parsed.usageMetadata.candidatesTokenCount ?? 0,
+            totalTokens: parsed.usageMetadata.totalTokenCount ?? 0,
+          };
+        }
+
+        const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+          if (typeof part.text !== 'string' || part.text.length === 0) continue;
+          if (part.thought) {
+            thoughtText += part.text;
+          } else {
+            outputText += part.text;
+            emittedOutput = true;
+            onChunk?.({
+              delta: part.text,
+              accumulatedChars: outputText.length,
+              model: resolvedModel,
+            });
+          }
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (value) {
+          sseBuffer += decoder.decode(value, { stream: !done });
+        }
+        if (done) {
+          sseBuffer += decoder.decode();
+        }
+
+        const frames = sseBuffer.split(/\r?\n\r?\n/);
+        sseBuffer = frames.pop() ?? '';
+        for (const frame of frames) {
+          processSseFrame(frame);
+        }
+
+        if (done) {
+          if (sseBuffer.trim().length > 0) {
+            processSseFrame(sseBuffer);
+          }
+          break;
+        }
+      }
+
+      if (finishReason === 'MAX_TOKENS') {
+        console.warn('gemini_stream_max_tokens', {
+          model: resolvedModel,
+          tier: config.tier ?? 'flash',
+        });
+      }
+
+      const finalContent =
+        outputText.trim() || (thoughtText.trim().includes('{') ? thoughtText.trim() : '');
+      if (!finalContent) {
+        return {
+          ok: false,
+          status: 502,
+          errorText: `Gemini stream returned empty content (finishReason=${finishReason ?? 'unknown'})`,
+        };
+      }
+
+      return {
+        ok: true,
+        response: {
+          content: finalContent,
+          model: resolvedModel,
+          ...(usage ? { usage } : {}),
+          ...(finishReason ? { finishReason } : {}),
+        },
+      };
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        return {
+          ok: false,
+          status: 504,
+          errorText: `Gemini stream model ${model} timed out after ${attemptTimeoutMs}ms`,
+          timedOut: true,
+          emittedOutput,
+        };
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        status: 503,
+        errorText: `Gemini stream network error: ${message.slice(0, 200)}`,
+        emittedOutput,
       };
     } finally {
       clearTimeout(timeoutId);
@@ -283,12 +568,13 @@ export const createGeminiProvider = (
       const errors: string[] = [];
       let lastErrorText = '';
       let saw404 = false;
+      let sawTimeout = false;
       let stoppedEarly = false;
 
       for (const model of candidates) {
         const remainingMs = deadlineMs - Date.now();
         if (remainingMs < 3_000) {
-          if (errors.length === 0) {
+          if (errors.length === 0 || sawTimeout) {
             const timeoutError = new Error('Gemini API request timed out');
             timeoutError.name = 'AbortError';
             throw timeoutError;
@@ -307,6 +593,9 @@ export const createGeminiProvider = (
         lastErrorText = res.errorText;
         if (res.status === 404) {
           saw404 = true;
+        }
+        if (res.timedOut || res.status === 504 || res.status === 408) {
+          sawTimeout = true;
         }
         if (!FALLBACK_STATUSES.has(res.status)) {
           stoppedEarly = true;
@@ -341,10 +630,116 @@ export const createGeminiProvider = (
           }
           errors.push(`${model} -> ${res.status}`);
           lastErrorText = res.errorText;
+          if (res.timedOut || res.status === 504 || res.status === 408) {
+            sawTimeout = true;
+          }
           if (!FALLBACK_STATUSES.has(res.status)) {
             break;
           }
         }
+      }
+
+      if (sawTimeout && errors.every((entry) => entry.endsWith('-> 504') || entry.endsWith('-> 408'))) {
+        const timeoutError = new Error(`Gemini API timed out (${errors.join('; ')}): ${lastErrorText}`);
+        timeoutError.name = 'AbortError';
+        throw timeoutError;
+      }
+
+      throw new Error(`Gemini API error (${errors.join('; ')}): ${lastErrorText}`);
+    },
+
+    async chatStream(messages, options = {}) {
+      const payload = buildGeminiRequestBody(messages, options);
+      const deadlineMs = Date.now() + totalTimeoutMs;
+      const tried = new Set<string>();
+      const errors: string[] = [];
+      let lastErrorText = '';
+      let saw404 = false;
+      let sawTimeout = false;
+      let stoppedEarly = false;
+
+      for (const model of candidates) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs < 3_000) {
+          if (errors.length === 0 || sawTimeout) {
+            const timeoutError = new Error('Gemini API request timed out');
+            timeoutError.name = 'AbortError';
+            throw timeoutError;
+          }
+          stoppedEarly = true;
+          break;
+        }
+
+        const res = await callModelStream(
+          model,
+          payload,
+          Math.min(timeoutMs, remainingMs),
+          options.onChunk,
+        );
+        if (res.ok) {
+          return res.response;
+        }
+
+        tried.add(model);
+        errors.push(`${model} -> ${res.status}`);
+        lastErrorText = res.errorText;
+        if (res.status === 404) {
+          saw404 = true;
+        }
+        if (res.timedOut || res.status === 504 || res.status === 408) {
+          sawTimeout = true;
+        }
+        if (res.emittedOutput || !FALLBACK_STATUSES.has(res.status)) {
+          stoppedEarly = true;
+          break;
+        }
+      }
+
+      const remainingBeforeDiscovery = deadlineMs - Date.now();
+      if (
+        !stoppedEarly &&
+        saw404 &&
+        errors.length === candidates.length &&
+        remainingBeforeDiscovery >= 3_000
+      ) {
+        const discovered = await discoverLiveModels(
+          baseUrl,
+          apiKey,
+          config.tier ?? 'flash',
+          tried,
+          remainingBeforeDiscovery,
+        );
+
+        for (const model of discovered) {
+          const remainingMs = deadlineMs - Date.now();
+          if (remainingMs < 3_000) {
+            break;
+          }
+          tried.add(model);
+          const res = await callModelStream(
+            model,
+            payload,
+            Math.min(timeoutMs, remainingMs),
+            options.onChunk,
+          );
+          if (res.ok) {
+            return res.response;
+          }
+          errors.push(`${model} -> ${res.status}`);
+          lastErrorText = res.errorText;
+          if (res.timedOut || res.status === 504 || res.status === 408) {
+            sawTimeout = true;
+          }
+          if (res.emittedOutput || !FALLBACK_STATUSES.has(res.status)) {
+            break;
+          }
+        }
+      }
+
+      if (sawTimeout && errors.every((entry) => entry.endsWith('-> 504') || entry.endsWith('-> 408'))) {
+        const timeoutError = new Error(`Gemini API timed out (${errors.join('; ')}): ${lastErrorText}`);
+        timeoutError.name = 'AbortError';
+        throw timeoutError;
       }
 
       throw new Error(`Gemini API error (${errors.join('; ')}): ${lastErrorText}`);

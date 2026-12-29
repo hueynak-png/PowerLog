@@ -1,25 +1,35 @@
 import type { PowerLogDatabase as SQLiteDatabase } from '@/src/db/types';
+import { roundToPlateIncrement } from '@/src/lib/e1rm';
 import { getProgram, getProgramWeeks, getProgramDays, getPlannedExercises, getPlannedSets } from '@/src/repositories/programRepository';
 import { getExerciseById } from '@/src/repositories/exerciseRepository';
 import { normalizePercent } from '../normalizePercent';
 import type { ProgramInstantiationStrategy, InstantiationOptions, InstantiationResult, InstantiatedWeek, InstantiatedDay, InstantiatedExercise } from '../types';
 
-const ROUND_TO = 2.5;
-const roundBarbell = (kg: number): number => Math.round(kg / ROUND_TO) * ROUND_TO;
+const getDefaultOffsetsForDayCount = (dayCount: number): number[] => {
+  if (dayCount === 3) return [0, 2, 4];
+  if (dayCount === 4) return [0, 1, 3, 4];
+  if (dayCount === 5) return [0, 1, 2, 4, 5];
+  if (dayCount >= 1 && dayCount <= 7) return Array.from({ length: dayCount }, (_, i) => i);
+  return [0, 1, 3, 4];
+};
 
 export const preserveStructureRecalculateLoads: ProgramInstantiationStrategy = {
   key: 'preserve_structure_recalculate_loads',
   label: 'Preserve structure, recalculate loads from e1RM',
-  supportedTemplateKeys: ['seed-program-brad-full-cycle'],
+  supportedTemplateKeys: ['*'],
 
   instantiate: async (db, options) => {
     const { templateProgramId, startDate, userMaxes = {} } = options;
-    const scheduleOffsets = options.scheduleOffsets ?? [0, 1, 3, 4];
 
     const template = await getProgram(db, templateProgramId);
     if (!template) throw new Error(`Template not found: ${templateProgramId}`);
 
     const weeks = await getProgramWeeks(db, templateProgramId);
+    const week1Days = weeks[0] ? await getProgramDays(db, weeks[0].id) : [];
+    const scheduleOffsets =
+      options.scheduleOffsets && options.scheduleOffsets.length > 0
+        ? options.scheduleOffsets
+        : getDefaultOffsetsForDayCount(week1Days.length);
     const now = new Date().toISOString();
     const startDateObj = new Date(startDate + 'T00:00:00');
 
@@ -83,9 +93,14 @@ export const preserveStructureRecalculateLoads: ProgramInstantiationStrategy = {
             percentUsed++;
           }
 
+          const increment =
+            liftFamily === 'bench' && options.benchIncrementKg
+              ? options.benchIncrementKg
+              : (options.plateIncrementKg ?? 2.5);
+
           let recalculatedLoad: number | undefined = ex.targetLoad ?? undefined;
           if (normalized.ratio != null && familyMax != null) {
-            recalculatedLoad = roundBarbell(familyMax * normalized.ratio);
+            recalculatedLoad = roundToPlateIncrement(familyMax * normalized.ratio, increment);
           }
 
           const instEx: InstantiatedExercise = {
@@ -105,9 +120,13 @@ export const preserveStructureRecalculateLoads: ProgramInstantiationStrategy = {
 
             for (const ps of sets) {
               let setLoad: number | undefined = ps.targetLoad ?? undefined;
+              const setPercent = normalizePercent(ps.targetPercent);
 
-              if (recalculatedLoad != null && ps.targetLoad != null && originalTopSetLoad > 0) {
-                setLoad = roundBarbell(recalculatedLoad * (ps.targetLoad / originalTopSetLoad));
+              if (setPercent.ratio != null && familyMax != null) {
+                setLoad = roundToPlateIncrement(familyMax * setPercent.ratio, increment);
+                recalculatedSets++;
+              } else if (recalculatedLoad != null && ps.targetLoad != null && originalTopSetLoad > 0) {
+                setLoad = roundToPlateIncrement(recalculatedLoad * (ps.targetLoad / originalTopSetLoad), increment);
                 recalculatedSets++;
               } else if (recalculatedLoad != null && ps.targetLoad == null) {
                 setLoad = recalculatedLoad;
@@ -135,10 +154,10 @@ export const preserveStructureRecalculateLoads: ProgramInstantiationStrategy = {
       result.weeks.push(instWeek);
     }
 
-    console.log(`[Brad Instantiation] Template: ${templateProgramId}`);
-    console.log(`[Brad Instantiation] User maxes: S=${userMaxes.squat ?? '?'} B=${userMaxes.bench ?? '?'} D=${userMaxes.deadlift ?? '?'}`);
-    console.log(`[Brad Instantiation] Percents: ${percentUsed} used, ${percentSkipped} skipped`);
-    console.log(`[Brad Instantiation] Sets: ${recalculatedSets} recalculated, ${rpeOnlySets} RPE-only`);
+    console.log(`[Program Instantiation] Template: ${templateProgramId}`);
+    console.log(`[Program Instantiation] User maxes: S=${userMaxes.squat ?? '?'} B=${userMaxes.bench ?? '?'} D=${userMaxes.deadlift ?? '?'}`);
+    console.log(`[Program Instantiation] Percents: ${percentUsed} used, ${percentSkipped} skipped`);
+    console.log(`[Program Instantiation] Sets: ${recalculatedSets} recalculated, ${rpeOnlySets} RPE-only`);
 
     return result;
   },

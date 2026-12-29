@@ -4,11 +4,13 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, type Href } from 'expo-router';
 
-import { Button, Card, GeminiBackdrop, SafeAreaView, ScreenTransition, SectionHeader } from '@/src/components/ui';
+import { Button, Card, GeminiBackdrop, SafeAreaView, ScreenTransition, SectionHeader, SegmentedSlider } from '@/src/components/ui';
 import { useDatabase } from '@/src/hooks/useDatabase';
+import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import {
   getAllWeeklyReviews,
+  getCurrentCycle,
   getLatestBodyweight,
   getLatestWeeklyReview,
   getNutritionByDateRange,
@@ -16,14 +18,21 @@ import {
   saveWeeklyReview,
   deleteWeeklyReview,
 } from '@/src/repositories';
+import {
+  normalizeWeeklyReview,
+  type NormalizedWeeklyReview,
+  type WeeklyDeloadLevel,
+} from '@/src/lib/aiReportNormalizer';
 import { getWorkoutsByDateRange } from '@/src/repositories/workoutRepository';
 import { getBodyweightByDateRange } from '@/src/repositories/analyticsRepository';
+import { aggregateFormTrendsByDateRange } from '@/src/repositories/formAnalysisRepository';
 import { getAllExercises, getWorkoutExercises, getWorkoutSets } from '@/src/repositories';
-import { isAIConfigured, requestWeeklyReview, type WeeklyReviewResponse } from '@/src/services/aiService';
+import { isAIConfigured, requestWeeklyReview } from '@/src/services/aiService';
 import type { NutritionEntry, Profile, WeeklyReview } from '@/src/domain/types';
 import { getStatusTagLabel, resolveNutritionTargets } from '@/src/lib/nutrition';
+import { formatLocalDate } from '@/src/lib/date';
 import { WeeklyNutritionSummaryCard } from '@/src/features/review/components/WeeklyNutritionSummaryCard';
-import { spacing, typography } from '@/src/theme';
+import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 
 interface Props {
@@ -62,6 +71,18 @@ function formatSuggestionType(type: string, isZh: boolean): string {
     return SUGGESTION_TYPE_LABELS_ZH[key] ?? type;
   }
   return SUGGESTION_TYPE_LABELS_EN[key] ?? type.replace(/_/g, ' ');
+}
+
+function resolveDeloadLevelTranslationKey(level: WeeklyDeloadLevel): string {
+  switch (level) {
+    case 'reactive_deload':
+      return 'review.deloadLevelReactive';
+    case 'local_reduce':
+      return 'review.deloadLevelLocal';
+    case 'none':
+    default:
+      return 'review.deloadLevelNone';
+  }
 }
 
 function resolveLatestBodyweightValue(value: unknown): number | null {
@@ -105,11 +126,14 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const isZh = i18n.language?.startsWith('zh') ?? true;
   const router = useRouter();
   const db = useDatabase();
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
   const insets = useSafeAreaInsets();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [isLoading, setIsLoading] = useState(false);
-  const [review, setReview] = useState<WeeklyReviewResponse['data'] | null>(null);
+  const [streamChars, setStreamChars] = useState(0);
+  const [review, setReview] = useState<NormalizedWeeklyReview | null>(null);
   const [period, setPeriod] = useState<{ start: string; end: string } | null>(null);
   const [generatedAt, setGeneratedAt] = useState<string | null>(null);
   const [savedReviews, setSavedReviews] = useState<WeeklyReview[]>([]);
@@ -121,10 +145,9 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
 
   const getDefaultPeriod = (): { start: string; end: string } => {
     const now = new Date();
-    const end = now.toISOString().slice(0, 10);
     const startDate = new Date(now);
     startDate.setDate(now.getDate() - 6);
-    return { start: startDate.toISOString().slice(0, 10), end };
+    return { start: formatLocalDate(startDate), end: formatLocalDate(now) };
   };
 
   const activePeriod = initialPeriod || period || getDefaultPeriod();
@@ -142,13 +165,11 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     let mounted = true;
     getLatestWeeklyReview(db).then((saved) => {
       if (!mounted || !saved) return;
-      try {
-        setReview(JSON.parse(saved.reviewJson) as WeeklyReviewResponse['data']);
-        setPeriod({ start: saved.periodStart, end: saved.periodEnd });
-        setGeneratedAt(saved.generatedAt);
-      } catch {
-        // Skip malformed review
-      }
+      const normalized = normalizeWeeklyReview(saved.reviewJson);
+      if (!normalized) return;
+      setReview(normalized);
+      setPeriod({ start: saved.periodStart, end: saved.periodEnd });
+      setGeneratedAt(saved.generatedAt);
     });
     return () => { mounted = false; };
   }, [db, initialPeriod]);
@@ -197,13 +218,37 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       const allExercises = await getAllExercises(db);
       const exerciseById = new Map(allExercises.map((item) => [item.id, item]));
 
+      // 本周每个肌群的有效工作组数统计
+      const muscleSetCounts = new Map<string, number>();
+
       const sessions = await Promise.all(workouts.map(async (w) => {
         const exercises = await getWorkoutExercises(db, w.id);
-        const mainLifts: Array<{ nameEn: string; nameZh: string; topWeight: number; topReps: number; avgRpe: number }> = [];
+        const mainLifts: Array<{
+          nameEn: string;
+          nameZh: string;
+          topWeight: number;
+          topReps: number;
+          avgRpe: number;
+          role?: string;
+          workingSets?: number;
+          plannedRpe?: number;
+        }> = [];
 
         for (const ex of exercises) {
           const sets = await getWorkoutSets(db, ex.id);
-          const completed = sets.filter((s) => s.completed && !s.isWarmup && s.actualWeight && s.actualReps);
+          const exerciseMeta = exerciseById.get(ex.exerciseId);
+
+          // 有效工作组（不要求填写重量），用于肌群容量统计
+          const completedSets = sets.filter((s) => s.completed && !s.isWarmup);
+          if (exerciseMeta?.muscleGroups?.length && completedSets.length > 0) {
+            for (const muscle of exerciseMeta.muscleGroups) {
+              muscleSetCounts.set(muscle, (muscleSetCounts.get(muscle) ?? 0) + completedSets.length);
+            }
+          }
+
+          const completed = completedSets.filter(
+            (s) => typeof s.actualReps === 'number' && s.actualReps > 0,
+          );
           if (completed.length === 0) continue;
           const topSet = completed.reduce((a, b) => ((a.actualWeight ?? 0) > (b.actualWeight ?? 0) ? a : b));
           const rpeSets = completed.filter((s) => typeof s.actualRpe === 'number' && s.actualRpe > 0);
@@ -211,13 +256,22 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
             rpeSets.length > 0
               ? rpeSets.reduce((sum, s) => sum + (s.actualRpe ?? 0), 0) / rpeSets.length
               : 0;
-          const exerciseMeta = exerciseById.get(ex.exerciseId);
+          const plannedRpeSets = completed.filter((s) => typeof s.plannedRpe === 'number' && s.plannedRpe > 0);
+          const avgPlannedRpe =
+            plannedRpeSets.length > 0
+              ? Math.round(
+                  (plannedRpeSets.reduce((sum, s) => sum + (s.plannedRpe ?? 0), 0) / plannedRpeSets.length) * 10,
+                ) / 10
+              : null;
           mainLifts.push({
             nameEn: exerciseMeta?.nameEn ?? ex.exerciseId,
             nameZh: exerciseMeta?.nameZh || exerciseMeta?.nameEn || ex.exerciseId,
             topWeight: topSet.actualWeight ?? 0,
             topReps: topSet.actualReps ?? 0,
             avgRpe: Math.round(avgRpe * 10) / 10,
+            ...(exerciseMeta?.role ? { role: exerciseMeta.role } : {}),
+            workingSets: completed.length,
+            ...(avgPlannedRpe !== null ? { plannedRpe: avgPlannedRpe } : {}),
           });
         }
 
@@ -231,10 +285,19 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         };
       }));
 
-      const [bw, nutritionRows] = await Promise.all([
+      const muscleGroupSets = Array.from(muscleSetCounts.entries())
+        .map(([muscle, sets]) => ({ muscle, sets }))
+        .sort((a, b) => b.sets - a.sets);
+
+      const [bw, nutritionRows, formTrends, currentCycleRaw] = await Promise.all([
         getBodyweightByDateRange(db, periodStart, periodEnd),
         getNutritionByDateRange(db, periodStart, periodEnd).catch(() => [] as NutritionEntry[]),
+        aggregateFormTrendsByDateRange(db, periodStart, periodEnd).catch(() => []),
+        getCurrentCycle(db).catch(() => null),
       ]);
+      const currentCycle = currentCycleRaw as unknown as
+        | { currentPhase?: string | null; currentWeek?: number | null }
+        | null;
       const bodyweightEntries = bw.map((e) => ({ date: e.date, bodyweight: e.bodyweight }));
 
       const fallbackBodyweight = bodyweightEntries[bodyweightEntries.length - 1]?.bodyweight ?? null;
@@ -243,34 +306,51 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         latestBodyweightKg ?? fallbackBodyweight,
       );
 
-      const res = await requestWeeklyReview({
-        sessions,
-        bodyweightEntries,
-        nutritionTargets: {
-          proteinTarget: targets.proteinTarget,
-          calorieTarget: targets.calorieTarget,
+      setStreamChars(0);
+      const res = await requestWeeklyReview(
+        {
+          sessions,
+          bodyweightEntries,
+          nutritionTargets: {
+            proteinTarget: targets.proteinTarget,
+            calorieTarget: targets.calorieTarget,
+          },
+          ...(currentCycle?.currentPhase ? { currentPhase: currentCycle.currentPhase } : {}),
+          ...(typeof currentCycle?.currentWeek === 'number' ? { weekNumber: currentCycle.currentWeek } : {}),
+          ...(muscleGroupSets.length > 0 ? { muscleGroupSets } : {}),
+          ...(nutritionRows.length > 0
+            ? {
+                nutritionEntries: nutritionRows.map((entry) => ({
+                  date: entry.date,
+                  totalCalories: entry.totalCalories,
+                  totalProtein: entry.totalProtein,
+                  totalCarbs: entry.totalCarbs,
+                  totalFat: entry.totalFat,
+                  statusTags: (entry.statusTags ?? []).map((tag) => getStatusTagLabel(tag, isZh)),
+                })),
+              }
+            : {}),
+          ...(formTrends.length > 0 ? { formAnalysisSummary: formTrends } : {}),
         },
-        ...(nutritionRows.length > 0
-          ? {
-              nutritionEntries: nutritionRows.map((entry) => ({
-                date: entry.date,
-                totalCalories: entry.totalCalories,
-                totalProtein: entry.totalProtein,
-                totalCarbs: entry.totalCarbs,
-                totalFat: entry.totalFat,
-                statusTags: entry.statusTags.map((tag) => getStatusTagLabel(tag, isZh)),
-              })),
-            }
-          : {}),
-      });
+        {
+          onStreamProgress: (progress) => setStreamChars(progress.chars),
+        },
+      );
       setPeriodNutrition(nutritionRows);
-      setReview(res.data);
       setPeriod({ start: periodStart, end: periodEnd });
+
+      const normalized = normalizeWeeklyReview(res.data);
+      if (!normalized) {
+        showAlert(t('common.error'), t('reviewExtras.failedToGenerate'));
+        return;
+      }
+
+      setReview(normalized);
       const saved = await saveWeeklyReview(db, {
         periodStart,
         periodEnd,
         status: 'generated',
-        reviewJson: JSON.stringify(res.data),
+        reviewJson: JSON.stringify(normalized),
       });
       setGeneratedAt(saved.generatedAt);
       setViewingHistoryId(null);
@@ -280,26 +360,22 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       showAlert(t('common.error'), err instanceof Error ? err.message : t('reviewExtras.failedToGenerate'));
     } finally {
       setIsLoading(false);
+      setStreamChars(0);
     }
   }, [db, activePeriod, t, profile, latestBodyweightKg, isZh]);
 
   const handleViewHistoryReview = useCallback(async (id: string) => {
     if (!db) return;
-    const saved = await getLatestWeeklyReview(db); // We use this via DB for the specific id
-    // Need to get by id
     const all = await getAllWeeklyReviews(db);
     const found = all.find((r) => r.id === id);
     if (!found) return;
-    try {
-      const data = JSON.parse(found.reviewJson) as WeeklyReviewResponse['data'];
-      setReview(data);
-      setPeriod({ start: found.periodStart, end: found.periodEnd });
-      setGeneratedAt(found.generatedAt);
-      setViewingHistoryId(id);
-      setShowHistory(false);
-    } catch {
-      // Skip malformed
-    }
+    const normalized = normalizeWeeklyReview(found.reviewJson);
+    if (!normalized) return;
+    setReview(normalized);
+    setPeriod({ start: found.periodStart, end: found.periodEnd });
+    setGeneratedAt(found.generatedAt);
+    setViewingHistoryId(id);
+    setShowHistory(false);
   }, [db]);
 
   const handleDeleteReview = useCallback(async (reviewItem: WeeklyReview) => {
@@ -315,16 +391,11 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         // If deleting the currently-viewed review, clear it and load latest
         if (viewingHistoryId === reviewItem.id || (!viewingHistoryId && review && period?.start === reviewItem.periodStart)) {
           const latest = updated.length > 0 ? updated[0] : null;
-          if (latest) {
-            try {
-              setReview(JSON.parse(latest.reviewJson) as WeeklyReviewResponse['data']);
-              setPeriod({ start: latest.periodStart, end: latest.periodEnd });
-              setGeneratedAt(latest.generatedAt);
-            } catch {
-              setReview(null);
-              setPeriod(null);
-              setGeneratedAt(null);
-            }
+          const normalizedLatest = latest ? normalizeWeeklyReview(latest.reviewJson) : null;
+          if (latest && normalizedLatest) {
+            setReview(normalizedLatest);
+            setPeriod({ start: latest.periodStart, end: latest.periodEnd });
+            setGeneratedAt(latest.generatedAt);
           } else {
             setReview(null);
             setPeriod(null);
@@ -339,16 +410,11 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const handleBackToLatest = useCallback(async () => {
     if (!db) return;
     const latest = await getLatestWeeklyReview(db);
-    if (latest) {
-      try {
-        setReview(JSON.parse(latest.reviewJson) as WeeklyReviewResponse['data']);
-        setPeriod({ start: latest.periodStart, end: latest.periodEnd });
-        setGeneratedAt(latest.generatedAt);
-      } catch {
-        setReview(null);
-        setPeriod(null);
-        setGeneratedAt(null);
-      }
+    const normalizedLatest = latest ? normalizeWeeklyReview(latest.reviewJson) : null;
+    if (latest && normalizedLatest) {
+      setReview(normalizedLatest);
+      setPeriod({ start: latest.periodStart, end: latest.periodEnd });
+      setGeneratedAt(latest.generatedAt);
     } else {
       setReview(null);
       setPeriod(null);
@@ -365,226 +431,327 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     }
   };
 
+  const reviewTabOptions = useMemo(
+    () => [
+      { value: 'report' as const, label: t('review.weeklyReview') },
+      { value: 'history' as const, label: t('review.reportHistory') },
+    ],
+    [t],
+  );
+
   return (
     <GeminiBackdrop>
       <ScreenTransition variant="push">
         <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
       <View style={[styles.navBar, { paddingTop: insets.top }]}>
-        <Pressable
-          style={styles.backButton}
-          onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)' as Href))}
-          accessibilityRole="button"
-          accessibilityLabel={t('common.back')}
-        >
-          <Text style={styles.backButtonText}>‹ {t('common.back')}</Text>
-        </Pressable>
-        <Text style={styles.navTitle} numberOfLines={1}>
-          {t('home.weeklyReview')}
-        </Text>
+        <View style={[styles.navBarInner, isWideLayout && styles.navBarInnerWide]}>
+          <Pressable
+            style={styles.backButton}
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)' as Href))}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.back')}
+          >
+            <Text style={styles.backButtonText}>‹ {t('common.back')}</Text>
+          </Pressable>
+          <Text style={styles.navTitle} numberOfLines={1}>
+            {t('home.weeklyReview')}
+          </Text>
+        </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View>
-          <Text style={styles.title}>{t('review.weeklyReview')}</Text>
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          isWideLayout && styles.contentWide,
+          {
+            paddingHorizontal: isDesktop ? spacing.xxl : isTablet ? spacing.xl : spacing.lg,
+            paddingBottom: (isDesktop ? spacing.xxl : spacing.dockBottomInset) + insets.bottom,
+          },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.periodHeaderBlock}>
           <Text style={styles.subtitle}>
             {period ? t('reviewExtras.aiAnalysisPeriod', { start: period.start, end: period.end }) : t('reviewExtras.aiPoweredAnalysis')}
           </Text>
           {generatedAt ? <Text style={styles.generatedText}>{t('reviewExtras.savedReview')} {new Date(generatedAt).toLocaleString()}</Text> : null}
         </View>
 
-        {/* Weekly nutrition & protein adherence summary */}
-        <View style={styles.nutritionSummaryCard}>
-          <WeeklyNutritionSummaryCard
-            entries={periodNutrition}
-            profile={profile}
-            latestBodyweightKg={latestBodyweightKg}
-            totalDays={7}
-            isZh={isZh}
+        <View style={styles.tabSwitcherWrap}>
+          <SegmentedSlider
+            options={reviewTabOptions}
+            value={showHistory ? 'history' : 'report'}
+            onChange={(next) => setShowHistory(next === 'history')}
+            testID="review-tab-switcher"
           />
         </View>
 
-        {/* Back to Latest button when viewing historical report */}
-        {viewingHistoryId && (
-          <Button title={t('review.backToLatest')} onPress={handleBackToLatest} variant="secondary" size="sm" />
-        )}
-
-        {/* Empty state when no review exists for the current period */}
-        {showEmptyState && (
-          <Card variant="outlined" style={styles.card}>
-            <Text style={styles.emptyStateTitle}>
-              {t('review.noReviewYetTitle', { defaultValue: '暂无周报' })}
-            </Text>
-            <Text style={styles.emptyText}>
-              {t('reviewExtras.noReviewGeneratedYet', {
-                defaultValue: `还没有为 ${activePeriod.start} → ${activePeriod.end} 生成周报。生成 AI 周报，或先从日历选择日期范围。`,
-                start: activePeriod.start,
-                end: activePeriod.end,
-              })}
-            </Text>
-            <View style={styles.emptyStateActions}>
-              <Button
-                title={t('review.generateReview', { defaultValue: t('review.generateWeeklyReview') })}
-                onPress={handleGenerateReview}
-                size="md"
-                disabled={!db}
-              />
-              <Button
-                title={t('review.selectFromCalendar')}
-                onPress={() => router.push('/(tabs)/calendar' as Href)}
-                variant="secondary"
-                size="md"
+        {!showHistory ? (
+          <>
+            {/* Weekly nutrition & protein adherence summary */}
+            <View style={styles.nutritionSummaryCard}>
+              <WeeklyNutritionSummaryCard
+                entries={periodNutrition}
+                profile={profile}
+                latestBodyweightKg={latestBodyweightKg}
+                totalDays={7}
+                isZh={isZh}
               />
             </View>
-          </Card>
-        )}
 
-        {/* Generate button when no review loaded or in custom period mode */}
-        {!showEmptyState && (!review || initialPeriod) && !isLoading && (
-          <Button
-            title={initialPeriod ? t('review.generateReviewForPeriod', { start: activePeriod.start, end: activePeriod.end }) : t('review.generateWeeklyReview')}
-            onPress={handleGenerateReview}
-            disabled={!db}
-          />
-        )}
-
-        {/* Select from Calendar button */}
-        {!showEmptyState && !isLoading && (
-          <View style={{ marginTop: spacing.sm }}>
-            <Button
-              title={t('review.selectFromCalendar')}
-              onPress={() => router.push('/(tabs)/calendar' as Href)}
-              variant="secondary"
-              size="md"
-            />
-          </View>
-        )}
-
-        {isLoading && (
-          <Card style={styles.card}>
-            <ActivityIndicator color={theme.primary} />
-            <Text style={styles.loadingText}>{t('review.analyzing')}</Text>
-          </Card>
-        )}
-
-        {review && (
-          <>
-            <SectionHeader title={t('review.summary')} />
-            <Card style={styles.card}>
-              <Text style={styles.bodyText}>{review.weekSummary}</Text>
-            </Card>
-
-            <SectionHeader title={t('review.liftAnalysis')} />
-            {review.liftAnalysis.map((lift) => (
-              <Card key={lift.lift} style={styles.card}>
-                <View style={styles.liftRow}>
-                  <Text style={styles.liftName}>{lift.lift}</Text>
-                  <Text style={[styles.trend, lift.trend === 'up' && styles.trendUp, lift.trend === 'down' && styles.trendDown]}>
-                    {lift.trend === 'up' ? '↑' : lift.trend === 'down' ? '↓' : '→'}
-                  </Text>
-                </View>
-                <Text style={styles.bodyText}>{lift.assessment}</Text>
-              </Card>
-            ))}
-
-            {review.fatigueSigns.length > 0 && (
-              <>
-                <SectionHeader title={t('reviewExtras.fatigueSigns')} />
-                <Card style={styles.card}>
-                  {review.fatigueSigns.map((s, i) => <Text key={i} style={styles.bullet}>• {s}</Text>)}
-                </Card>
-              </>
+            {/* Back to Latest button when viewing historical report */}
+            {viewingHistoryId && (
+              <View style={[styles.ctaWrap, isWideLayout && styles.ctaStackWide]}>
+                <Button title={t('review.backToLatest')} onPress={handleBackToLatest} variant="secondary" size="sm" fullWidth />
+              </View>
             )}
 
-            <SectionHeader title={t('review.suggestions')} />
-            <Card style={styles.card}>
-              {review.suggestions.map((s, i) => (
-                <View key={i} style={styles.suggestionRow}>
-                  <Text style={styles.suggestionType}>{formatSuggestionType(s.type, isZh)}</Text>
-                  <Text style={styles.bodyText}>{s.content}</Text>
+            {/* Empty state when no review exists for the current period */}
+            {showEmptyState && (
+              <Card variant="outlined" style={styles.card}>
+                <Text style={styles.emptyStateTitle}>
+                  {t('review.noReviewYetTitle', { defaultValue: '暂无周报' })}
+                </Text>
+                <Text style={styles.emptyText}>
+                  {t('reviewExtras.noReviewGeneratedYet', {
+                    defaultValue: `还没有为 ${activePeriod.start} → ${activePeriod.end} 生成周报。生成 AI 周报，或先从日历选择日期范围。`,
+                    start: activePeriod.start,
+                    end: activePeriod.end,
+                  })}
+                </Text>
+                <View style={[styles.emptyStateActions, isWideLayout && styles.ctaStackWide]}>
+                  <Button
+                    title={t('review.generateReview', { defaultValue: t('review.generateWeeklyReview') })}
+                    onPress={handleGenerateReview}
+                    size="md"
+                    disabled={!db}
+                    fullWidth
+                  />
+                  <Button
+                    title={t('review.selectFromCalendar')}
+                    onPress={() => router.push('/(tabs)/calendar' as Href)}
+                    variant="secondary"
+                    size="md"
+                    fullWidth
+                  />
                 </View>
-              ))}
-            </Card>
+              </Card>
+            )}
 
-            <SectionHeader title={t('review.deload')} />
-            <Card style={styles.card}>
-              <Text style={[styles.deloadStatus, review.deloadRecommendation.needed && styles.deloadNeeded]}>
-                {review.deloadRecommendation.needed ? t('review.deloadRecommended') : t('review.noDeloadNeeded')}
-              </Text>
-              <Text style={styles.bodyText}>{review.deloadRecommendation.reasoning}</Text>
-            </Card>
+            {/* Generate & Calendar buttons when not in empty state */}
+            {!showEmptyState && !isLoading && (
+              <View style={[styles.actionCluster, isWideLayout && styles.ctaStackWide]}>
+                {(!review || initialPeriod) && (
+                  <Button
+                    title={initialPeriod ? t('review.generateReviewForPeriod', { start: activePeriod.start, end: activePeriod.end }) : t('review.generateWeeklyReview')}
+                    onPress={handleGenerateReview}
+                    disabled={!db}
+                    fullWidth
+                  />
+                )}
+                <Button
+                  title={t('review.selectFromCalendar')}
+                  onPress={() => router.push('/(tabs)/calendar' as Href)}
+                  variant="secondary"
+                  size="md"
+                  fullWidth
+                />
+              </View>
+            )}
 
-            <SectionHeader title={t('review.nextWeekFocus')} />
-            <Card style={styles.card}>
-              <Text style={styles.bodyText}>{review.nextWeekFocus}</Text>
-            </Card>
+            {isLoading && (
+              <Card style={styles.card}>
+                <ActivityIndicator color={theme.primary} />
+                <Text style={styles.loadingText}>
+                  {streamChars > 0
+                    ? (isZh ? `AI 实时生成中 · 已接收 ${streamChars} 字…` : `Streaming AI review · ${streamChars} chars…`)
+                    : t('review.analyzing')}
+                </Text>
+              </Card>
+            )}
 
-            <Button title={t('review.generateNewReview')} onPress={handleGenerateReview} variant="secondary" />
-          </>
-        )}
-
-        {/* Report History Section */}
-        <View style={{ marginTop: spacing.xl }}>
-          <View style={styles.segmentRow}>
-            <Pressable
-              style={[styles.segment, !showHistory && styles.segmentActive]}
-              onPress={() => setShowHistory(false)}
-            >
-              <Text style={[styles.segmentText, !showHistory && styles.segmentTextActive]}>
-                {t('review.weeklyReview')}
-              </Text>
-            </Pressable>
-            <Pressable
-              style={[styles.segment, showHistory && styles.segmentActive]}
-              onPress={() => setShowHistory(true)}
-            >
-              <Text style={[styles.segmentText, showHistory && styles.segmentTextActive]}>
-                {t('review.reportHistory')}
-              </Text>
-            </Pressable>
-          </View>
-
-          {showHistory && (
-            <View style={{ marginTop: spacing.md }}>
-              {savedReviews.length === 0 ? (
-                <Card variant="tonal" style={styles.card}>
-                  <Text style={styles.emptyText}>{t('review.noSavedReports')}</Text>
+            {review && (
+              <>
+                <SectionHeader title={t('review.summary')} />
+                <Card style={styles.card}>
+                  <Text style={styles.bodyText}>{review.weekSummary}</Text>
                 </Card>
-              ) : (
-                savedReviews.map((item) => (
-                  <Card key={item.id} variant="outlined" style={styles.historyCard}>
-                    <View style={styles.historyRow}>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text
-                          style={styles.historyPeriod}
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.82}
+
+                {review.liftAnalysis.length > 0 && (
+                  <>
+                    <SectionHeader title={t('review.liftAnalysis')} />
+                    <Card style={styles.groupedCard}>
+                      {review.liftAnalysis.map((lift, idx) => (
+                        <View
+                          key={`${lift.lift}-${idx}`}
+                          style={[
+                            styles.groupedRow,
+                            idx < review.liftAnalysis.length - 1 && styles.groupedRowDivider,
+                          ]}
                         >
-                          {formatPeriodRange(item.periodStart, item.periodEnd)}
-                        </Text>
-                        <Text style={styles.historyDate} numberOfLines={1}>{formatDate(item.generatedAt)}</Text>
-                      </View>
-                      <View style={styles.historyActions}>
-                        <Button
-                          title={t('review.viewReport')}
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => handleViewHistoryReview(item.id)}
-                        />
-                        <Button
-                          title={t('review.deleteReport')}
-                          size="sm"
-                          variant="dangerSoft"
-                          onPress={() => handleDeleteReview(item)}
-                        />
-                      </View>
+                          <View style={styles.liftRow}>
+                            <Text style={styles.liftName} numberOfLines={2}>{lift.lift}</Text>
+                            <View
+                              style={[
+                                styles.trendPill,
+                                lift.trend === 'up' && styles.trendPillUp,
+                                lift.trend === 'down' && styles.trendPillDown,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.trendPillText,
+                                  lift.trend === 'up' && styles.trendPillTextUp,
+                                  lift.trend === 'down' && styles.trendPillTextDown,
+                                ]}
+                              >
+                                {lift.trend === 'up' ? '↑' : lift.trend === 'down' ? '↓' : '→'}
+                              </Text>
+                            </View>
+                          </View>
+                          <Text style={styles.liftAssessment}>{lift.assessment}</Text>
+                        </View>
+                      ))}
+                    </Card>
+                  </>
+                )}
+
+                {Boolean(review.volumeAndMuscleCheck) && (
+                  <>
+                    <SectionHeader title={t('review.volumeAndMuscleCheck')} />
+                    <Card style={styles.card}>
+                      <Text style={styles.bodyText}>{review.volumeAndMuscleCheck}</Text>
+                    </Card>
+                  </>
+                )}
+
+                {Boolean(review.bodyCompAndNutrition) && (
+                  <>
+                    <SectionHeader title={t('review.bodyCompAndNutrition')} />
+                    <Card style={styles.card}>
+                      <Text style={styles.bodyText}>{review.bodyCompAndNutrition}</Text>
+                    </Card>
+                  </>
+                )}
+
+                {review.fatigueSigns.length > 0 && (
+                  <>
+                    <SectionHeader title={t('reviewExtras.fatigueSigns')} />
+                    <Card style={styles.fatigueCard}>
+                      {review.fatigueSigns.map((s, i) => (
+                        <View key={i} style={[styles.fatigueRow, i > 0 && styles.fatigueRowSpacing]}>
+                          <View style={styles.fatigueDot} />
+                          <Text style={styles.fatigueText}>{s}</Text>
+                        </View>
+                      ))}
+                    </Card>
+                  </>
+                )}
+
+                {review.suggestions.length > 0 && (
+                  <>
+                    <SectionHeader title={t('review.suggestions')} />
+                    <Card style={styles.groupedCard}>
+                      {review.suggestions.map((s, i) => (
+                        <View
+                          key={i}
+                          style={[
+                            styles.groupedRow,
+                            i < review.suggestions.length - 1 && styles.groupedRowDivider,
+                          ]}
+                        >
+                          <View style={styles.suggestionTypePill}>
+                            <Text style={styles.suggestionTypePillText}>
+                              {formatSuggestionType(s.type, isZh)}
+                            </Text>
+                          </View>
+                          <Text style={styles.suggestionContent}>{s.content}</Text>
+                        </View>
+                      ))}
+                    </Card>
+                  </>
+                )}
+
+                <SectionHeader title={t('review.deload')} />
+                <Card style={styles.card}>
+                  <View
+                    style={[
+                      styles.deloadPill,
+                      review.deloadRecommendation.level === 'reactive_deload' && styles.deloadPillReactive,
+                      review.deloadRecommendation.level === 'local_reduce' && styles.deloadPillLocal,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.deloadPillText,
+                        review.deloadRecommendation.level === 'reactive_deload' && styles.deloadPillTextReactive,
+                        review.deloadRecommendation.level === 'local_reduce' && styles.deloadPillTextLocal,
+                      ]}
+                    >
+                      {t(resolveDeloadLevelTranslationKey(review.deloadRecommendation.level))}
+                    </Text>
+                  </View>
+                  <Text style={styles.bodyText}>{review.deloadRecommendation.reasoning}</Text>
+                  {review.deloadRecommendation.prescription ? (
+                    <View style={styles.deloadPrescriptionBox}>
+                      <Text style={styles.deloadPrescriptionLabel}>{t('review.deloadPrescription')}</Text>
+                      <Text style={styles.deloadPrescriptionText}>{review.deloadRecommendation.prescription}</Text>
                     </View>
-                  </Card>
-                ))
-              )}
-            </View>
-          )}
-        </View>
+                  ) : null}
+                </Card>
+
+                <SectionHeader title={t('review.nextWeekFocus')} />
+                <Card style={styles.card}>
+                  <Text style={styles.bodyText}>{review.nextWeekFocus}</Text>
+                </Card>
+
+                <View style={[styles.ctaWrap, isWideLayout && styles.ctaStackWide]}>
+                  <Button title={t('review.generateNewReview')} onPress={handleGenerateReview} variant="secondary" fullWidth />
+                </View>
+              </>
+            )}
+          </>
+        ) : (
+          <View style={styles.historySection}>
+            {savedReviews.length === 0 ? (
+              <Card variant="tonal" style={styles.card}>
+                <Text style={styles.emptyText}>{t('review.noSavedReports')}</Text>
+              </Card>
+            ) : (
+              savedReviews.map((item) => (
+                <Card key={item.id} variant="outlined" style={styles.historyCard}>
+                  <View style={styles.historyRow}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        style={styles.historyPeriod}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.82}
+                      >
+                        {formatPeriodRange(item.periodStart, item.periodEnd)}
+                      </Text>
+                      <Text style={styles.historyDate} numberOfLines={1}>{formatDate(item.generatedAt)}</Text>
+                    </View>
+                    <View style={styles.historyActions}>
+                      <Button
+                        title={t('review.viewReport')}
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => handleViewHistoryReview(item.id)}
+                      />
+                      <Button
+                        title={t('review.deleteReport')}
+                        size="sm"
+                        variant="dangerSoft"
+                        onPress={() => handleDeleteReview(item)}
+                      />
+                    </View>
+                  </View>
+                </Card>
+              ))
+            )}
+          </View>
+        )}
       </ScrollView>
         </SafeAreaView>
       </ScreenTransition>
@@ -596,13 +763,20 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
   return StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: 'transparent' },
     navBar: {
+      backgroundColor: 'transparent',
+      borderBottomWidth: 1,
+      borderBottomColor: theme.divider,
+    },
+    navBarInner: {
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: spacing.sm,
       paddingBottom: spacing.sm,
-      backgroundColor: 'transparent',
-      borderBottomWidth: 1,
-      borderBottomColor: theme.divider,
+    },
+    navBarInnerWide: {
+      maxWidth: 860,
+      width: '100%',
+      alignSelf: 'center',
     },
     backButton: {
       minHeight: 44,
@@ -617,41 +791,176 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
     navTitle: {
       flex: 1,
       ...typography.headline,
+      fontWeight: '600',
       color: theme.textPrimary,
       textAlign: 'center',
       paddingRight: spacing.lg,
     },
     content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset },
-    title: { ...typography.largeTitle, color: theme.textPrimary },
-    subtitle: { ...typography.body, color: theme.textSecondary, marginTop: spacing.xs, marginBottom: spacing.lg },
-    generatedText: { ...typography.footnote, color: theme.textTertiary, marginBottom: spacing.md },
+    contentWide: { maxWidth: 860, width: '100%', alignSelf: 'center' },
+    periodHeaderBlock: { marginBottom: spacing.md },
+    subtitle: { ...typography.body, fontWeight: '400', color: theme.textSecondary },
+    generatedText: { ...typography.footnote, fontWeight: '400', color: theme.textTertiary, marginTop: spacing.xs },
+    tabSwitcherWrap: { marginBottom: spacing.lg },
     nutritionSummaryCard: { marginBottom: spacing.md },
+    actionCluster: { gap: spacing.sm, marginBottom: spacing.md },
+    ctaWrap: { marginBottom: spacing.md },
+    ctaStackWide: { maxWidth: 480, width: '100%' },
+    historySection: { gap: spacing.sm },
     card: { marginBottom: spacing.md },
+    groupedCard: {
+      marginBottom: spacing.md,
+      padding: 0,
+      paddingHorizontal: 0,
+      paddingVertical: 0,
+    },
+    groupedRow: {
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+    },
+    groupedRowDivider: {
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.borderLight,
+    },
     loadingText: { ...typography.callout, color: theme.textSecondary, textAlign: 'center', marginTop: spacing.sm },
-    bodyText: { ...typography.callout, color: theme.textPrimary, lineHeight: 20 },
-    liftRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs },
-    liftName: { ...typography.headline, color: theme.textPrimary },
-    trend: { ...typography.title2, color: theme.textSecondary },
-    trendUp: { color: theme.success },
-    trendDown: { color: theme.danger },
-    bullet: { ...typography.callout, color: theme.textPrimary, lineHeight: 22 },
-    suggestionRow: { marginBottom: spacing.sm, borderBottomWidth: 1, borderBottomColor: theme.borderLight, paddingBottom: spacing.sm },
-    suggestionType: { ...typography.caption, color: theme.primary, fontWeight: '700', textTransform: 'uppercase', marginBottom: 2 },
-    deloadStatus: { ...typography.headline, color: theme.success, marginBottom: spacing.xs },
-    deloadNeeded: { color: theme.warning },
-    emptyStateTitle: { ...typography.headline, color: theme.textPrimary, marginBottom: spacing.xs },
+    bodyText: { fontSize: 14, lineHeight: 22, color: theme.textPrimary },
+    liftRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    liftName: {
+      flex: 1,
+      minWidth: 0,
+      fontSize: 15,
+      lineHeight: 20,
+      fontWeight: '600',
+      color: theme.textPrimary,
+      marginRight: spacing.sm,
+    },
+    trendPill: {
+      minWidth: 26,
+      height: 22,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.xs,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: theme.surfaceSecondary,
+    },
+    trendPillUp: { backgroundColor: theme.successSoft },
+    trendPillDown: { backgroundColor: theme.dangerSoft },
+    trendPillText: {
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '600',
+      color: theme.textSecondary,
+    },
+    trendPillTextUp: { color: theme.success },
+    trendPillTextDown: { color: theme.danger },
+    liftAssessment: {
+      fontSize: 14,
+      lineHeight: 21,
+      fontWeight: '400',
+      color: theme.textSecondary,
+      marginTop: 4,
+    },
+    fatigueCard: {
+      marginBottom: spacing.md,
+      backgroundColor: theme.warningSoft,
+      borderWidth: 1,
+      borderColor: theme.warningBorder,
+    },
+    fatigueRow: { flexDirection: 'row', alignItems: 'flex-start' },
+    fatigueRowSpacing: { marginTop: spacing.sm },
+    fatigueDot: {
+      width: 6,
+      height: 6,
+      borderRadius: radius.full,
+      backgroundColor: theme.warning,
+      marginTop: 8,
+      marginRight: spacing.sm,
+    },
+    fatigueText: {
+      flex: 1,
+      fontSize: 14,
+      lineHeight: 22,
+      fontWeight: '400',
+      color: theme.textPrimary,
+    },
+    suggestionTypePill: {
+      alignSelf: 'flex-start',
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 3,
+      borderRadius: radius.xs,
+      backgroundColor: theme.primarySoft,
+      marginBottom: spacing.xs,
+    },
+    suggestionTypePillText: {
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '500',
+      color: theme.primary,
+    },
+    suggestionContent: {
+      fontSize: 14,
+      lineHeight: 22,
+      fontWeight: '400',
+      color: theme.textPrimary,
+    },
+    deloadPill: {
+      alignSelf: 'flex-start',
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 4,
+      borderRadius: radius.xs,
+      backgroundColor: theme.successSoft,
+      borderWidth: 1,
+      borderColor: theme.successBorder,
+      marginBottom: spacing.sm,
+    },
+    deloadPillLocal: {
+      backgroundColor: theme.warningSoft,
+      borderColor: theme.warningBorder,
+    },
+    deloadPillReactive: {
+      backgroundColor: theme.dangerSoft,
+      borderColor: theme.dangerBorder,
+    },
+    deloadPillText: {
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '600',
+      color: theme.success,
+    },
+    deloadPillTextLocal: { color: theme.warning },
+    deloadPillTextReactive: { color: theme.danger },
+    deloadPrescriptionBox: {
+      marginTop: spacing.sm,
+      padding: spacing.sm,
+      borderRadius: radius.md,
+      backgroundColor: theme.primarySoft,
+      borderWidth: 1,
+      borderColor: theme.primaryBorder,
+    },
+    deloadPrescriptionLabel: {
+      ...typography.caption,
+      color: theme.primary,
+      fontWeight: '600',
+      textTransform: 'uppercase',
+      marginBottom: 2,
+    },
+    deloadPrescriptionText: {
+      fontSize: 14,
+      lineHeight: 21,
+      fontWeight: '400',
+      color: theme.textPrimary,
+    },
+    emptyStateTitle: { ...typography.headline, fontWeight: '600', color: theme.textPrimary, marginBottom: spacing.xs },
     emptyStateActions: { marginTop: spacing.md, gap: spacing.sm },
-    // History section styles
-    segmentRow: { flexDirection: 'row', backgroundColor: theme.surfaceSecondary, borderRadius: 10, padding: 3 },
-    segment: { flex: 1, paddingVertical: spacing.sm, alignItems: 'center', borderRadius: 8 },
-    segmentActive: { backgroundColor: theme.primary },
-    segmentText: { ...typography.footnote, color: theme.textSecondary, fontWeight: '600' },
-    segmentTextActive: { color: theme.primaryText },
-    emptyText: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
+    emptyText: { ...typography.callout, fontWeight: '400', color: theme.textSecondary, lineHeight: 20 },
     historyCard: { marginBottom: spacing.sm },
     historyRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-    historyPeriod: { ...typography.headline, color: theme.textPrimary },
-    historyDate: { ...typography.footnote, color: theme.textTertiary, marginTop: 2 },
+    historyPeriod: { ...typography.headline, fontWeight: '600', color: theme.textPrimary },
+    historyDate: { ...typography.footnote, fontWeight: '400', color: theme.textTertiary, marginTop: 2 },
     historyActions: { flexDirection: 'row', gap: spacing.xs },
   });
 }

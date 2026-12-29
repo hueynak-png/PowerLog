@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
 import {
   createPreRestoreBackup,
@@ -79,7 +81,6 @@ export const restoreLatestCloudSnapshot = async (
 
     // Status is intentionally written only after the post-replacement checks.
     dependencies.markSnapshotRestored(meta);
-    return { meta, backupId: backup.backupId };
   } catch (restoreError) {
     if (!replacementStarted) throw restoreError;
 
@@ -94,6 +95,19 @@ export const restoreLatestCloudSnapshot = async (
 
     throw restoreError;
   }
+
+  if (Platform.OS === 'web') {
+    try {
+      const { cancelScheduledAutoSync } = require('./autoSyncService.web') as typeof import('./autoSyncService.web');
+      cancelScheduledAutoSync();
+      const { getDatabase } = require('@/src/db/database') as typeof import('@/src/db/database');
+      const { resetDeltaSyncBaseline } = require('./deltaSyncService.web') as typeof import('./deltaSyncService.web');
+      await resetDeltaSyncBaseline(await getDatabase(), { advanceRemoteCursor: true });
+    } catch {
+      // The validated snapshot is already restored; delta bookkeeping is best effort.
+    }
+  }
+  return { meta, backupId: backup.backupId };
 };
 
 export const restoreCloudSnapshotById = async (

@@ -106,13 +106,15 @@ const pruneOldSnapshots = async (
     ).bind(syncKeyId).all<{ id: string; r2_key: string }>();
 
     const staleSnapshots = (result.results ?? []).slice(keepCount);
-    for (const row of staleSnapshots) {
-      await env.SYNC_SNAPSHOTS.delete(row.r2_key).catch(() => undefined);
-      await env.SYNC_DB.prepare('DELETE FROM snapshot_manifests WHERE id = ? AND sync_key_id = ?')
-        .bind(row.id, syncKeyId)
-        .run()
-        .catch(() => undefined);
-    }
+    await Promise.allSettled(
+      staleSnapshots.map(async (row) => {
+        await env.SYNC_SNAPSHOTS.delete(row.r2_key).catch(() => undefined);
+        await env.SYNC_DB.prepare('DELETE FROM snapshot_manifests WHERE id = ? AND sync_key_id = ?')
+          .bind(row.id, syncKeyId)
+          .run()
+          .catch(() => undefined);
+      }),
+    );
   } catch {
     // best-effort cleanup
   }
@@ -194,6 +196,7 @@ export const uploadSnapshotForKey = async (
   syncKeyId: string,
   snapshot: Uint8Array,
   rawHeaders: UploadSnapshotHeaders,
+  executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void },
 ): Promise<Response> => {
   const parsedHeaders = uploadHeadersSchema.safeParse({
     schemaVersion: rawHeaders.schemaVersion,
@@ -230,22 +233,31 @@ export const uploadSnapshotForKey = async (
     return jsonResponse({ error: 'Snapshot checksum mismatch' }, 400);
   }
 
+  const existingSnapshot = await latestSnapshotForKey(env, syncKeyId);
+
   if (expectedSha === 'none') {
-    const existing = await latestSnapshotForKey(env, syncKeyId);
-    if (existing) {
+    if (existingSnapshot) {
       return jsonResponse({
         error: 'Remote snapshot already exists',
-        latestSnapshot: toSnapshotMeta(existing),
+        latestSnapshot: toSnapshotMeta(existingSnapshot),
       }, 409);
     }
   } else if (expectedSha) {
-    const existing = await latestSnapshotForKey(env, syncKeyId);
-    if (!existing || existing.sha256.toLowerCase() !== expectedSha) {
+    if (!existingSnapshot || existingSnapshot.sha256.toLowerCase() !== expectedSha) {
       return jsonResponse({
         error: 'Remote snapshot has changed',
-        latestSnapshot: existing ? toSnapshotMeta(existing) : null,
+        latestSnapshot: existingSnapshot ? toSnapshotMeta(existingSnapshot) : null,
       }, 409);
     }
+  }
+
+  // Idempotent no-op when uploading byte-for-byte identical snapshot as latest
+  if (
+    expectedSha !== 'none' &&
+    existingSnapshot &&
+    existingSnapshot.sha256.toLowerCase() === actualHash
+  ) {
+    return jsonResponse({ success: true, data: toSnapshotMeta(existingSnapshot), deduplicated: true }, 201);
   }
 
   const syncKeyRow = await env.SYNC_DB.prepare(
@@ -338,7 +350,299 @@ export const uploadSnapshotForKey = async (
     throw error;
   }
 
-  await pruneOldSnapshots(env, syncKeyId);
+  if (executionCtx && typeof executionCtx.waitUntil === 'function') {
+    try {
+      executionCtx.waitUntil(pruneOldSnapshots(env, syncKeyId));
+    } catch {
+      await pruneOldSnapshots(env, syncKeyId);
+    }
+  } else {
+    await pruneOldSnapshots(env, syncKeyId);
+  }
 
   return jsonResponse({ success: true, data: toSnapshotMeta(inserted) }, 201);
+};
+
+// ---------------------------------------------------------------------------
+// Row-Level Incremental Delta Sync (P2-4)
+// ---------------------------------------------------------------------------
+
+export const MAX_DELTA_BODY_BYTES = 1 * 1024 * 1024;
+const MAX_DELTA_OPS_PER_PUSH = 500;
+const MAX_DELTA_OPS_PER_PULL = 500;
+const DEFAULT_DELTA_PULL_LIMIT = 200;
+const MAX_DELTA_HISTORY_PER_KEY = 5000;
+const MAX_DELTA_PAYLOAD_JSON_BYTES = 32 * 1024;
+
+export const ALLOWED_DELTA_TABLES = [
+  'profile',
+  'exercises',
+  'workout_sessions',
+  'workout_exercises',
+  'workout_sets',
+  'set_form_analyses',
+  'bodyweight_entries',
+  'nutrition_entries',
+  'nutrition_presets',
+  'maxes',
+  'rest_days',
+  'weekly_reviews',
+  'program_day_reschedules',
+] as const;
+
+export type DeltaTableName = (typeof ALLOWED_DELTA_TABLES)[number];
+
+const deltaOpSchema = z.object({
+  id: z.string().min(1).max(128),
+  tableName: z.enum(ALLOWED_DELTA_TABLES),
+  rowId: z.string().min(1).max(128),
+  opType: z.enum(['upsert', 'delete']),
+  payload: z.record(z.string(), z.unknown()).nullable().optional(),
+  updatedAt: z.string().min(1).max(64),
+});
+
+const deltaPushBodySchema = z.object({
+  ops: z.array(deltaOpSchema).max(MAX_DELTA_OPS_PER_PUSH),
+});
+
+interface DeltaOpRow {
+  seq: number;
+  id: string;
+  table_name: DeltaTableName;
+  row_id: string;
+  op_type: 'upsert' | 'delete';
+  payload_json: string | null;
+  updated_at: string;
+  client_id: string | null;
+  created_at: string;
+}
+
+const isMissingDeltaTableError = (error: unknown): boolean => {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /no such table:\s*sync_delta_ops/i.test(message);
+};
+
+const pruneOldDeltaOps = async (env: Env, syncKeyId: string): Promise<void> => {
+  try {
+    const cutoff = await env.SYNC_DB.prepare(
+      `SELECT seq FROM sync_delta_ops
+       WHERE sync_key_id = ?
+       ORDER BY seq DESC
+       LIMIT 1 OFFSET ?`,
+    ).bind(syncKeyId, MAX_DELTA_HISTORY_PER_KEY).first<{ seq: number }>();
+
+    if (cutoff && Number.isFinite(cutoff.seq)) {
+      await env.SYNC_DB.prepare(
+        'DELETE FROM sync_delta_ops WHERE sync_key_id = ? AND seq <= ?',
+      ).bind(syncKeyId, cutoff.seq).run();
+    }
+  } catch {
+    // Best-effort pruning only.
+  }
+};
+
+export const pushDeltaOpsForKey = async (
+  env: Env,
+  syncKeyId: string,
+  rawBody: unknown,
+  clientIdHeader?: string,
+  executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void },
+): Promise<Response> => {
+  const parsed = deltaPushBodySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return jsonResponse(
+      { error: 'Invalid delta sync payload', details: parsed.error.issues },
+      400,
+    );
+  }
+
+  const syncKey = await env.SYNC_DB.prepare(
+    'SELECT id FROM sync_keys WHERE id = ? AND revoked_at IS NULL LIMIT 1',
+  ).bind(syncKeyId).first<{ id: string }>();
+
+  if (!syncKey) {
+    return jsonResponse({ error: 'Sync key not found' }, 404);
+  }
+
+  const clientId = clientIdHeader?.trim().slice(0, 128) || null;
+  const nowIso = new Date().toISOString();
+  const ops = parsed.data.ops;
+
+  // Validate payload sizes before hitting D1.
+  const serializedPayloads: Array<string | null> = [];
+  for (const op of ops) {
+    if (op.opType === 'delete') {
+      serializedPayloads.push(null);
+      continue;
+    }
+    if (!op.payload || typeof op.payload !== 'object') {
+      return jsonResponse({ error: `Upsert op ${op.id} requires a payload object` }, 400);
+    }
+    const serialized = JSON.stringify(op.payload);
+    if (textEncoder.encode(serialized).byteLength > MAX_DELTA_PAYLOAD_JSON_BYTES) {
+      return jsonResponse({ error: `Delta op ${op.id} payload exceeds 32 KB limit` }, 413);
+    }
+    serializedPayloads.push(serialized);
+  }
+
+  try {
+    if (ops.length > 0) {
+      const statements = ops.map((op, index) =>
+        env.SYNC_DB.prepare(
+          `INSERT OR IGNORE INTO sync_delta_ops
+             (id, sync_key_id, table_name, row_id, op_type, payload_json, updated_at, client_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          op.id,
+          syncKeyId,
+          op.tableName,
+          op.rowId,
+          op.opType,
+          serializedPayloads[index],
+          op.updatedAt,
+          clientId,
+          nowIso,
+        ),
+      );
+
+      const batchableDb = env.SYNC_DB as D1Database & {
+        batch?: (stmts: D1PreparedStatement[]) => Promise<unknown>;
+      };
+      if (typeof batchableDb.batch === 'function') {
+        await batchableDb.batch(statements);
+      } else {
+        for (const stmt of statements) {
+          await stmt.run();
+        }
+      }
+
+      await env.SYNC_DB.prepare(
+        'UPDATE sync_keys SET last_used_at = ? WHERE id = ?',
+      ).bind(nowIso, syncKeyId).run().catch(() => undefined);
+    }
+
+    const latestRow = await env.SYNC_DB.prepare(
+      'SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM sync_delta_ops WHERE sync_key_id = ?',
+    ).bind(syncKeyId).first<{ latest_seq: number }>();
+
+    const latestSeq = Number(latestRow?.latest_seq ?? 0);
+
+    if (ops.length > 0) {
+      if (executionCtx && typeof executionCtx.waitUntil === 'function') {
+        try {
+          executionCtx.waitUntil(pruneOldDeltaOps(env, syncKeyId));
+        } catch {
+          await pruneOldDeltaOps(env, syncKeyId);
+        }
+      } else {
+        await pruneOldDeltaOps(env, syncKeyId);
+      }
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        data: {
+          accepted: ops.length,
+          latestSeq,
+        },
+      },
+      200,
+    );
+  } catch (error) {
+    if (isMissingDeltaTableError(error)) {
+      return jsonResponse(
+        { error: 'Delta sync migration is not initialized yet' },
+        503,
+      );
+    }
+    throw error;
+  }
+};
+
+export const pullDeltaOpsForKey = async (
+  env: Env,
+  syncKeyId: string,
+  rawSinceSeq?: string,
+  rawLimit?: string,
+): Promise<Response> => {
+  const syncKey = await env.SYNC_DB.prepare(
+    'SELECT id FROM sync_keys WHERE id = ? AND revoked_at IS NULL LIMIT 1',
+  ).bind(syncKeyId).first<{ id: string }>();
+
+  if (!syncKey) {
+    return jsonResponse({ error: 'Sync key not found' }, 404);
+  }
+
+  const parsedSince = Number.parseInt(rawSinceSeq ?? '0', 10);
+  const sinceSeq = Number.isFinite(parsedSince) && parsedSince > 0 ? parsedSince : 0;
+
+  const parsedLimit = Number.parseInt(rawLimit ?? String(DEFAULT_DELTA_PULL_LIMIT), 10);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(MAX_DELTA_OPS_PER_PULL, Math.max(1, parsedLimit))
+    : DEFAULT_DELTA_PULL_LIMIT;
+
+  try {
+    const result = await env.SYNC_DB.prepare(
+      `SELECT seq, id, table_name, row_id, op_type, payload_json, updated_at, client_id, created_at
+       FROM sync_delta_ops
+       WHERE sync_key_id = ? AND seq > ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+    ).bind(syncKeyId, sinceSeq, limit + 1).all<DeltaOpRow>();
+
+    const allRows = result.results ?? [];
+    const hasMore = allRows.length > limit;
+    const pageRows = hasMore ? allRows.slice(0, limit) : allRows;
+
+    const latestRow = await env.SYNC_DB.prepare(
+      'SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM sync_delta_ops WHERE sync_key_id = ?',
+    ).bind(syncKeyId).first<{ latest_seq: number }>();
+
+    const latestSeq = Number(latestRow?.latest_seq ?? 0);
+    const nextSeq = pageRows.length > 0 ? Number(pageRows[pageRows.length - 1].seq) : sinceSeq;
+
+    const ops = pageRows.map((row) => {
+      let payload: Record<string, unknown> | null = null;
+      if (row.payload_json) {
+        try {
+          payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+        } catch {
+          payload = null;
+        }
+      }
+      return {
+        seq: Number(row.seq),
+        id: row.id,
+        tableName: row.table_name,
+        rowId: row.row_id,
+        opType: row.op_type,
+        payload,
+        updatedAt: row.updated_at,
+        clientId: row.client_id ?? undefined,
+        createdAt: row.created_at,
+      };
+    });
+
+    return jsonResponse(
+      {
+        success: true,
+        data: {
+          ops,
+          nextSeq,
+          latestSeq,
+          hasMore,
+        },
+      },
+      200,
+    );
+  } catch (error) {
+    if (isMissingDeltaTableError(error)) {
+      return jsonResponse(
+        { error: 'Delta sync migration is not initialized yet' },
+        503,
+      );
+    }
+    throw error;
+  }
 };

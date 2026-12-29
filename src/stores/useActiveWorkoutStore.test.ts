@@ -4,7 +4,7 @@ import * as programRepository from '@/src/repositories/programRepository';
 import * as repositories from '@/src/repositories';
 
 import type { ActiveWorkoutExercise } from './useActiveWorkoutStore';
-import { clearPersistedActiveSession, useActiveWorkoutStore } from './useActiveWorkoutStore';
+import { clearPersistedActiveSession, getPersistedActiveSessionId, useActiveWorkoutStore } from './useActiveWorkoutStore';
 import { useTimerStore } from './useTimerStore';
 
 jest.mock('@/src/repositories', () => ({
@@ -265,6 +265,56 @@ describe('useActiveWorkoutStore - deduplication & lifecycle sync', () => {
   });
 
   describe('hydrateActiveWorkout', () => {
+    it('preserves the active session ID when loading history and restores it without a date lookup', async () => {
+      const db = createMockDb();
+      const active = makeSession({ id: 'session-active' });
+      const historical = makeSession({ id: 'session-past', endedAt: '2024-05-01T11:00:00.000Z' });
+      const { startWorkout, loadWorkout, hydrateActiveWorkout } = useActiveWorkoutStore.getState();
+      mockedRepositories.createWorkoutSession.mockResolvedValue(active);
+      mockedRepositories.getWorkoutSession.mockImplementation(async (_db, id) =>
+        id === active.id ? active : historical,
+      );
+      mockedRepositories.getWorkoutExercises.mockResolvedValue([]);
+      mockedRepositories.getSessionSets.mockResolvedValue([]);
+
+      await startWorkout(asDb(db));
+      await loadWorkout(asDb(db), historical.id);
+
+      expect(useActiveWorkoutStore.getState().session?.id).toBe(historical.id);
+      expect(useActiveWorkoutStore.getState().isActive).toBe(false);
+      expect(getPersistedActiveSessionId()).toBe(active.id);
+
+      await expect(hydrateActiveWorkout(asDb(db))).resolves.toEqual(active);
+      expect(useActiveWorkoutStore.getState().session?.id).toBe(active.id);
+      expect(useActiveWorkoutStore.getState().isActive).toBe(true);
+      expect(db.getFirstAsync).not.toHaveBeenCalled();
+    });
+
+    it('does not overwrite a summary that loads while the active workout is being restored', async () => {
+      const db = asDb(createMockDb());
+      const active = makeSession({ id: 'session-active' });
+      const firstHistory = makeSession({ id: 'session-detail', endedAt: '2024-05-01T11:00:00.000Z' });
+      const secondHistory = makeSession({ id: 'session-summary', endedAt: '2024-05-02T11:00:00.000Z' });
+      const { startWorkout, loadWorkout, hydrateActiveWorkout } = useActiveWorkoutStore.getState();
+      mockedRepositories.createWorkoutSession.mockResolvedValue(active);
+      mockedRepositories.getWorkoutSession.mockResolvedValueOnce(firstHistory);
+      mockedRepositories.getWorkoutExercises.mockResolvedValue([]);
+      mockedRepositories.getSessionSets.mockResolvedValue([]);
+      await startWorkout(db);
+      await loadWorkout(db, firstHistory.id);
+
+      mockedRepositories.getWorkoutSession
+        .mockImplementationOnce(async () => {
+          await loadWorkout(db, secondHistory.id);
+          return active;
+        })
+        .mockResolvedValueOnce(secondHistory);
+
+      await expect(hydrateActiveWorkout(db)).resolves.toBeNull();
+      expect(useActiveWorkoutStore.getState().session?.id).toBe(secondHistory.id);
+      expect(getPersistedActiveSessionId()).toBe(active.id);
+    });
+
     it("recovers today's unfinished session from SQLite when the store is empty and starts the timer", async () => {
       const db = createMockDb();
       db.getFirstAsync.mockResolvedValueOnce({ id: 'session-today' });
@@ -359,6 +409,154 @@ describe('useActiveWorkoutStore - deduplication & lifecycle sync', () => {
       expect(state.exercises).toEqual([]);
 
       expect(useTimerStore.getState().isRunning).toBe(false);
+    });
+  });
+
+  describe('P0-4 regressions', () => {
+    describe('completeWorkout', () => {
+      it('saves working-set volume and completion while live progress includes warm-ups', async () => {
+        const db = createMockDb();
+        const session = makeSession();
+        const warmup = makeWorkoutSet({ id: 'warmup', isWarmup: true, completed: true, actualWeight: 40, actualReps: 5 });
+        const working = makeWorkoutSet({ id: 'working', completed: true, actualWeight: 80, actualReps: 5 });
+        const incomplete = makeWorkoutSet({ id: 'incomplete', plannedWeight: 80, plannedReps: 5 });
+        const exercise = makeActiveExercise();
+        useActiveWorkoutStore.setState({
+          session,
+          exercises: [{ ...exercise, sets: [warmup] }],
+          isActive: true,
+        });
+        const state = useActiveWorkoutStore.getState();
+        expect(state.getTotalVolume()).toBe(0);
+        expect(state.getCompletionRate()).toBe(0);
+
+        useActiveWorkoutStore.setState({ exercises: [{ ...exercise, sets: [warmup, working, incomplete] }] });
+        expect(state.getSetsCompleted()).toBe(2);
+        expect(state.getSetsTotal()).toBe(3);
+        expect(state.getTotalVolume()).toBe(400);
+        expect(state.getCompletionRate()).toBe(0.5);
+
+        await state.completeWorkout(asDb(db));
+        expect(mockedRepositories.completeWorkoutSession).toHaveBeenCalledWith(
+          db, session.id, expect.any(String), expect.any(Number), 0.5, 400,
+        );
+      });
+
+      it('resets the timer store after completion and is idempotent on repeated calls', async () => {
+        const db = createMockDb();
+        const activeSession = makeSession({
+          id: 'session-active',
+          programDayId: 'day-1',
+          endedAt: undefined,
+        });
+
+        useActiveWorkoutStore.setState({
+          session: activeSession,
+          exercises: [makeActiveExercise({ id: 'we-active', workoutSessionId: 'session-active' })],
+          isActive: true,
+        });
+        useTimerStore.getState().startFrom(activeSession.startedAt);
+        useTimerStore.setState({ restEndAt: Date.now() + 60000, restRemainingSec: 60 });
+
+        await useActiveWorkoutStore.getState().completeWorkout(asDb(db));
+
+        expect(mockedRepositories.completeWorkoutSession).toHaveBeenCalledTimes(1);
+        expect(mockedRepositories.completeWorkoutSession).toHaveBeenCalledWith(
+          db,
+          'session-active',
+          expect.any(String),
+          expect.any(Number),
+          expect.any(Number),
+          expect.any(Number),
+        );
+        expect(mockedProgramRepository.advanceCycleDay).toHaveBeenCalledTimes(1);
+        expect(mockedProgramRepository.advanceCycleDay).toHaveBeenCalledWith(db);
+
+        const timerAfterFirstCall = useTimerStore.getState();
+        expect(timerAfterFirstCall.isRunning).toBe(false);
+        expect(timerAfterFirstCall.restEndAt).toBeNull();
+
+        const stateAfterFirstCall = useActiveWorkoutStore.getState();
+        expect(stateAfterFirstCall.session?.endedAt).toEqual(expect.any(String));
+        expect(stateAfterFirstCall.isActive).toBe(false);
+
+        await useActiveWorkoutStore.getState().completeWorkout(asDb(db));
+
+        expect(mockedRepositories.completeWorkoutSession).toHaveBeenCalledTimes(1);
+        expect(mockedProgramRepository.advanceCycleDay).toHaveBeenCalledTimes(1);
+
+        const timerAfterSecondCall = useTimerStore.getState();
+        expect(timerAfterSecondCall.isRunning).toBe(false);
+        expect(timerAfterSecondCall.restEndAt).toBeNull();
+      });
+    });
+
+    describe('discardWorkout', () => {
+      it('only clears local state and timer when the session is already completed', async () => {
+        const db = createMockDb();
+        const completedSession = makeSession({
+          id: 'session-completed',
+          endedAt: '2024-05-01T11:00:00.000Z',
+        });
+
+        useActiveWorkoutStore.setState({
+          session: completedSession,
+          exercises: [makeActiveExercise({ id: 'we-completed', workoutSessionId: 'session-completed' })],
+          isActive: true,
+        });
+        useTimerStore.getState().startFrom(completedSession.startedAt);
+        useTimerStore.setState({ restEndAt: Date.now() + 60000, restRemainingSec: 60 });
+
+        await useActiveWorkoutStore.getState().discardWorkout(asDb(db));
+
+        expect(mockedRepositories.deleteWorkoutExercise).not.toHaveBeenCalled();
+        expect(mockedRepositories.completeWorkoutSession).not.toHaveBeenCalled();
+
+        const state = useActiveWorkoutStore.getState();
+        expect(state.session).toBeNull();
+        expect(state.isActive).toBe(false);
+        expect(state.exercises).toEqual([]);
+
+        const timer = useTimerStore.getState();
+        expect(timer.isRunning).toBe(false);
+        expect(timer.restEndAt).toBeNull();
+        expect(timer.startTime).toBeNull();
+      });
+    });
+
+    describe('startWorkout', () => {
+      it('uses the local calendar date when no date is provided', async () => {
+        const db = createMockDb();
+        const today = getTodayLocalDate();
+        const createdSession = makeSession({
+          id: 'session-local-date',
+          date: today,
+          startedAt: '2024-05-04T09:00:00.000Z',
+        });
+
+        mockedRepositories.createWorkoutSession.mockResolvedValue(createdSession);
+
+        await useActiveWorkoutStore.getState().startWorkout(asDb(db));
+
+        expect(today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(mockedRepositories.createWorkoutSession).toHaveBeenCalledTimes(1);
+        expect(mockedRepositories.createWorkoutSession).toHaveBeenCalledWith(
+          db,
+          expect.objectContaining({
+            date: today,
+            startedAt: expect.any(String),
+            aiSummaryStatus: 'not_requested',
+          }),
+        );
+
+        const state = useActiveWorkoutStore.getState();
+        expect(state.session?.id).toBe('session-local-date');
+        expect(state.isActive).toBe(true);
+        expect(state.exercises).toEqual([]);
+
+        expect(useTimerStore.getState().isRunning).toBe(true);
+        expect(useTimerStore.getState().startTime).toBe(new Date(createdSession.startedAt).getTime());
+      });
     });
   });
 });

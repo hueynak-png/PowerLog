@@ -18,6 +18,53 @@ interface NutritionEntryRow {
   updated_at?: string | null;
 }
 
+interface BatchCapableDatabase {
+  withBatchAsync?: (task: () => Promise<unknown>) => Promise<unknown>;
+}
+
+/**
+ * P1-7: per-date serialization queue so concurrent `upsertNutritionByDate`
+ * calls for the same date never interleave their read-modify-write cycles.
+ */
+const upsertQueueByDate = new Map<string, Promise<unknown>>();
+
+export const withDateSerialization = async <T>(date: string, task: () => Promise<T>): Promise<T> => {
+  const previous = upsertQueueByDate.get(date) ?? Promise.resolve();
+
+  // Run the task regardless of whether the previous task succeeded or failed.
+  const run = previous.then(task, task);
+
+  // The queue only needs to know *when* the previous task settled; it must
+  // never reject, otherwise the chain would poison later writers.
+  const settled: Promise<unknown> = run.then(
+    () => undefined,
+    () => undefined,
+  );
+
+  upsertQueueByDate.set(date, settled);
+
+  try {
+    return await run;
+  } finally {
+    if (upsertQueueByDate.get(date) === settled) {
+      upsertQueueByDate.delete(date);
+    }
+  }
+};
+
+const runInBatch = async <T>(db: SQLiteDatabase, task: () => Promise<T>): Promise<T> => {
+  const candidate = db as unknown as BatchCapableDatabase;
+  const runner = candidate.withBatchAsync;
+
+  if (typeof runner === 'function') {
+    const result = await runner.call(db, task);
+
+    return result as T;
+  }
+
+  return task();
+};
+
 const parseStringArray = (value: string | null | undefined): string[] => {
   if (!value) {
     return [];
@@ -209,12 +256,48 @@ export const getNutritionByDate = async (db: SQLiteDatabase, date: string): Prom
 };
 
 export const getRecentNutrition = async (db: SQLiteDatabase, limit = 30): Promise<NutritionEntry[]> => {
-  const rows = await db.getAllAsync<NutritionEntryRow>(
-    "SELECT * FROM nutrition_entries ORDER BY date DESC, COALESCE(updated_at, '') DESC, rowid DESC LIMIT ?",
-    [limit],
-  );
+  const target = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
 
-  return rows.map(toNutritionEntry);
+  if (target <= 0) {
+    return [];
+  }
+
+  const pageSize = Math.max(target * 2, 50);
+  const seenDates = new Set<string>();
+  const entries: NutritionEntry[] = [];
+  let offset = 0;
+
+  while (entries.length < target) {
+    const rows = await db.getAllAsync<NutritionEntryRow>(
+      "SELECT * FROM nutrition_entries ORDER BY date DESC, COALESCE(updated_at, '') DESC, rowid DESC LIMIT ? OFFSET ?",
+      [pageSize, offset],
+    );
+
+    if (rows.length === 0) {
+      break;
+    }
+
+    for (const row of rows) {
+      if (seenDates.has(row.date)) {
+        continue;
+      }
+
+      seenDates.add(row.date);
+      entries.push(toNutritionEntry(row));
+
+      if (entries.length >= target) {
+        break;
+      }
+    }
+
+    offset += rows.length;
+
+    if (rows.length < pageSize) {
+      break;
+    }
+  }
+
+  return entries;
 };
 
 const hasUpdate = (updates: Partial<NutritionEntry>, key: keyof NutritionEntry): boolean =>
@@ -353,34 +436,50 @@ export const upsertNutritionByDate = async (
   db: SQLiteDatabase,
   entry: Omit<NutritionEntry, 'id'>,
 ): Promise<NutritionEntry> => {
-  const existing = await getNutritionByDate(db, entry.date);
+  return withDateSerialization(entry.date, () =>
+    runInBatch(db, async () => {
+      const rows = await db.getAllAsync<NutritionEntryRow>(
+        "SELECT * FROM nutrition_entries WHERE date = ? ORDER BY COALESCE(updated_at, '') DESC, rowid DESC",
+        [entry.date],
+      );
 
-  if (!existing) {
-    return addNutritionEntry(db, entry);
-  }
+      if (rows.length === 0) {
+        return addNutritionEntry(db, entry);
+      }
 
-  const updates: Partial<NutritionEntry> = {
-    date: entry.date,
-    statusTags: entry.statusTags,
-    notes: entry.notes,
-    foodItems: entry.foodItems,
-    totalCalories: entry.totalCalories,
-    totalProtein: entry.totalProtein,
-    totalCarbs: entry.totalCarbs,
-    totalFat: entry.totalFat,
-  };
+      const primary = toNutritionEntry(rows[0]);
 
-  if (entry.aiTags !== undefined) {
-    updates.aiTags = entry.aiTags;
-  }
+      const updates: Partial<NutritionEntry> = {
+        date: entry.date,
+        statusTags: entry.statusTags,
+        notes: entry.notes,
+        foodItems: entry.foodItems,
+        totalCalories: entry.totalCalories,
+        totalProtein: entry.totalProtein,
+        totalCarbs: entry.totalCarbs,
+        totalFat: entry.totalFat,
+      };
 
-  if (entry.updatedAt !== undefined) {
-    updates.updatedAt = entry.updatedAt;
-  }
+      if (entry.aiTags !== undefined) {
+        updates.aiTags = entry.aiTags;
+      }
 
-  const updated = await applyNutritionUpdates(db, existing.id, updates, existing);
+      if (entry.updatedAt !== undefined) {
+        updates.updatedAt = entry.updatedAt;
+      }
 
-  return updated ?? existing;
+      const updated = await applyNutritionUpdates(db, primary.id, updates, primary);
+
+      if (rows.length > 1) {
+        await db.runAsync('DELETE FROM nutrition_entries WHERE date = ? AND id <> ?', [
+          entry.date,
+          primary.id,
+        ]);
+      }
+
+      return updated ?? primary;
+    }),
+  );
 };
 
 export const deleteNutritionEntry = async (db: SQLiteDatabase, id: string): Promise<void> => {

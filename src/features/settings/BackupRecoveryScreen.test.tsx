@@ -7,6 +7,7 @@ jest.mock('expo-router', () => ({
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
 jest.mock('react-native-safe-area-context', () => {
@@ -60,6 +61,11 @@ jest.mock('@/src/services/backupRecoveryService', () => ({
   getCurrentDbMeta: jest.fn(),
   listBackupKeys: jest.fn(),
   restoreFromBackup: jest.fn(),
+}));
+
+jest.mock('@/src/services/restoreRuntimeService', () => ({
+  isWorkoutInProgressForRestore: jest.fn(() => false),
+  resetClientRuntimeAfterRestore: jest.fn(async () => undefined),
 }));
 
 import {

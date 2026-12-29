@@ -46,12 +46,16 @@ interface PlottedPoint extends DataPoint {
   index: number;
 }
 
-function formatYAxisValue(val: number, unit: string): string {
+export function formatYAxisValue(val: number, unit: string): string {
   if (!Number.isFinite(val)) {
-    return `0${unit}`;
+    return unit ? (unit === '%' ? '0%' : `0${unit}`) : '0';
   }
   if (Math.abs(val) >= 10000) {
-    return `${Number((val / 1000).toFixed(1))}k`;
+    const compact = `${Number((val / 1000).toFixed(1))}k`;
+    if (!unit) {
+      return compact;
+    }
+    return unit === '%' ? `${compact}%` : `${compact} ${unit}`;
   }
   return `${Math.round(val)}${unit}`;
 }
@@ -166,11 +170,20 @@ export function LineChart({
 
   const [chartContainerWidth, setChartContainerWidth] = React.useState(320);
   const [selectedIndex, setSelectedIndex] = React.useState<number | null>(null);
+  const [hoveredIndex, setHoveredIndex] = React.useState<number | null>(null);
   const [pillWidth, setPillWidth] = React.useState(124);
+  const pointsRef = React.useRef<PlottedPoint[]>([]);
+
+  // Reset inspection state whenever data contents change (even if length stays identical)
+  const dataSignature = React.useMemo(
+    () => data.map((d) => `${d.label}:${d.value}`).join('|'),
+    [data],
+  );
 
   React.useEffect(() => {
-    setSelectedIndex((prev) => (prev !== null && prev < data.length ? prev : null));
-  }, [data.length]);
+    setSelectedIndex(null);
+    setHoveredIndex(null);
+  }, [dataSignature]);
 
   const handleContainerLayout = React.useCallback((event: LayoutChangeEvent) => {
     const measured = Math.round(event.nativeEvent.layout.width);
@@ -191,9 +204,78 @@ export function LineChart({
     setSelectedIndex((current) => (current === index ? null : index));
   }, []);
 
+  const resolveNearestIndexFromEvent = React.useCallback((event: unknown): number | null => {
+    const currentPoints = pointsRef.current;
+    if (currentPoints.length === 0) {
+      return null;
+    }
+    const ev = event as {
+      nativeEvent?: { offsetX?: number; locationX?: number; clientX?: number };
+      clientX?: number;
+      currentTarget?: { getBoundingClientRect?: () => { left: number } };
+    };
+    const clientX = ev?.nativeEvent?.clientX ?? ev?.clientX;
+    const rect = ev?.currentTarget?.getBoundingClientRect?.();
+    let relX: number | null = null;
+    if (typeof clientX === 'number' && rect && typeof rect.left === 'number') {
+      relX = clientX - rect.left;
+    } else {
+      const offsetX = ev?.nativeEvent?.offsetX ?? ev?.nativeEvent?.locationX;
+      if (typeof offsetX === 'number' && Number.isFinite(offsetX)) {
+        relX = offsetX;
+      }
+    }
+    if (relX === null) {
+      return null;
+    }
+    if (currentPoints.length === 1) {
+      return 0;
+    }
+
+    let nearestIdx = 0;
+    let minDist = Infinity;
+    for (let i = 0; i < currentPoints.length; i++) {
+      const dist = Math.abs(currentPoints[i].x - relX);
+      if (dist < minDist) {
+        minDist = dist;
+        nearestIdx = i;
+      }
+    }
+    return nearestIdx;
+  }, []);
+
+  const handleWebScrub = React.useCallback(
+    (event: unknown, isPointerDown = false) => {
+      const idx = resolveNearestIndexFromEvent(event);
+      if (idx === null) return;
+      setHoveredIndex((prev) => (prev === idx ? prev : idx));
+      if (isPointerDown) {
+        const ev = event as {
+          pointerType?: string;
+          nativeEvent?: { pointerType?: string };
+        };
+        const pointerType = ev?.pointerType ?? ev?.nativeEvent?.pointerType;
+        if (pointerType && pointerType !== 'mouse') {
+          setSelectedIndex(idx);
+        }
+      }
+    },
+    [resolveNearestIndexFromEvent],
+  );
+
+  const handleWebMouseLeave = React.useCallback(() => {
+    setHoveredIndex(null);
+  }, []);
+
   if (data.length === 0) {
+    pointsRef.current = [];
     return (
-      <View style={styles.container}>
+      <View
+        style={styles.container}
+        accessible
+        accessibilityRole="image"
+        accessibilityLabel={`${title}: ${t('chart.noData')}`}
+      >
         <View style={styles.headerRow}>
           <Text style={[styles.title, { color: theme.textPrimary }]}>{title}</Text>
           <Text
@@ -219,30 +301,35 @@ export function LineChart({
     );
   }
 
+  const values = data.map((d) => (Number.isFinite(d.value) ? d.value : 0));
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+  const maxAbsVal = Math.max(Math.abs(minVal), Math.abs(maxVal));
+  const isFlat = maxVal === minVal;
+  const range = maxVal - minVal || 1;
+  const midVal = (minVal + maxVal) / 2;
+
   const svgWidth = Math.max(chartContainerWidth, 240);
-  const padding = { top: 18, right: 16, bottom: 28, left: 48 };
+  const hasWideYAxis = Boolean(unit) && maxAbsVal >= 10000;
+  const padding = { top: 18, right: 16, bottom: 28, left: hasWideYAxis ? 58 : 48 };
   const chartW = Math.max(svgWidth - padding.left - padding.right, 40);
   const chartH = Math.max(height - padding.top - padding.bottom, 40);
   const baselineY = padding.top + chartH;
   const midY = padding.top + chartH / 2;
 
-  const values = data.map((d) => d.value);
-  const minVal = Math.min(...values);
-  const maxVal = Math.max(...values);
-  const isFlat = maxVal === minVal;
-  const range = maxVal - minVal || 1;
-  const midVal = (minVal + maxVal) / 2;
-
   const points: PlottedPoint[] =
     data.length === 1
       ? [{ ...data[0], x: padding.left + chartW / 2, y: midY, index: 0 }]
       : data.map((d, i) => {
+          const val = Number.isFinite(d.value) ? d.value : 0;
           const x = padding.left + (i / Math.max(data.length - 1, 1)) * chartW;
           const y = isFlat
             ? midY
-            : padding.top + chartH - ((d.value - minVal) / range) * chartH;
-          return { ...d, x, y, index: i };
+            : padding.top + chartH - ((val - minVal) / range) * chartH;
+          return { ...d, value: val, x, y, index: i };
         });
+
+  pointsRef.current = points;
 
   const firstPoint = points[0];
   const lastPoint = points[points.length - 1];
@@ -252,18 +339,21 @@ export function LineChart({
       ? `${curvePath} L ${lastPoint.x.toFixed(2)} ${baselineY.toFixed(2)} L ${firstPoint.x.toFixed(2)} ${baselineY.toFixed(2)} Z`
       : '';
 
-  const activeSelectedIndex =
+  const validHoveredIndex =
+    hoveredIndex !== null && hoveredIndex < points.length ? hoveredIndex : null;
+  const validSelectedIndex =
     selectedIndex !== null && selectedIndex < points.length ? selectedIndex : null;
-  const selectedPoint = activeSelectedIndex !== null ? points[activeSelectedIndex] : null;
-  const highlightedPoint = selectedPoint ?? lastPoint;
+  const activeIndex = validHoveredIndex ?? validSelectedIndex;
+  const activePoint = activeIndex !== null ? points[activeIndex] : null;
+  const highlightedPoint = activePoint ?? lastPoint;
 
   const headerValue = formatPointValue(highlightedPoint.value);
-  const pillText = selectedPoint
-    ? `${selectedPoint.label} · ${formatValueWithUnit(selectedPoint.value, unit)}`
+  const pillText = activePoint
+    ? `${activePoint.label} · ${formatValueWithUnit(activePoint.value, unit)}`
     : null;
 
-  const clampedPillLeft = selectedPoint
-    ? Math.max(4, Math.min(svgWidth - pillWidth - 4, selectedPoint.x - pillWidth / 2))
+  const clampedPillLeft = activePoint
+    ? Math.max(4, Math.min(svgWidth - pillWidth - 4, activePoint.x - pillWidth / 2))
     : 0;
 
   const showMidLabel =
@@ -275,6 +365,29 @@ export function LineChart({
   const showMiddleXLabel = data.length >= 5;
   const middlePoint = showMiddleXLabel ? points[Math.floor((points.length - 1) / 2)] : null;
   const showAllNodeMarkers = data.length <= 14;
+
+  const chartAccessibilityLabel = `${title}: ${formatValueWithUnit(lastPoint.value, unit)} (${lastPoint.label})`;
+
+  const webScrubProps = isWeb
+    ? ({
+        onMouseMove: (event: unknown) => handleWebScrub(event, false),
+        onMouseLeave: handleWebMouseLeave,
+        onPointerDown: (event: unknown) => handleWebScrub(event, true),
+        onPointerMove: (event: unknown) => {
+          const ev = event as {
+            buttons?: number;
+            pointerType?: string;
+            nativeEvent?: { buttons?: number; pointerType?: string };
+          };
+          const pointerType = ev?.pointerType ?? ev?.nativeEvent?.pointerType;
+          const buttons = ev?.buttons ?? ev?.nativeEvent?.buttons ?? 0;
+          if (pointerType === 'mouse' || pointerType === 'touch' || pointerType === 'pen' || buttons > 0) {
+            handleWebScrub(event, false);
+          }
+        },
+        onPointerCancel: handleWebMouseLeave,
+      } as unknown as Record<string, unknown>)
+    : undefined;
 
   return (
     <View style={styles.container}>
@@ -291,9 +404,9 @@ export function LineChart({
         </Text>
       </View>
 
-      {/* Floating Apple Health-style inspection pill when a point is selected */}
-      {selectedPoint && pillText ? (
-        <View style={styles.tooltipLane} pointerEvents="none">
+      {/* Reserved floating Apple Health-style inspection pill lane (zero vertical layout shift) */}
+      <View style={styles.tooltipLane} pointerEvents="none">
+        {activePoint && pillText ? (
           <View
             onLayout={handlePillLayout}
             testID="line-chart-tooltip"
@@ -319,245 +432,258 @@ export function LineChart({
               {pillText}
             </Text>
           </View>
-        </View>
-      ) : null}
+        ) : null}
+      </View>
 
-      <View style={styles.chartWrap} onLayout={handleContainerLayout}>
-        <Svg width={svgWidth} height={height} viewBox={`0 0 ${svgWidth} ${height}`}>
-          <Defs>
-            <LinearGradient
-              id={gradientId}
+      <View
+        style={[
+          styles.chartWrap,
+          isWeb ? ({ userSelect: 'none', touchAction: 'pan-y' } as unknown as ViewStyle) : null,
+        ]}
+        onLayout={handleContainerLayout}
+        {...webScrubProps}
+      >
+        <View
+          accessible
+          accessibilityRole="image"
+          accessibilityLabel={chartAccessibilityLabel}
+        >
+          <Svg width={svgWidth} height={height} viewBox={`0 0 ${svgWidth} ${height}`}>
+            <Defs>
+              <LinearGradient
+                id={gradientId}
+                x1={padding.left}
+                y1={padding.top}
+                x2={padding.left}
+                y2={baselineY}
+                gradientUnits="userSpaceOnUse"
+              >
+                <Stop offset="0" stopColor={resolvedColor} stopOpacity={isDark ? 0.28 : 0.22} />
+                <Stop offset="0.72" stopColor={resolvedColor} stopOpacity={isDark ? 0.07 : 0.05} />
+                <Stop offset="1" stopColor={resolvedColor} stopOpacity={0} />
+              </LinearGradient>
+            </Defs>
+
+            {/* Dashed horizontal reference grid lines (max / mid / min) */}
+            <Line
               x1={padding.left}
               y1={padding.top}
-              x2={padding.left}
+              x2={padding.left + chartW}
+              y2={padding.top}
+              stroke={theme.divider}
+              strokeWidth={1}
+              strokeDasharray="3 5"
+            />
+            <Line
+              x1={padding.left}
+              y1={midY}
+              x2={padding.left + chartW}
+              y2={midY}
+              stroke={theme.divider}
+              strokeWidth={1}
+              strokeDasharray="3 5"
+            />
+            <Line
+              x1={padding.left}
+              y1={baselineY}
+              x2={padding.left + chartW}
               y2={baselineY}
-              gradientUnits="userSpaceOnUse"
-            >
-              <Stop offset="0" stopColor={resolvedColor} stopOpacity={isDark ? 0.28 : 0.22} />
-              <Stop offset="0.72" stopColor={resolvedColor} stopOpacity={isDark ? 0.07 : 0.05} />
-              <Stop offset="1" stopColor={resolvedColor} stopOpacity={0} />
-            </LinearGradient>
-          </Defs>
+              stroke={theme.borderLight}
+              strokeWidth={1}
+              strokeDasharray="3 5"
+            />
 
-          {/* Dashed horizontal reference grid lines (max / mid / min) */}
-          <Line
-            x1={padding.left}
-            y1={padding.top}
-            x2={padding.left + chartW}
-            y2={padding.top}
-            stroke={theme.divider}
-            strokeWidth={1}
-            strokeDasharray="3 5"
-          />
-          <Line
-            x1={padding.left}
-            y1={midY}
-            x2={padding.left + chartW}
-            y2={midY}
-            stroke={theme.divider}
-            strokeWidth={1}
-            strokeDasharray="3 5"
-          />
-          <Line
-            x1={padding.left}
-            y1={baselineY}
-            x2={padding.left + chartW}
-            y2={baselineY}
-            stroke={theme.borderLight}
-            strokeWidth={1}
-            strokeDasharray="3 5"
-          />
-
-          {/* Y axis labels */}
-          {isFlat ? (
-            <SvgText
-              x={padding.left - 8}
-              y={midY + 3.5}
-              fontSize={10}
-              fill={theme.textTertiary}
-              textAnchor="end"
-            >
-              {formatYAxisValue(maxVal, unit)}
-            </SvgText>
-          ) : (
-            <>
+            {/* Y axis labels */}
+            {isFlat ? (
               <SvgText
                 x={padding.left - 8}
-                y={padding.top + 3.5}
+                y={midY + 3.5}
                 fontSize={10}
                 fill={theme.textTertiary}
                 textAnchor="end"
               >
                 {formatYAxisValue(maxVal, unit)}
               </SvgText>
-              {showMidLabel ? (
+            ) : (
+              <>
                 <SvgText
                   x={padding.left - 8}
-                  y={midY + 3.5}
+                  y={padding.top + 3.5}
                   fontSize={10}
                   fill={theme.textTertiary}
                   textAnchor="end"
                 >
-                  {formatYAxisValue(midVal, unit)}
+                  {formatYAxisValue(maxVal, unit)}
                 </SvgText>
-              ) : null}
-              {Math.round(minVal) !== Math.round(maxVal) ? (
-                <SvgText
-                  x={padding.left - 8}
-                  y={baselineY + 3.5}
-                  fontSize={10}
-                  fill={theme.textTertiary}
-                  textAnchor="end"
-                >
-                  {formatYAxisValue(minVal, unit)}
-                </SvgText>
-              ) : null}
-            </>
-          )}
+                {showMidLabel ? (
+                  <SvgText
+                    x={padding.left - 8}
+                    y={midY + 3.5}
+                    fontSize={10}
+                    fill={theme.textTertiary}
+                    textAnchor="end"
+                  >
+                    {formatYAxisValue(midVal, unit)}
+                  </SvgText>
+                ) : null}
+                {Math.round(minVal) !== Math.round(maxVal) ? (
+                  <SvgText
+                    x={padding.left - 8}
+                    y={baselineY + 3.5}
+                    fontSize={10}
+                    fill={theme.textTertiary}
+                    textAnchor="end"
+                  >
+                    {formatYAxisValue(minVal, unit)}
+                  </SvgText>
+                ) : null}
+              </>
+            )}
 
-          {/* Smooth Bezier curve + vertical gradient area fill */}
-          {data.length >= 2 ? (
-            <>
-              <Path d={areaPath} fill={`url(#${gradientId})`} />
-              <Path
-                d={curvePath}
-                fill="none"
+            {/* Smooth Bezier curve + vertical gradient area fill */}
+            {data.length >= 2 ? (
+              <>
+                <Path d={areaPath} fill={`url(#${gradientId})`} />
+                <Path
+                  d={curvePath}
+                  fill="none"
+                  stroke={resolvedColor}
+                  strokeWidth={2.75}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </>
+            ) : null}
+
+            {/* Crisp vertical dashed crosshair when hovering/scrubbing or tapping a point */}
+            {activePoint ? (
+              <Line
+                x1={activePoint.x}
+                y1={padding.top}
+                x2={activePoint.x}
+                y2={baselineY}
                 stroke={resolvedColor}
-                strokeWidth={2.75}
-                strokeLinecap="round"
-                strokeLinejoin="round"
+                strokeOpacity={0.55}
+                strokeWidth={1.25}
+                strokeDasharray="3 3"
               />
-            </>
-          ) : null}
+            ) : null}
 
-          {/* Vertical hairline guide line when inspecting a data point */}
-          {selectedPoint ? (
-            <Line
-              x1={selectedPoint.x}
-              y1={padding.top}
-              x2={selectedPoint.x}
-              y2={baselineY}
-              stroke={resolvedColor}
-              strokeOpacity={0.42}
-              strokeWidth={1.25}
-              strokeDasharray="2 3"
-            />
-          ) : null}
+            {/* Subtle interactive node markers for sparse datasets */}
+            {showAllNodeMarkers
+              ? points.map((pt) => {
+                  if (pt.index === highlightedPoint.index) {
+                    return null;
+                  }
+                  return (
+                    <Circle
+                      key={`node-${pt.index}`}
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={2.8}
+                      fill={theme.surface}
+                      stroke={resolvedColor}
+                      strokeWidth={1.8}
+                      strokeOpacity={0.75}
+                    />
+                  );
+                })
+              : null}
 
-          {/* Subtle interactive node markers for sparse datasets */}
-          {showAllNodeMarkers
-            ? points.map((pt) => {
-                if (pt.index === highlightedPoint.index) {
-                  return null;
-                }
-                return (
-                  <Circle
-                    key={`node-${pt.index}`}
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={2.8}
-                    fill={theme.surface}
-                    stroke={resolvedColor}
-                    strokeWidth={1.8}
-                    strokeOpacity={0.75}
-                  />
-                );
-              })
-            : null}
+            {/* Active hovered/selected point glowing halo OR subtle latest point highlight */}
+            {activePoint ? (
+              <>
+                <Circle
+                  cx={activePoint.x}
+                  cy={activePoint.y}
+                  r={12.5}
+                  fill={resolvedColor}
+                  fillOpacity={isDark ? 0.22 : 0.14}
+                />
+                <Circle
+                  cx={activePoint.x}
+                  cy={activePoint.y}
+                  r={7.8}
+                  fill={resolvedColor}
+                  fillOpacity={isDark ? 0.34 : 0.24}
+                />
+                <Circle
+                  cx={activePoint.x}
+                  cy={activePoint.y}
+                  r={4.8}
+                  fill={resolvedColor}
+                  stroke={theme.surface}
+                  strokeWidth={2.2}
+                />
+              </>
+            ) : (
+              <>
+                <Circle
+                  cx={lastPoint.x}
+                  cy={lastPoint.y}
+                  r={8.5}
+                  fill={resolvedColor}
+                  fillOpacity={0.18}
+                />
+                <Circle
+                  cx={lastPoint.x}
+                  cy={lastPoint.y}
+                  r={4.5}
+                  fill={resolvedColor}
+                  stroke={theme.surface}
+                  strokeWidth={2}
+                />
+              </>
+            )}
 
-          {/* Active selected point glowing halo OR subtle latest point highlight */}
-          {selectedPoint ? (
-            <>
-              <Circle
-                cx={selectedPoint.x}
-                cy={selectedPoint.y}
-                r={12.5}
-                fill={resolvedColor}
-                fillOpacity={isDark ? 0.22 : 0.14}
-              />
-              <Circle
-                cx={selectedPoint.x}
-                cy={selectedPoint.y}
-                r={7.8}
-                fill={resolvedColor}
-                fillOpacity={isDark ? 0.34 : 0.24}
-              />
-              <Circle
-                cx={selectedPoint.x}
-                cy={selectedPoint.y}
-                r={4.8}
-                fill={resolvedColor}
-                stroke={theme.surface}
-                strokeWidth={2.2}
-              />
-            </>
-          ) : (
-            <>
-              <Circle
-                cx={lastPoint.x}
-                cy={lastPoint.y}
-                r={8.5}
-                fill={resolvedColor}
-                fillOpacity={0.18}
-              />
-              <Circle
-                cx={lastPoint.x}
-                cy={lastPoint.y}
-                r={4.5}
-                fill={resolvedColor}
-                stroke={theme.surface}
-                strokeWidth={2}
-              />
-            </>
-          )}
-
-          {/* X axis labels */}
-          {data.length === 1 ? (
-            <SvgText
-              x={firstPoint.x}
-              y={height - 4}
-              fontSize={10}
-              fill={theme.textTertiary}
-              textAnchor="middle"
-            >
-              {firstPoint.label}
-            </SvgText>
-          ) : (
-            <>
+            {/* X axis labels */}
+            {data.length === 1 ? (
               <SvgText
                 x={firstPoint.x}
                 y={height - 4}
                 fontSize={10}
                 fill={theme.textTertiary}
-                textAnchor="start"
+                textAnchor="middle"
               >
                 {firstPoint.label}
               </SvgText>
-              {middlePoint ? (
+            ) : (
+              <>
                 <SvgText
-                  x={middlePoint.x}
+                  x={firstPoint.x}
                   y={height - 4}
                   fontSize={10}
                   fill={theme.textTertiary}
-                  textAnchor="middle"
+                  textAnchor="start"
                 >
-                  {middlePoint.label}
+                  {firstPoint.label}
                 </SvgText>
-              ) : null}
-              <SvgText
-                x={lastPoint.x}
-                y={height - 4}
-                fontSize={10}
-                fill={theme.textTertiary}
-                textAnchor="end"
-              >
-                {lastPoint.label}
-              </SvgText>
-            </>
-          )}
-        </Svg>
+                {middlePoint ? (
+                  <SvgText
+                    x={middlePoint.x}
+                    y={height - 4}
+                    fontSize={10}
+                    fill={theme.textTertiary}
+                    textAnchor="middle"
+                  >
+                    {middlePoint.label}
+                  </SvgText>
+                ) : null}
+                <SvgText
+                  x={lastPoint.x}
+                  y={height - 4}
+                  fontSize={10}
+                  fill={theme.textTertiary}
+                  textAnchor="end"
+                >
+                  {lastPoint.label}
+                </SvgText>
+              </>
+            )}
+          </Svg>
+        </View>
 
-        {/* Interactive pressable chart columns + node hit targets */}
+        {/* Interactive pressable chart columns + node hit targets (mobile fallback & desktop click-pin) */}
         <View style={styles.hitOverlay} pointerEvents="box-none">
           {points.map((pt, i) => {
             const colLeft =
@@ -573,7 +699,7 @@ export function LineChart({
                   ? padding.left + chartW
                   : (pt.x + points[i + 1].x) / 2;
             const colWidth = Math.max(colRight - colLeft, 16);
-            const isSelected = activeSelectedIndex === i;
+            const isSelected = validSelectedIndex === i;
 
             return (
               <Pressable
@@ -591,7 +717,7 @@ export function LineChart({
                     top: Math.max(0, padding.top - 10),
                     height: chartH + 20,
                   },
-                  isWeb ? ({ cursor: 'pointer', outlineStyle: 'none' } as unknown as ViewStyle) : null,
+                  isWeb ? ({ cursor: 'crosshair', outlineStyle: 'none' } as unknown as ViewStyle) : null,
                 ]}
               />
             );
@@ -601,8 +727,8 @@ export function LineChart({
 
       {data.length > 1 ? (
         <Text style={[styles.latest, { color: theme.textSecondary }]}>
-          {selectedPoint
-            ? `${selectedPoint.label} · ${formatValueWithUnit(selectedPoint.value, unit)}`
+          {activePoint
+            ? `${activePoint.label} · ${formatValueWithUnit(activePoint.value, unit)}`
             : t('chart.latestSample', { label: lastPoint.label })}
         </Text>
       ) : null}
@@ -617,7 +743,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.md,
-    marginBottom: spacing.sm,
+    marginBottom: spacing.xs,
   },
   title: { ...typography.headline, flex: 1 },
   badge: {

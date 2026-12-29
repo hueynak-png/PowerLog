@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
 import { Button } from '@/src/components/ui/Button';
 import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
@@ -25,7 +25,7 @@ export default function WorkoutSummaryScreen() {
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!db) {
       return;
     }
@@ -42,7 +42,7 @@ export default function WorkoutSummaryScreen() {
     setIsLoading(true);
     setLoadError(null);
 
-    loadWorkout(db, resolvedSessionId)
+    loadWorkout(db, resolvedSessionId, () => mounted && requestSeqRef.current === seq)
       .catch((err) => {
         console.error('[WorkoutSummaryScreen] loadWorkout failed:', err);
         if (mounted && requestSeqRef.current === seq) {
@@ -58,7 +58,15 @@ export default function WorkoutSummaryScreen() {
     return () => {
       mounted = false;
     };
-  }, [db, loadWorkout, resolvedSessionId, t]);
+  }, [db, loadWorkout, resolvedSessionId, t]));
+
+  useEffect(() => () => {
+    if (!db) return;
+    const state = useActiveWorkoutStore.getState();
+    if (!state.isActive || Boolean(state.session?.endedAt)) {
+      void state.hydrateActiveWorkout(db).catch(() => undefined);
+    }
+  }, [db]);
 
   if (isLoading || !db) {
     return (

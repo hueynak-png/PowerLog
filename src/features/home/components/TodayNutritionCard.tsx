@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Platform,
   Pressable,
   StyleSheet,
@@ -10,7 +11,7 @@ import {
 } from 'react-native';
 import type { ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Circle, Path } from 'react-native-svg';
 
 import {
   Button,
@@ -39,6 +40,12 @@ import {
   triggerHapticSelection,
   triggerHapticSuccess,
 } from '@/src/lib/haptics';
+import { confirmAction } from '@/src/lib/alert';
+import {
+  compressWebImageFile,
+  ImageCompressionError,
+  type CompressedImageResult,
+} from '@/src/lib/imageCompression';
 import {
   buildNutritionNotesForAI,
   calculateFoodTotals,
@@ -204,9 +211,10 @@ interface LastAiAddedBatch {
   count: number;
   calories: number;
   protein: number;
+  fromPhoto?: boolean;
 }
 
-export function TodayNutritionCard({
+export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   db,
   todayDate,
   initialEntry,
@@ -246,6 +254,8 @@ export function TodayNutritionCard({
   const [isParsingMeal, setIsParsingMeal] = useState(false);
   const [mealParseError, setMealParseError] = useState<string | null>(null);
   const [lastAiAdded, setLastAiAdded] = useState<LastAiAddedBatch | null>(null);
+  const [attachedPhoto, setAttachedPhoto] = useState<CompressedImageResult | null>(null);
+  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
 
   /* --- inline quantity editor --- */
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
@@ -264,6 +274,10 @@ export function TodayNutritionCard({
   const isDirtyRef = useRef(false);
   const editRevisionRef = useRef(0);
   const aiRequestIdRef = useRef(0);
+  const isParsingMealRef = useRef(false);
+  const parseRequestSeqRef = useRef(0);
+  const isSavingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const prefersReducedMotion = usePrefersReducedMotion();
 
@@ -310,6 +324,7 @@ export function TodayNutritionCard({
     setAiError(null);
     setEditingItemId(null);
     setLastAiAdded(null);
+    setAttachedPhoto(null);
   }, [initialEntry, syncKey, todayDate]);
 
   useEffect(() => {
@@ -568,27 +583,33 @@ export function TodayNutritionCard({
 
   const handleAdjustQuantity = useCallback(
     (itemId: string, direction: 1 | -1) => {
-      let changed = false;
+      const currentItem = foodItems.find((item) => item.id === itemId);
+      if (!currentItem) return;
+
+      const step = getFoodStep(currentItem.foodId);
+      const nextQuantity = clampFoodQuantity(
+        currentItem.quantity + direction * step,
+        step,
+        20,
+      );
+      if (nextQuantity === currentItem.quantity) return;
+
+      triggerHapticSelection();
+      markDirty();
       setFoodItems((prev) =>
         prev.map((item) => {
           if (item.id !== itemId) return item;
-          const step = getFoodStep(item.foodId);
-          const nextQuantity = clampFoodQuantity(
-            item.quantity + direction * step,
-            step,
+          const itemStep = getFoodStep(item.foodId);
+          const clamped = clampFoodQuantity(
+            item.quantity + direction * itemStep,
+            itemStep,
             20,
           );
-          if (nextQuantity === item.quantity) return item;
-          changed = true;
-          return { ...item, quantity: nextQuantity };
+          return { ...item, quantity: clamped };
         }),
       );
-      if (changed) {
-        triggerHapticSelection();
-        markDirty();
-      }
     },
-    [markDirty],
+    [foodItems, markDirty],
   );
 
   /* ------------------------ inline quantity editing ---------------------- */
@@ -622,7 +643,7 @@ export function TodayNutritionCard({
       if (!Number.isFinite(value) || value <= 0) return;
 
       const nextQuantity = base
-        ? quantityFromGramAmount(value, base.amount)
+        ? clampFoodQuantity(quantityFromGramAmount(value, base.amount), 0.1, 20)
         : clampFoodQuantity(value, 0.1, 20);
 
       if (!Number.isFinite(nextQuantity) || nextQuantity <= 0) return;
@@ -639,6 +660,86 @@ export function TodayNutritionCard({
     [markDirty],
   );
 
+  /* ------------------------- web photo selection ------------------------- */
+
+  const handleOpenPhotoPicker = useCallback(() => {
+    triggerHapticSelection();
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
+  }, []);
+
+  const handleRemoveAttachedPhoto = useCallback(() => {
+    triggerHapticSelection();
+    setAttachedPhoto(null);
+  }, []);
+
+  const handleWebPhotoSelected = useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
+      const input = event.target;
+      const file = input?.files?.[0];
+      if (input) {
+        input.value = '';
+      }
+      if (!file) return;
+
+      setIsCompressingPhoto(true);
+      setMealParseError(null);
+
+      try {
+        const compressed = await compressWebImageFile(file);
+        if (!isMountedRef.current) return;
+        setAttachedPhoto(compressed);
+        triggerHapticSelection();
+      } catch (error) {
+        if (!isMountedRef.current) return;
+        if (error instanceof ImageCompressionError) {
+          switch (error.code) {
+            case 'NOT_AN_IMAGE':
+              setMealParseError(
+                isZh
+                  ? '请选择图片文件（JPG / PNG / WebP / HEIC）。'
+                  : 'Please choose an image file (JPG / PNG / WebP / HEIC).',
+              );
+              break;
+            case 'FILE_TOO_LARGE':
+              setMealParseError(
+                isZh
+                  ? '图片超过 25 MB，请换一张再试。'
+                  : 'Image exceeds 25 MB — please try another.',
+              );
+              break;
+            case 'DECODE_FAILED':
+              setMealParseError(
+                isZh
+                  ? '图片解析失败，请换一张照片或改用相册图片。'
+                  : 'Could not decode the image — try another photo or pick from gallery.',
+              );
+              break;
+            default:
+              setMealParseError(
+                isZh
+                  ? '读取照片失败，请重试。'
+                  : 'Failed to read the photo — please try again.',
+              );
+          }
+        } else {
+          setMealParseError(
+            isZh
+              ? '读取照片失败，请重试。'
+              : 'Failed to read the photo — please try again.',
+          );
+        }
+      } finally {
+        if (isMountedRef.current) {
+          setIsCompressingPhoto(false);
+        }
+      }
+    },
+    [isZh],
+  );
+
   /* --------------------------- AI meal parsing --------------------------- */
 
   const handleMealInputChange = useCallback((text: string) => {
@@ -647,9 +748,16 @@ export function TodayNutritionCard({
   }, []);
 
   const handleParseMeal = useCallback(async () => {
+    if (isParsingMealRef.current) return;
     const text = mealInput.trim();
-    if (text.length === 0 || isParsingMeal) return;
+    if (isParsingMeal || isCompressingPhoto) return;
+    if (text.length === 0 && attachedPhoto === null) return;
     if (!isAIConfigured()) return;
+
+    isParsingMealRef.current = true;
+    const seq = ++parseRequestSeqRef.current;
+    const capturedDate = todayDateRef.current;
+    const photoSnapshot = attachedPhoto;
 
     triggerHapticSelection();
     setIsParsingMeal(true);
@@ -657,22 +765,34 @@ export function TodayNutritionCard({
 
     try {
       const response = await requestNutritionParse({
-        text,
+        text: text.length > 0 ? text : undefined,
+        imageBase64: photoSnapshot?.base64,
+        imageMimeType: photoSnapshot?.mimeType,
         locale: isZh ? 'zh' : 'en',
         bodyweight: latestBodyweightKg ?? undefined,
         proteinTarget: targets.proteinTarget,
         calorieTarget: targets.calorieTarget,
       });
 
-      if (!isMountedRef.current) return;
+      if (
+        !isMountedRef.current ||
+        parseRequestSeqRef.current !== seq ||
+        todayDateRef.current !== capturedDate
+      ) {
+        return;
+      }
 
       const parsedItems = parseAiMealItems(response?.data?.items);
 
       if (parsedItems.length === 0) {
         setMealParseError(
-          isZh
-            ? '未识别到具体食物，可换个说法或手动添加。'
-            : 'No foods recognized — try rephrasing or add them manually.',
+          photoSnapshot
+            ? isZh
+              ? '未在照片中识别到清晰食物或营养表，请补一句说明或换张更清晰的照片。'
+              : 'No clear food or nutrition label detected in the photo — add a note or try a clearer shot.'
+            : isZh
+              ? '未识别到具体食物，可换个说法或手动添加。'
+              : 'No foods recognized — try rephrasing or add them manually.',
         );
         return;
       }
@@ -693,12 +813,14 @@ export function TodayNutritionCard({
 
       markDirty();
       setMealInput('');
+      setAttachedPhoto(null);
       setMealParseError(null);
       setLastAiAdded({
         ids: addedIds,
         count: parsedItems.length,
         calories: addedTotals.calories,
         protein: addedTotals.protein,
+        fromPhoto: Boolean(photoSnapshot),
       });
       triggerHapticSuccess();
     } catch {
@@ -710,11 +832,14 @@ export function TodayNutritionCard({
         );
       }
     } finally {
+      isParsingMealRef.current = false;
       if (isMountedRef.current) {
         setIsParsingMeal(false);
       }
     }
   }, [
+    attachedPhoto,
+    isCompressingPhoto,
     isParsingMeal,
     isZh,
     latestBodyweightKg,
@@ -777,16 +902,21 @@ export function TodayNutritionCard({
   );
 
   const handleDeletePreset = useCallback(
-    async (presetId: string) => {
+    async (presetId: string): Promise<void> => {
       if (!db) return;
-      try {
-        await deleteNutritionPreset(db, presetId);
-        if (isMountedRef.current) {
-          setPresets((prev) => prev.filter((preset) => preset.id !== presetId));
+      const performDelete = async (): Promise<void> => {
+        try {
+          await deleteNutritionPreset(db, presetId);
+          if (isMountedRef.current) {
+            setPresets((prev) => prev.filter((preset) => preset.id !== presetId));
+          }
+        } catch {
+          /* ignore */
         }
-      } catch {
-        /* ignore */
-      }
+      };
+      confirmAction('删除常用餐食', '确定删除这条常用餐食预设吗？', () => {
+        void performDelete();
+      });
     },
     [db],
   );
@@ -961,7 +1091,8 @@ export function TodayNutritionCard({
       setSaveError(isZh ? '数据库尚未就绪。' : 'Database is not ready yet.');
       return;
     }
-    if (isSaving) return;
+    if (isSavingRef.current || isSaving) return;
+    isSavingRef.current = true;
 
     const revisionAtSave = editRevisionRef.current;
     setIsSaving(true);
@@ -1018,6 +1149,7 @@ export function TodayNutritionCard({
           : 'Failed to save. Please try again.',
       );
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
     }
   }, [
@@ -1036,9 +1168,20 @@ export function TodayNutritionCard({
 
   const saveButtonTitle = isZh ? '保存今日营养' : "Save Today's Nutrition";
 
-  const mealPlaceholder = isZh
-    ? '一句话记饮食：如 200g鸡胸、一碗米饭、两个蛋'
-    : 'Describe a meal: e.g. 200g chicken, 1 bowl rice, 2 eggs';
+  const mealPlaceholder = attachedPhoto
+    ? isZh
+      ? '补充说明（可选）…'
+      : 'Optional note…'
+    : isZh
+      ? '拍照或输入饮食…'
+      : 'Photo or describe meal…';
+
+  const parseButtonDisabled =
+    isParsingMeal || isCompressingPhoto || (mealInput.trim().length === 0 && !attachedPhoto);
+
+  const compressedPhotoKb = attachedPhoto
+    ? Math.max(1, Math.round(attachedPhoto.sizeBytes / 1024))
+    : 0;
 
   /* -------------------------------- render ------------------------------- */
 
@@ -1081,6 +1224,15 @@ export function TodayNutritionCard({
               <Text style={styles.titleText} numberOfLines={1}>
                 {t('home.todaysNutrition')}
               </Text>
+              {latestBodyweightKg != null && latestBodyweightKg > 0 ? (
+                <View style={styles.weightBadge}>
+                  <Text style={styles.weightBadgeText} numberOfLines={1}>
+                    {isZh
+                      ? `体重 ${formatMacro(latestBodyweightKg)} kg`
+                      : `${formatMacro(latestBodyweightKg)} kg`}
+                  </Text>
+                </View>
+              ) : null}
               {statusBadge ? (
                 <View
                   style={[
@@ -1101,7 +1253,7 @@ export function TodayNutritionCard({
               ) : null}
             </View>
 
-            <Text style={styles.summaryText} numberOfLines={1}>
+            <Text style={styles.summaryText} numberOfLines={2}>
               {summaryText}
             </Text>
           </View>
@@ -1675,6 +1827,46 @@ export function TodayNutritionCard({
                 </Text>
 
                 <View style={styles.aiMealRow}>
+                  {Platform.OS === 'web' ? (
+                    <Pressable
+                      testID="ai-meal-photo-button"
+                      onPress={handleOpenPhotoPicker}
+                      hitSlop={4}
+                      disabled={isCompressingPhoto || isParsingMeal}
+                      style={({ pressed }) => [
+                        styles.photoButton,
+                        pressed && styles.pressed,
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        isZh
+                          ? '拍照或从相册选图，自动识别营养成分'
+                          : 'Take or pick a photo to recognize nutrition'
+                      }
+                    >
+                      {isCompressingPhoto ? (
+                        <ActivityIndicator size="small" color={theme.textSecondary} />
+                      ) : (
+                        <Svg width={17} height={17} viewBox="0 0 24 24" fill="none">
+                          <Path
+                            d="M5 6h2.4l1.1-2h7l1.1 2H19a1 1 0 011 1v11a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1z"
+                            stroke={theme.textSecondary}
+                            strokeWidth={1.6}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          <Circle
+                            cx={12}
+                            cy={12.5}
+                            r={3.2}
+                            stroke={theme.textSecondary}
+                            strokeWidth={1.6}
+                          />
+                        </Svg>
+                      )}
+                    </Pressable>
+                  ) : null}
+
                   <TextInput
                     testID="ai-meal-parse-input"
                     value={mealInput}
@@ -1696,11 +1888,10 @@ export function TodayNutritionCard({
                     onPress={() => {
                       void handleParseMeal();
                     }}
-                    disabled={isParsingMeal || mealInput.trim().length === 0}
+                    disabled={parseButtonDisabled}
                     style={({ pressed }) => [
                       styles.aiMealButton,
-                      (isParsingMeal || mealInput.trim().length === 0) &&
-                        styles.aiMealButtonDisabled,
+                      parseButtonDisabled && styles.aiMealButtonDisabled,
                       pressed && styles.pressed,
                     ]}
                     accessibilityRole="button"
@@ -1721,6 +1912,52 @@ export function TodayNutritionCard({
                   </Pressable>
                 </View>
 
+                {attachedPhoto ? (
+                  <View style={styles.photoPreviewBar}>
+                    <View style={styles.photoThumbWrap}>
+                      <Image
+                        source={{ uri: attachedPhoto.previewDataUrl }}
+                        style={styles.photoThumb}
+                      />
+                      <Pressable
+                        testID="ai-meal-photo-remove"
+                        onPress={handleRemoveAttachedPhoto}
+                        hitSlop={6}
+                        style={({ pressed }) => [
+                          styles.photoRemoveButton,
+                          pressed && styles.pressed,
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          isZh ? '移除已选照片' : 'Remove selected photo'
+                        }
+                      >
+                        <Text style={styles.photoRemoveText}>×</Text>
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.photoPreviewInfo}>
+                      <View style={styles.photoPreviewRow}>
+                        <Text style={styles.photoPreviewTitle} numberOfLines={1}>
+                          {isZh ? '已选 1 张照片' : '1 photo selected'}
+                        </Text>
+                        <View style={styles.photoSizeBadge}>
+                          <Text style={styles.photoSizeBadgeText} numberOfLines={1}>
+                            {isZh
+                              ? `已压缩 ${compressedPhotoKb} KB`
+                              : `Compressed ${compressedPhotoKb} KB`}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={styles.photoPreviewHint} numberOfLines={1}>
+                        {isZh
+                          ? '自动识别营养成分表或餐盘 · 不占本地存储'
+                          : 'Auto-reads labels or plates · no local storage'}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+
                 {mealParseError ? (
                   <Text
                     style={styles.aiMealHint}
@@ -1737,15 +1974,25 @@ export function TodayNutritionCard({
             {lastAiAdded ? (
               <View style={styles.aiAddedBanner}>
                 <Text style={styles.aiAddedText} numberOfLines={2}>
-                  {isZh
-                    ? `AI 已添加 ${lastAiAdded.count} 项（+${lastAiAdded.calories} kcal · +${formatMacro(
-                        lastAiAdded.protein,
-                      )}g 蛋白）`
-                    : `AI added ${lastAiAdded.count} item${
-                        lastAiAdded.count === 1 ? '' : 's'
-                      } (+${lastAiAdded.calories} kcal · +${formatMacro(
-                        lastAiAdded.protein,
-                      )}g protein)`}
+                  {lastAiAdded.fromPhoto
+                    ? isZh
+                      ? `✨ 识图添加 ${lastAiAdded.count} 项（+${lastAiAdded.calories} kcal · +${formatMacro(
+                          lastAiAdded.protein,
+                        )}g 蛋白）`
+                      : `✨ Photo added ${lastAiAdded.count} item${
+                          lastAiAdded.count === 1 ? '' : 's'
+                        } (+${lastAiAdded.calories} kcal · +${formatMacro(
+                          lastAiAdded.protein,
+                        )}g protein)`
+                    : isZh
+                      ? `AI 已添加 ${lastAiAdded.count} 项（+${lastAiAdded.calories} kcal · +${formatMacro(
+                          lastAiAdded.protein,
+                        )}g 蛋白）`
+                      : `AI added ${lastAiAdded.count} item${
+                          lastAiAdded.count === 1 ? '' : 's'
+                        } (+${lastAiAdded.calories} kcal · +${formatMacro(
+                          lastAiAdded.protein,
+                        )}g protein)`}
                 </Text>
                 <Pressable
                   testID="ai-meal-undo-button"
@@ -1980,14 +2227,34 @@ export function TodayNutritionCard({
         onSaveTargets={handleSaveTargets}
         onClose={() => setShowTargetSheet(false)}
       />
+
+      {Platform.OS === 'web'
+        ? React.createElement('input', {
+            ref: fileInputRef,
+            type: 'file',
+            accept: 'image/*',
+            'aria-hidden': true,
+            tabIndex: -1,
+            style: {
+              position: 'fixed',
+              top: -9999,
+              left: -9999,
+              width: 1,
+              height: 1,
+              opacity: 0,
+              pointerEvents: 'none',
+            },
+            onChange: handleWebPhotoSelected,
+          })
+        : null}
     </>
   );
-}
+});
 
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
     sectionBlock: {
-      marginBottom: spacing.lg,
+      marginBottom: 0,
     },
 
     /* Header ------------------------------------------------------------- */
@@ -2002,7 +2269,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     ringLabel: {
       ...typography.caption,
-      fontWeight: '800',
+      fontWeight: '700',
       fontVariant: ['tabular-nums'],
     },
     headerMiddle: {
@@ -2011,19 +2278,21 @@ const createStyles = (theme: ColorPalette) =>
     },
     titleRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       gap: spacing.sm,
       minWidth: 0,
     },
     titleText: {
       ...typography.headline,
+      fontWeight: '600',
       color: theme.textPrimary,
       flexShrink: 1,
     },
     badge: {
       minHeight: 22,
       paddingHorizontal: spacing.sm,
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       borderWidth: StyleSheet.hairlineWidth,
       alignItems: 'center',
       justifyContent: 'center',
@@ -2031,12 +2300,32 @@ const createStyles = (theme: ColorPalette) =>
     },
     badgeText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
+    },
+    weightBadge: {
+      minHeight: 22,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.xs,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.borderLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    weightBadgeText: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '500',
+      fontVariant: ['tabular-nums'],
     },
     summaryText: {
       ...typography.footnote,
+      fontWeight: '400',
+      lineHeight: 18,
       color: theme.textSecondary,
       marginTop: 3,
+      flexShrink: 1,
       fontVariant: ['tabular-nums'],
     },
     headerRight: {
@@ -2048,7 +2337,7 @@ const createStyles = (theme: ColorPalette) =>
     pill: {
       minHeight: 30,
       paddingHorizontal: spacing.sm,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
@@ -2057,7 +2346,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     pillText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.textSecondary,
     },
     arrowWrap: {
@@ -2078,10 +2367,9 @@ const createStyles = (theme: ColorPalette) =>
 
     /* Progress well ------------------------------------------------------ */
     well: {
-      backgroundColor: theme.surfaceSecondary,
-      borderRadius: radius.well,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.md,
+      borderWidth: 0,
       padding: spacing.lg,
       gap: spacing.md,
     },
@@ -2093,13 +2381,14 @@ const createStyles = (theme: ColorPalette) =>
     },
     eyebrow: {
       ...typography.overline,
+      fontWeight: '500',
       color: theme.textTertiary,
     },
     targetsButton: {
       minHeight: 36,
       paddingHorizontal: spacing.md,
-      borderRadius: radius.full,
-      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surface,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
       alignItems: 'center',
@@ -2107,7 +2396,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     targetsButtonText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.textPrimary,
     },
     progressSection: {
@@ -2130,29 +2419,29 @@ const createStyles = (theme: ColorPalette) =>
     },
     progressLabel: {
       ...typography.footnote,
-      fontWeight: '600',
+      fontWeight: '500',
       color: theme.textPrimary,
       flexShrink: 1,
     },
     perKgBadge: {
       paddingHorizontal: 6,
       paddingVertical: 2,
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       backgroundColor: theme.primarySoft,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.primaryBorder,
       flexShrink: 0,
     },
     perKgBadgeText: {
-      fontSize: 10,
-      lineHeight: 13,
-      fontWeight: '700',
+      fontSize: 11,
+      lineHeight: 14,
+      fontWeight: '500',
       color: theme.primary,
       fontVariant: ['tabular-nums'],
     },
     progressStatus: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '600',
       flexShrink: 0,
       fontVariant: ['tabular-nums'],
     },
@@ -2164,19 +2453,19 @@ const createStyles = (theme: ColorPalette) =>
     },
     trackProtein: {
       height: 8,
-      borderRadius: radius.full,
-      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.xs,
+      backgroundColor: theme.surface,
       overflow: 'hidden',
     },
     trackCalorie: {
       height: 6,
-      borderRadius: radius.full,
-      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.xs,
+      backgroundColor: theme.surface,
       overflow: 'hidden',
     },
     fill: {
       height: '100%',
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
     },
     macroRow: {
       flexDirection: 'row',
@@ -2186,25 +2475,26 @@ const createStyles = (theme: ColorPalette) =>
       flex: 1,
       minWidth: 0,
       backgroundColor: theme.surface,
-      borderRadius: radius.md,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.borderLight,
+      borderRadius: radius.sm,
+      borderWidth: 0,
       paddingHorizontal: spacing.sm,
       paddingVertical: spacing.sm,
       alignItems: 'center',
     },
     macroLabel: {
       ...typography.caption,
+      fontWeight: '400',
       color: theme.textTertiary,
       marginBottom: 2,
     },
     macroValue: {
       ...typography.subhead,
-      fontWeight: '800',
+      fontWeight: '700',
       fontVariant: ['tabular-nums'],
     },
     insightLine: {
       ...typography.caption,
+      fontWeight: '400',
       color: theme.textTertiary,
       fontVariant: ['tabular-nums'],
     },
@@ -2225,7 +2515,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     blockTitle: {
       ...typography.subhead,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textPrimary,
       flex: 1,
       minWidth: 0,
@@ -2233,20 +2523,20 @@ const createStyles = (theme: ColorPalette) =>
     clearButton: {
       minHeight: 32,
       paddingHorizontal: spacing.sm,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
     },
     clearButtonText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.textSecondary,
     },
     presetHeaderButton: {
       minHeight: 32,
       paddingHorizontal: spacing.md,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.accentSoft,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.accentBorder,
@@ -2256,13 +2546,13 @@ const createStyles = (theme: ColorPalette) =>
     },
     presetHeaderButtonText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.accent,
     },
     copyButton: {
       minHeight: 32,
       paddingHorizontal: spacing.md,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.primarySoft,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.primaryBorder,
@@ -2272,7 +2562,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     copyButtonText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.primary,
     },
 
@@ -2289,17 +2579,18 @@ const createStyles = (theme: ColorPalette) =>
       minHeight: 40,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
-      borderRadius: radius.md,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
-      ...typography.footnote,
+      ...typography.callout,
+      fontWeight: '400',
       color: theme.textPrimary,
     },
     presetSaveButton: {
       minHeight: 40,
       paddingHorizontal: spacing.lg,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.primary,
       alignItems: 'center',
       justifyContent: 'center',
@@ -2310,13 +2601,13 @@ const createStyles = (theme: ColorPalette) =>
     },
     presetSaveButtonText: {
       ...typography.footnote,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.primaryText,
     },
     presetNotice: {
       ...typography.caption,
       color: theme.success,
-      fontWeight: '600',
+      fontWeight: '500',
       marginBottom: spacing.sm,
     },
 
@@ -2325,7 +2616,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     foodCard: {
       backgroundColor: theme.surfaceMuted,
-      borderRadius: radius.md,
+      borderRadius: radius.sm,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
       gap: spacing.xs,
@@ -2337,7 +2628,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     foodName: {
       ...typography.footnote,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.textPrimary,
       flex: 1,
       minWidth: 0,
@@ -2345,21 +2636,21 @@ const createStyles = (theme: ColorPalette) =>
     customBadge: {
       paddingHorizontal: 6,
       paddingVertical: 1,
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       backgroundColor: theme.accentSoft,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.accentBorder,
       flexShrink: 0,
     },
     customBadgeText: {
-      fontSize: 10,
-      lineHeight: 13,
-      fontWeight: '700',
+      fontSize: 11,
+      lineHeight: 14,
+      fontWeight: '500',
       color: theme.accent,
     },
     foodCalories: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textSecondary,
       flexShrink: 0,
       fontVariant: ['tabular-nums'],
@@ -2371,6 +2662,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     foodMeta: {
       ...typography.caption,
+      fontWeight: '400',
       color: theme.textTertiary,
       flex: 1,
       minWidth: 0,
@@ -2395,7 +2687,7 @@ const createStyles = (theme: ColorPalette) =>
     stepperButtonText: {
       fontSize: 16,
       lineHeight: 18,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textPrimary,
     },
     stepperQty: {
@@ -2407,14 +2699,14 @@ const createStyles = (theme: ColorPalette) =>
       minWidth: 48,
       minHeight: 32,
       paddingHorizontal: spacing.sm,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surface,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
     },
     stepperQtyText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
     },
@@ -2432,7 +2724,7 @@ const createStyles = (theme: ColorPalette) =>
     removeButtonText: {
       fontSize: 16,
       lineHeight: 18,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.danger,
     },
 
@@ -2454,18 +2746,18 @@ const createStyles = (theme: ColorPalette) =>
       minHeight: 40,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
-      borderRadius: radius.md,
+      borderRadius: radius.sm,
       backgroundColor: theme.surface,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
-      ...typography.footnote,
-      fontWeight: '700',
+      ...typography.callout,
+      fontWeight: '600',
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
     },
     qtyEditorUnit: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.textSecondary,
       flexShrink: 0,
     },
@@ -2473,7 +2765,7 @@ const createStyles = (theme: ColorPalette) =>
       marginLeft: 'auto',
       minHeight: 40,
       paddingHorizontal: spacing.lg,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.primary,
       alignItems: 'center',
       justifyContent: 'center',
@@ -2481,7 +2773,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     qtyEditorConfirmText: {
       ...typography.footnote,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.primaryText,
     },
     qtyQuickRow: {
@@ -2492,7 +2784,7 @@ const createStyles = (theme: ColorPalette) =>
     qtyQuickButton: {
       minHeight: 34,
       paddingHorizontal: spacing.md,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surface,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
@@ -2501,7 +2793,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     qtyQuickButtonText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
     },
@@ -2513,6 +2805,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     aiMealTitle: {
       ...typography.overline,
+      fontWeight: '500',
       color: theme.textTertiary,
     },
     aiMealRow: {
@@ -2520,17 +2813,110 @@ const createStyles = (theme: ColorPalette) =>
       alignItems: 'center',
       gap: spacing.sm,
     },
+    photoButton: {
+      width: 38,
+      height: 38,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    photoPreviewBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      marginTop: spacing.xs,
+      padding: spacing.sm,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+    },
+    photoThumbWrap: {
+      width: 46,
+      height: 46,
+      position: 'relative',
+      overflow: 'visible',
+      flexShrink: 0,
+    },
+    photoThumb: {
+      width: 46,
+      height: 46,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surface,
+    },
+    photoRemoveButton: {
+      position: 'absolute',
+      top: -6,
+      right: -6,
+      width: 20,
+      height: 20,
+      borderRadius: radius.full,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: theme.dangerSoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.dangerBorder,
+    },
+    photoRemoveText: {
+      fontSize: 13,
+      lineHeight: 15,
+      fontWeight: '600',
+      color: theme.danger,
+    },
+    photoPreviewInfo: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    photoPreviewRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: spacing.xs,
+    },
+    photoPreviewTitle: {
+      ...typography.caption,
+      fontWeight: '600',
+      color: theme.textPrimary,
+      flexShrink: 1,
+    },
+    photoSizeBadge: {
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: radius.xs,
+      backgroundColor: theme.successSoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.successBorder,
+      flexShrink: 0,
+    },
+    photoSizeBadgeText: {
+      fontSize: 11,
+      lineHeight: 14,
+      fontWeight: '500',
+      color: theme.success,
+      fontVariant: ['tabular-nums'],
+    },
+    photoPreviewHint: {
+      ...typography.caption,
+      fontWeight: '400',
+      color: theme.textTertiary,
+    },
     aiMealInput: {
       flex: 1,
       minWidth: 0,
       minHeight: 40,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
-      borderRadius: radius.md,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
-      ...typography.footnote,
+      ...typography.callout,
+      fontWeight: '400',
       color: theme.textPrimary,
     },
     aiMealButton: {
@@ -2539,7 +2925,7 @@ const createStyles = (theme: ColorPalette) =>
       gap: 6,
       minHeight: 40,
       paddingHorizontal: spacing.md,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.primarySoft,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.primaryBorder,
@@ -2550,11 +2936,12 @@ const createStyles = (theme: ColorPalette) =>
     },
     aiMealButtonText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.primary,
     },
     aiMealHint: {
       ...typography.caption,
+      fontWeight: '400',
       color: theme.textSecondary,
     },
     aiAddedBanner: {
@@ -2564,7 +2951,7 @@ const createStyles = (theme: ColorPalette) =>
       marginTop: spacing.sm,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
-      borderRadius: radius.md,
+      borderRadius: radius.sm,
       backgroundColor: theme.successSoft,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.successBorder,
@@ -2573,14 +2960,14 @@ const createStyles = (theme: ColorPalette) =>
       flex: 1,
       minWidth: 0,
       ...typography.caption,
-      fontWeight: '600',
+      fontWeight: '500',
       color: theme.success,
       fontVariant: ['tabular-nums'],
     },
     aiAddedUndoButton: {
       minHeight: 30,
       paddingHorizontal: spacing.md,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surface,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.successBorder,
@@ -2590,14 +2977,14 @@ const createStyles = (theme: ColorPalette) =>
     },
     aiAddedUndoText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.success,
     },
 
     addFoodButton: {
       marginTop: spacing.sm,
       minHeight: 44,
-      borderRadius: radius.md,
+      borderRadius: radius.sm,
       borderWidth: 1,
       borderStyle: 'dashed',
       borderColor: theme.primaryBorder,
@@ -2608,7 +2995,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     addFoodButtonText: {
       ...typography.footnote,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.primary,
     },
 
@@ -2624,7 +3011,7 @@ const createStyles = (theme: ColorPalette) =>
     tagChip: {
       minHeight: 44,
       paddingHorizontal: spacing.md,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: theme.surfaceMuted,
@@ -2637,12 +3024,12 @@ const createStyles = (theme: ColorPalette) =>
     },
     tagChipText: {
       ...typography.footnote,
-      fontWeight: '600',
+      fontWeight: '500',
       color: theme.textSecondary,
     },
     tagChipTextSelected: {
       color: theme.primary,
-      fontWeight: '700',
+      fontWeight: '600',
     },
 
     /* AI tags ------------------------------------------------------------ */
@@ -2658,6 +3045,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     aiHeaderTitle: {
       ...typography.overline,
+      fontWeight: '500',
       color: theme.textTertiary,
       flex: 1,
       minWidth: 0,
@@ -2668,7 +3056,7 @@ const createStyles = (theme: ColorPalette) =>
       gap: 6,
       minHeight: 32,
       paddingHorizontal: spacing.md,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
@@ -2679,7 +3067,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     analyzeButtonText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.primary,
     },
     aiTagsWrap: {
@@ -2695,14 +3083,14 @@ const createStyles = (theme: ColorPalette) =>
       paddingLeft: spacing.md,
       paddingRight: 4,
       minHeight: 32,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       backgroundColor: theme.accentSoft,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.accentBorder,
     },
     aiTagText: {
       ...typography.caption,
-      fontWeight: '700',
+      fontWeight: '500',
       color: theme.accent,
       flexShrink: 1,
     },
@@ -2716,23 +3104,24 @@ const createStyles = (theme: ColorPalette) =>
     aiTagRemoveText: {
       fontSize: 16,
       lineHeight: 18,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.accent,
     },
     aiHint: {
       ...typography.caption,
+      fontWeight: '400',
       color: theme.textTertiary,
     },
     aiError: {
       ...typography.caption,
       color: theme.warning,
-      fontWeight: '600',
+      fontWeight: '500',
     },
 
     /* Save feedback ------------------------------------------------------ */
     saveFeedback: {
       ...typography.footnote,
-      fontWeight: '600',
+      fontWeight: '500',
       textAlign: 'center',
       marginBottom: spacing.sm,
     },

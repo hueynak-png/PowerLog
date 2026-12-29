@@ -21,13 +21,13 @@ interface ProgramSummary {
 const PROGRAM_SUMMARIES: ProgramSummary[] = [
   {
     id: 'seed-program-brad-full-cycle',
-    name: "Brad Excel 大周期",
+    name: 'Adam Powerlifting',
     type: 'powerbuilding',
-    goal: '导入 Brad 风格的力量举/增肌周期，包含竞赛动作、变式、辅助训练、RPE 递增及减载。',
+    goal: '33 周中高级力量举/增肌大周期（Block A–H），包含竞赛顶组与退阶组、定期块末减载与赛前冲峰。',
     source: 'imported_excel',
     durationWeeks: 33,
     includesDeload: true,
-    description: '从 Brad Program.xlsx 中 33 个非 PR 训练周表确定性导入。PR Tracker 已被有意忽略。',
+    description: 'Adam Powerlifting 33 周大周期模板（已修正 Block C/D 周次顺序、补齐定期减载标记、削减减载/冲峰周冗余辅助容量并清理零值百分比）。',
     templateKey: 'brad_33_week_full_cycle',
     instantiationStrategy: 'preserve_structure_recalculate_loads',
     requiresInstantiation: true,
@@ -43,8 +43,19 @@ export const seedProgramSummaries = async (
   }
 
   for (const program of PROGRAM_SUMMARIES) {
-    const existing = await db.getFirstAsync<{ id: string }>('SELECT id FROM programs WHERE id = ? LIMIT 1', [program.id]);
-    if (existing) continue;
+    const existing = await db.getFirstAsync<{ id: string; name: string }>(
+      'SELECT id, name FROM programs WHERE id = ? LIMIT 1',
+      [program.id],
+    );
+    if (existing) {
+      if (existing.name !== program.name) {
+        await db.runAsync(
+          'UPDATE programs SET name = ?, goal = ?, description = ? WHERE id = ?',
+          [program.name, program.goal, program.description, program.id],
+        );
+      }
+      continue;
+    }
 
     await db.runAsync(
       `INSERT INTO programs (id, name, type, goal, source, duration_weeks, includes_deload, description, template_key, instantiation_strategy, requires_instantiation, created_at)

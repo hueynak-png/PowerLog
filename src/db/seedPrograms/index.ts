@@ -1,19 +1,35 @@
 import type { PowerLogDatabase } from '@/src/db/types';
 import { isOwnerUser } from '@/src/lib/storageNamespace';
 
-import { archetypePrograms } from './archetypePrograms';
-import { bradExcelProgram } from './bradExcelProgram';
 import { findUnresolvedExercises, getExerciseIdMap, normalizeExerciseName, resolveExerciseId } from './exerciseResolver';
 import type { PlannedExerciseSeed, PlannedSetSeed, ProgramDaySeed, ProgramSeed, ProgramWeekSeed } from './types';
 
-export { archetypePrograms } from './archetypePrograms';
-export { bradExcelProgram } from './bradExcelProgram';
 export { normalizeExerciseName, resolveExerciseId } from './exerciseResolver';
 export type { PlannedExerciseSeed, ProgramDaySeed, ProgramSeed, ProgramWeekSeed } from './types';
 
-const PROGRAM_SEEDS: ProgramSeed[] = [bradExcelProgram];
+const BRAD_EXCEL_PROGRAM_ID = 'seed-program-brad-full-cycle';
 
-export const GENERIC_PROGRAM_SEEDS: ProgramSeed[] = archetypePrograms.filter((p) => p.id !== 'seed-program-brad-powerbuilding-8');
+type TestSeedLoader = () => {
+  bradExcelProgram: ProgramSeed;
+  archetypePrograms: ProgramSeed[];
+};
+
+const getTestSeedLoader = (): TestSeedLoader | undefined =>
+  (globalThis as { __powerlogLoadSeedPrograms?: TestSeedLoader }).__powerlogLoadSeedPrograms;
+
+const loadBradExcelProgram = async (): Promise<ProgramSeed> => {
+  const testLoader = getTestSeedLoader();
+  if (testLoader) return testLoader().bradExcelProgram;
+  const mod = await import('./bradExcelProgram');
+  return mod.bradExcelProgram;
+};
+
+const loadGenericProgramSeeds = async (): Promise<ProgramSeed[]> => {
+  const testLoader = getTestSeedLoader();
+  if (testLoader) return [...testLoader().archetypePrograms];
+  const mod = await import('./archetypePrograms');
+  return [...mod.archetypePrograms];
+};
 
 const weekId = (programId: string, weekNumber: number): string => `${programId}-week-${String(weekNumber).padStart(2, '0')}`;
 const dayId = (programId: string, weekNumber: number, dayNumber: number): string =>
@@ -35,6 +51,32 @@ const expectedPlannedSetCount = (program: ProgramSeed): number =>
   program.weeks.reduce((weekTotal, week) => weekTotal + week.days.reduce((dayTotal, day) => dayTotal + day.exercises.reduce((exTotal, ex) => exTotal + (ex.sets?.length ?? 0), 0), 0), 0);
 
 const isExistingSeedComplete = async (db: PowerLogDatabase, program: ProgramSeed): Promise<boolean> => {
+  const programRow = await db.getFirstAsync<{
+    name: string;
+    duration_weeks: number;
+    requires_instantiation: number;
+    instantiation_strategy: string | null;
+    template_key: string | null;
+  }>(
+    'SELECT name, duration_weeks, requires_instantiation, instantiation_strategy, template_key FROM programs WHERE id = ? LIMIT 1',
+    [program.id],
+  );
+  if (!programRow) return false;
+
+  const expectedRequiresInstantiation = program.requiresInstantiation ? 1 : 0;
+  const expectedStrategy = program.instantiationStrategy ?? null;
+  const expectedTemplateKey = program.templateKey ?? null;
+
+  if (
+    programRow.name !== program.name ||
+    programRow.duration_weeks !== program.durationWeeks ||
+    programRow.requires_instantiation !== expectedRequiresInstantiation ||
+    programRow.instantiation_strategy !== expectedStrategy ||
+    programRow.template_key !== expectedTemplateKey
+  ) {
+    return false;
+  }
+
   const weekCount = await countRows(db, 'SELECT COUNT(*) as count FROM program_weeks WHERE program_id = ?', [program.id]);
   const dayCount = await countRows(
     db,
@@ -70,6 +112,55 @@ const isExistingSeedComplete = async (db: PowerLogDatabase, program: ProgramSeed
     && plannedSetCount === expectedPlannedSetCount(program);
 };
 
+const isSeedProgramReferenced = async (db: PowerLogDatabase, programId: string): Promise<boolean> => {
+  const activeCycle = await db.getFirstAsync<{ id: string }>(
+    'SELECT id FROM current_cycle WHERE program_id = ? AND is_active = 1 LIMIT 1',
+    [programId],
+  );
+  if (activeCycle) return true;
+
+  const sessionRef = await db.getFirstAsync<{ id: string }>(
+    `SELECT ws.id
+     FROM workout_sessions ws
+     INNER JOIN program_days pd ON pd.id = ws.program_day_id
+     INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+     WHERE pw.program_id = ?
+     LIMIT 1`,
+    [programId],
+  );
+  return Boolean(sessionRef);
+};
+
+const updateSeedProgramMetadata = async (db: PowerLogDatabase, program: ProgramSeed): Promise<void> => {
+  await db.runAsync(
+    `UPDATE programs
+     SET name = ?,
+         type = ?,
+         goal = ?,
+         source = ?,
+         duration_weeks = ?,
+         includes_deload = ?,
+         description = ?,
+         template_key = ?,
+         instantiation_strategy = ?,
+         requires_instantiation = ?
+     WHERE id = ?`,
+    [
+      program.name,
+      program.type,
+      program.goal,
+      program.source,
+      program.durationWeeks,
+      program.includesDeload ? 1 : 0,
+      program.description,
+      program.templateKey ?? null,
+      program.instantiationStrategy ?? null,
+      program.requiresInstantiation ? 1 : 0,
+      program.id,
+    ],
+  );
+};
+
 const deleteSeedProgramRows = async (db: PowerLogDatabase, programId: string): Promise<void> => {
   await db.runAsync(
     `DELETE FROM planned_sets
@@ -102,6 +193,7 @@ const deleteSeedProgramRows = async (db: PowerLogDatabase, programId: string): P
   );
 
   await db.runAsync('DELETE FROM program_weeks WHERE program_id = ?', [programId]);
+  await db.runAsync('DELETE FROM current_cycle WHERE program_id = ? AND is_active = 0', [programId]);
   await db.runAsync('DELETE FROM programs WHERE id = ?', [programId]);
 };
 
@@ -115,6 +207,17 @@ const validateDay = (program: ProgramSeed, week: ProgramWeekSeed, day: ProgramDa
       throw new Error(`Duplicate exercise orderIndex in ${program.id} week ${week.weekNumber} day ${day.dayNumber}`);
     }
     seenOrder.add(exercise.orderIndex);
+    if (exercise.sets && exercise.sets.length > 0) {
+      const seenSets = new Set<number>();
+      for (const ps of exercise.sets) {
+        if (seenSets.has(ps.setNumber)) {
+          throw new Error(
+            `Duplicate setNumber=${ps.setNumber} for "${exercise.exerciseName}" in ${program.id} week ${week.weekNumber} day ${day.dayNumber}`,
+          );
+        }
+        seenSets.add(ps.setNumber);
+      }
+    }
   }
 };
 
@@ -122,8 +225,8 @@ const validateProgram = (program: ProgramSeed) => {
   if (program.durationWeeks !== program.weeks.length) {
     throw new Error(`Program ${program.id} durationWeeks=${program.durationWeeks} but has ${program.weeks.length} weeks`);
   }
-  if (program.id !== bradExcelProgram.id && (program.durationWeeks < 8 || program.durationWeeks > 12)) {
-    throw new Error(`Generated template must be 8-12 weeks: ${program.id}`);
+  if (program.id !== BRAD_EXCEL_PROGRAM_ID && (program.durationWeeks < 4 || program.durationWeeks > 12)) {
+    throw new Error(`Generated template must be 4-12 weeks: ${program.id}`);
   }
   const seenWeeks = new Set<number>();
   for (const week of program.weeks) {
@@ -146,16 +249,17 @@ const validateProgram = (program: ProgramSeed) => {
   }
 };
 
-export const getProgramSeeds = (): ProgramSeed[] => PROGRAM_SEEDS;
+export const getProgramSeeds = async (): Promise<ProgramSeed[]> => [await loadBradExcelProgram()];
 
 export const seedPrograms = async (
   db: PowerLogDatabase,
   options?: { includeOwnerPrograms?: boolean },
 ): Promise<void> => {
   const includeOwner = options?.includeOwnerPrograms ?? isOwnerUser();
+  const genericSeeds = await loadGenericProgramSeeds();
   const targetSeeds: ProgramSeed[] = includeOwner
-    ? [bradExcelProgram, ...GENERIC_PROGRAM_SEEDS]
-    : GENERIC_PROGRAM_SEEDS;
+    ? [await loadBradExcelProgram(), ...genericSeeds]
+    : genericSeeds;
 
   const exerciseMap = await getExerciseIdMap(db);
 
@@ -189,6 +293,10 @@ export const seedPrograms = async (
     const existing = await db.getFirstAsync<{ id: string }>('SELECT id FROM programs WHERE id = ? LIMIT 1', [program.id]);
     if (existing) {
       if (await isExistingSeedComplete(db, program)) continue;
+      if (await isSeedProgramReferenced(db, program.id)) {
+        await updateSeedProgramMetadata(db, program);
+        continue;
+      }
       await deleteSeedProgramRows(db, program.id);
     }
 

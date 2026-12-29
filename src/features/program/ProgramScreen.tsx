@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -13,13 +13,14 @@ import {
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import Svg, { Path } from 'react-native-svg';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import {
   Button,
   GeminiBackdrop,
+  GeminiGlassCard,
   GeminiSparkle,
   ProgressRing,
   SafeAreaView,
@@ -28,37 +29,44 @@ import {
   SectionHeader,
 } from '@/src/components/ui';
 import { ProgramDayPreviewModal } from '@/src/components/workout/ProgramDayPreviewModal';
-import type { CurrentCycle, CyclePhase, Program, ProgramDay } from '@/src/domain/types';
+import type { CurrentCycle, Program, ProgramDay } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
+import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { formatLocalDate, parseLocalDate, getFirstTrainingOffset } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import {
-  createProgram,
-  createProgramWeek,
-  createProgramDay,
-  createPlannedExercise,
+  cloneProgram,
   getPrograms,
   deleteProgram,
   getCurrentCycle,
   setCurrentCycle,
   deactivateCurrentCycle,
-  getAllExercises,
-  insertCustomExercise,
   getProgramDaysForWeek,
   getAvailableTrainingDays,
+  getDefaultScheduleOffsets,
+  getLatestBodyweight,
+  loadFullProgramTree,
   scheduleProgramDays,
+  type ManualProgramDraft,
 } from '@/src/repositories';
-import { requestPlanGeneration, requestPlanParse, isAIConfigured } from '@/src/services/aiService';
-import type { PlanGenerationResponse } from '@/src/services/aiService';
+import {
+  isAIConfigured,
+  isAICancelledError,
+  requestPlanGeneration,
+  requestPlanParse,
+  type PlanGenerationResponse,
+} from '@/src/services/aiService';
 import { saveImportedPlan, verifyImportedPlan } from '@/src/services/importedPlanService';
 import { instantiateAndActivate } from '@/src/services/programInstantiation';
 import { getCurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
+import { useSettingsStore } from '@/src/stores/useSettingsStore';
 import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
 
 import {
   parsedPlanToImportedPlan,
+  resolveProgramOptionPromptLabel,
   type ExperienceLevel,
   type GoalType,
   type IntensityPreference,
@@ -71,10 +79,32 @@ import {
   ExternalPlanImportModal,
   ProgramInstantiateModal,
 } from './components/ProgramModals';
+import { ProgramEditorModal } from './components/ProgramEditorModal';
+
+const readSavedPositiveMax = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+
+type ResolvedDbMax = {
+  value: number;
+  label: string;
+  source: 'analytics_e1rm' | 'manual_1rm' | 'none';
+};
+
+const resolveDbMaxEntry = (
+  entry: CurrentTrainingMaxes['squat'],
+  label: string,
+): ResolvedDbMax | null => {
+  if (!entry || !Number.isFinite(entry.value) || entry.value <= 0) return null;
+  return { value: entry.value, label, source: entry.source };
+};
+
+const INCOMPLETE_PLAN_ERROR = 'AI 返回的计划结构不完整，请减少周数或点击重试。';
 
 export function ProgramScreen() {
   const { t, i18n } = useTranslation();
   const db = useDatabase();
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
   const insets = useSafeAreaInsets();
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
@@ -95,8 +125,20 @@ export function ProgramScreen() {
   const [activeWeekDays, setActiveWeekDays] = useState<ProgramDay[]>([]);
   const [previewDay, setPreviewDay] = useState<ProgramDay | null>(null);
   const [loading, setLoading] = useState(true);
+  const refreshSeqRef = useRef(0);
   const [generating, setGenerating] = useState(false);
   const [showForm, setShowForm] = useState(false);
+  const [generatedPlan, setGeneratedPlan] = useState<PlanGenerationResponse | null>(null);
+  const [savingGeneratedPlan, setSavingGeneratedPlan] = useState(false);
+  const [streamProgress, setStreamProgress] = useState<{
+    chars: number;
+    elapsedSec: number;
+    model?: string;
+  } | null>(null);
+  const [maxSourceSummary, setMaxSourceSummary] = useState<string | null>(null);
+  const [latestBodyweight, setLatestBodyweight] = useState<number | null>(null);
+  const generateAbortRef = useRef<AbortController | null>(null);
+  const generateTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [showDayPicker, setShowDayPicker] = useState(false);
   const [activatingProgram, setActivatingProgram] = useState<Program | null>(null);
   const [weekOneDays, setWeekOneDays] = useState<ProgramDay[]>([]);
@@ -105,12 +147,13 @@ export function ProgramScreen() {
   // Instantiation state
   const [showInstantiateModal, setShowInstantiateModal] = useState(false);
   const [instantiatingProgram, setInstantiatingProgram] = useState<Program | null>(null);
-  const [instStartDate, setInstStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [instStartDate, setInstStartDate] = useState(() => formatLocalDate(new Date()));
   const [instSquatMax, setInstSquatMax] = useState<number | null>(null);
   const [instBenchMax, setInstBenchMax] = useState<number | null>(null);
   const [instDeadliftMax, setInstDeadliftMax] = useState<number | null>(null);
   const [instantiating, setInstantiating] = useState(false);
   const [enableAiAdjustment, setEnableAiAdjustment] = useState(false);
+  const [fineBenchIncrement, setFineBenchIncrement] = useState(false);
   const [trainingMaxes, setTrainingMaxes] = useState<CurrentTrainingMaxes | null>(null);
   const [useTrainingMax, setUseTrainingMax] = useState(false);
   const [trainingMaxPercent, setTrainingMaxPercent] = useState<number | null>(90);
@@ -131,6 +174,8 @@ export function ProgramScreen() {
   const [squatMax, setSquatMax] = useState<number | null>(null);
   const [benchMax, setBenchMax] = useState<number | null>(null);
   const [deadliftMax, setDeadliftMax] = useState<number | null>(null);
+  const [unknownMaxes, setUnknownMaxes] = useState(false);
+  const [skipBigThree, setSkipBigThree] = useState(false);
   const [scheduleWeekdays, setScheduleWeekdays] = useState<number[]>([0, 1, 3, 4]);
 
   // Import external plan state
@@ -140,25 +185,230 @@ export function ProgramScreen() {
   const [importParsedPlan, setImportParsedPlan] = useState<PlanGenerationResponse | null>(null);
   const [importSaving, setImportSaving] = useState(false);
 
+  // Manual program editor state (P1-4)
+  const [showEditorModal, setShowEditorModal] = useState(false);
+  const [editorDraft, setEditorDraft] = useState<ManualProgramDraft | null>(null);
+
+  // Abort any in-flight AI generation and clear the elapsed-time ticker on unmount
+  useEffect(() => {
+    return () => {
+      generateAbortRef.current?.abort();
+      if (generateTimerRef.current) {
+        clearInterval(generateTimerRef.current);
+        generateTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleOpenNewManualEditor = () => {
+    triggerHapticSelection();
+    setEditorDraft(null);
+    setShowEditorModal(true);
+  };
+
+  const handleOpenEditProgram = async (program: Program) => {
+    if (!db) return;
+    triggerHapticSelection();
+    const tree = await loadFullProgramTree(db, program.id);
+    if (!tree) return;
+    // Built-in seed templates open as a detached custom draft so seed data stays immutable
+    const isSeed = program.id.startsWith('seed-program-');
+    setEditorDraft(
+      isSeed
+        ? {
+            ...tree,
+            id: undefined,
+            name: isZh ? `${program.name}（自定义版）` : `${program.name} (Custom)`,
+          }
+        : tree,
+    );
+    setShowEditorModal(true);
+  };
+
+  const handleCloneProgram = async (program: Program) => {
+    if (!db) return;
+    triggerHapticSelection();
+    try {
+      await cloneProgram(
+        db,
+        program.id,
+        isZh ? `${program.name}（副本）` : `${program.name} (Copy)`,
+      );
+      await refresh();
+    } catch (err) {
+      showAlert(
+        t('common.error'),
+        err instanceof Error ? err.message : isZh ? '复制计划失败' : 'Failed to clone program',
+      );
+    }
+  };
+
   const refresh = useCallback(async () => {
     if (!db) return;
+    const seq = ++refreshSeqRef.current;
     setLoading(true);
-    const [progs, activeCycle] = await Promise.all([
-      getPrograms(db),
-      getCurrentCycle(db),
-    ]);
-    setPrograms(progs);
-    setCycle(activeCycle);
-    if (activeCycle) {
-      const days = await getProgramDaysForWeek(db, activeCycle.programId, activeCycle.currentWeek);
+    try {
+      const [progs, activeCycle] = await Promise.all([
+        getPrograms(db),
+        getCurrentCycle(db),
+      ]);
+      const days = activeCycle
+        ? await getProgramDaysForWeek(db, activeCycle.programId, activeCycle.currentWeek)
+        : [];
+      if (seq !== refreshSeqRef.current) return;
+      setPrograms(progs);
+      setCycle(activeCycle);
       setActiveWeekDays(days);
-    } else {
-      setActiveWeekDays([]);
+    } finally {
+      if (seq === refreshSeqRef.current) setLoading(false);
     }
-    setLoading(false);
   }, [db]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useFocusEffect(
+    useCallback(() => {
+      void refresh().catch((error) => console.warn('Failed to refresh program', error));
+    }, [refresh]),
+  );
+
+  const stopGenerateProgress = () => {
+    if (generateTimerRef.current) {
+      clearInterval(generateTimerRef.current);
+      generateTimerRef.current = null;
+    }
+    generateAbortRef.current = null;
+  };
+
+  const handleCancelGenerate = () => {
+    generateAbortRef.current?.abort();
+    stopGenerateProgress();
+    setGenerating(false);
+    setStreamProgress(null);
+  };
+
+  const handleCloseAIGenerator = () => {
+    if (generating) {
+      handleCancelGenerate();
+    }
+    setShowForm(false);
+    setGeneratedPlan(null);
+    setStreamProgress(null);
+  };
+
+  const handleOpenAIGenerator = () => {
+    triggerHapticSelection();
+    // Reset the pipeline UI immediately so the sheet opens with no stale state.
+    setGeneratedPlan(null);
+    setStreamProgress(null);
+    setSavingGeneratedPlan(false);
+    setMaxSourceSummary(null);
+    setShowForm(true);
+
+    const settingsState = useSettingsStore.getState();
+    const savedSquat = readSavedPositiveMax(settingsState.getMaxForLift('squat')?.oneRm);
+    const savedBench = readSavedPositiveMax(settingsState.getMaxForLift('bench')?.oneRm);
+    const savedDeadlift = readSavedPositiveMax(settingsState.getMaxForLift('deadlift')?.oneRm);
+
+    if (squatMax == null && savedSquat != null) setSquatMax(savedSquat);
+    if (benchMax == null && savedBench != null) setBenchMax(savedBench);
+    if (deadliftMax == null && savedDeadlift != null) setDeadliftMax(savedDeadlift);
+
+    // Fresh beginner / colleague with no saved positive 1RMs: zero-friction defaults
+    if (savedSquat == null && savedBench == null && savedDeadlift == null) {
+      setUnknownMaxes(true);
+      setProgressionStyle('double_progression');
+    }
+
+    if (!db) return;
+    const database = db;
+
+    // Hydrate analytics e1RM / manual 1RM + latest bodyweight in the background.
+    void (async () => {
+      try {
+        const [maxes, latestBw] = await Promise.all([
+          getCurrentTrainingMaxes(database),
+          getLatestBodyweight(database),
+        ]);
+
+        const bodyweight = latestBw?.bodyweight;
+        if (typeof bodyweight === 'number' && bodyweight > 0) {
+          setLatestBodyweight(bodyweight);
+        }
+
+        const dbSquat = resolveDbMaxEntry(maxes.squat, t('analytics.squat'));
+        const dbBench = resolveDbMaxEntry(maxes.bench, t('analytics.bench'));
+        const dbDeadlift = resolveDbMaxEntry(maxes.deadlift, t('analytics.deadlift'));
+
+        if (dbSquat) setSquatMax((prev) => (prev != null && prev > 0 ? prev : dbSquat.value));
+        if (dbBench) setBenchMax((prev) => (prev != null && prev > 0 ? prev : dbBench.value));
+        if (dbDeadlift) {
+          setDeadliftMax((prev) => (prev != null && prev > 0 ? prev : dbDeadlift.value));
+        }
+
+        const filled = [dbSquat, dbBench, dbDeadlift].filter(
+          (entry): entry is ResolvedDbMax => entry != null,
+        );
+        const manualLabels = filled
+          .filter((entry) => entry.source === 'manual_1rm')
+          .map((entry) => entry.label);
+        const estimatedLabels = filled
+          .filter((entry) => entry.source === 'analytics_e1rm')
+          .map((entry) => entry.label);
+
+        if (filled.length > 0) {
+          const parts: string[] = [];
+          if (manualLabels.length > 0) {
+            parts.push(
+              `${t('programOpts.maxSourceManual', { defaultValue: '手动 1RM' })} (${manualLabels.join(' / ')})`,
+            );
+          }
+          if (estimatedLabels.length > 0) {
+            parts.push(
+              `${t('programOpts.maxSourceAnalytics', { defaultValue: '分析估算 e1RM' })} (${estimatedLabels.join(' / ')})`,
+            );
+          }
+          const sources = parts.join(' · ');
+          setMaxSourceSummary(
+            sources
+              ? t('programOpts.maxesAutoFilledHint', {
+                  sources,
+                  defaultValue: `已自动填入训练基准（${sources}），可随时微调`,
+                })
+              : null,
+          );
+        }
+
+        const hasAnyPositive =
+          savedSquat != null ||
+          savedBench != null ||
+          savedDeadlift != null ||
+          filled.length > 0;
+
+        if (!hasAnyPositive) {
+          setUnknownMaxes(true);
+          setProgressionStyle('double_progression');
+        } else if (savedSquat == null && savedBench == null && savedDeadlift == null) {
+          // Database supplied usable maxes after all — undo the zero-friction fallback.
+          setUnknownMaxes(false);
+        }
+      } catch (error) {
+        console.warn('Failed to prefill AI generator data', error);
+      }
+    })();
+  };
+
+  const handleToggleUnknownMaxes = (value: boolean) => {
+    setUnknownMaxes(value);
+    if (value && progressionStyle === 'percentage') {
+      setProgressionStyle('double_progression');
+    }
+  };
+
+  const handleToggleSkipBigThree = (value: boolean) => {
+    setSkipBigThree(value);
+    if (value && progressionStyle === 'percentage') {
+      setProgressionStyle('double_progression');
+    }
+  };
 
   const handleGenerate = async () => {
     if (!db) return;
@@ -166,96 +416,154 @@ export function ProgramScreen() {
       showAlert(t('program.aiNotConfiguredProgram'), t('common.aiNotConfiguredSetup'));
       return;
     }
-    if (!squatMax || !benchMax || !deadliftMax) {
+    if (
+      !unknownMaxes &&
+      !skipBigThree &&
+      progressionStyle === 'percentage' &&
+      (!squatMax || !benchMax || !deadliftMax)
+    ) {
       showAlert(t('program.missingData'), t('program.missing1RMData'));
       return;
     }
 
+    const effectiveUnknownMaxes =
+      unknownMaxes || skipBigThree || (!squatMax && !benchMax && !deadliftMax);
+
+    // Abort any previous in-flight generation before starting a new one.
+    generateAbortRef.current?.abort();
+    if (generateTimerRef.current) {
+      clearInterval(generateTimerRef.current);
+      generateTimerRef.current = null;
+    }
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
+    const startedAt = Date.now();
+
     setGenerating(true);
+    setGeneratedPlan(null);
+    setStreamProgress({ chars: 0, elapsedSec: 0 });
+    generateTimerRef.current = setInterval(() => {
+      setStreamProgress((prev) => ({
+        chars: prev?.chars ?? 0,
+        elapsedSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+        model: prev?.model,
+      }));
+    }, 1000);
+
     try {
-      const result = await requestPlanGeneration({
-        goalType,
-        experienceLevel,
-        trainingDaysPerWeek: daysPerWeek ?? 4,
-        maxSessionDuration: sessionDuration ?? 90,
-        durationWeeks: durationWeeks ?? 6,
-        includesDeload: includeDeload,
-        squatMax,
-        benchMax,
-        deadliftMax,
-        weakPoints: weakPoints.length ? weakPoints : undefined,
-        availableEquipment: availableEquipment.length ? availableEquipment : undefined,
-        limitations: limitations.length ? limitations : undefined,
-        volumeTolerance,
-        intensityPreference,
-        progressionStyle,
-      });
+      const result = await requestPlanGeneration(
+        {
+          goalType,
+          experienceLevel,
+          trainingDaysPerWeek: daysPerWeek ?? 4,
+          maxSessionDuration: sessionDuration ?? 90,
+          durationWeeks: durationWeeks ?? 6,
+          includesDeload: includeDeload,
+          squatMax: effectiveUnknownMaxes ? null : squatMax,
+          benchMax: effectiveUnknownMaxes ? null : benchMax,
+          deadliftMax: effectiveUnknownMaxes ? null : deadliftMax,
+          unknownMaxes: effectiveUnknownMaxes,
+          skipBigThree,
+          weakPoints: weakPoints.length
+            ? weakPoints.map(resolveProgramOptionPromptLabel)
+            : undefined,
+          availableEquipment: availableEquipment.length
+            ? availableEquipment.map(resolveProgramOptionPromptLabel)
+            : undefined,
+          limitations: limitations.length
+            ? limitations.map(resolveProgramOptionPromptLabel)
+            : undefined,
+          volumeTolerance,
+          intensityPreference,
+          progressionStyle,
+          currentBodyweight: latestBodyweight ?? undefined,
+          locale: i18n.language?.startsWith('en') ? 'en' : 'zh-CN',
+        },
+        {
+          signal: controller.signal,
+          onStreamProgress: (progress) =>
+            setStreamProgress((prev) => ({
+              chars: progress.chars,
+              elapsedSec: Math.max(
+                prev?.elapsedSec ?? 0,
+                Math.floor((Date.now() - startedAt) / 1000),
+              ),
+              model: progress.model ?? prev?.model,
+            })),
+        },
+      );
 
-      // Save program to database
-      const program = await createProgram(db, {
-        name: result.data.name,
-        type: result.data.type,
-        goal: goalType,
-        source: 'ai_generated',
-        durationWeeks: durationWeeks ?? 6,
-        includesDeload: includeDeload,
-        description: result.data.description,
-        createdAt: new Date().toISOString(),
-      });
-
-      // Get all exercises for name matching
-      const exercises = await getAllExercises(db);
-
+      // Defensive client-side structural validation before showing the preview.
+      if (!Array.isArray(result?.data?.weeks) || result.data.weeks.length === 0) {
+        throw new Error(INCOMPLETE_PLAN_ERROR);
+      }
       for (const week of result.data.weeks) {
-        const savedWeek = await createProgramWeek(db, {
-          programId: program.id,
-          weekNumber: week.weekNumber,
-          phase: week.phase as CyclePhase,
-          focus: week.focus,
-        });
-
+        if (!Array.isArray(week?.days) || week.days.length === 0) {
+          throw new Error(INCOMPLETE_PLAN_ERROR);
+        }
         for (const day of week.days) {
-          const savedDay = await createProgramDay(db, {
-            programWeekId: savedWeek.id,
-            dayNumber: day.dayNumber,
-            title: day.title,
-            mainFocus: day.mainFocus,
-            estimatedDuration: day.estimatedDuration,
-          });
-
-          for (let i = 0; i < day.exercises.length; i++) {
-            const ex = day.exercises[i];
-            let match = exercises.find(
-              (e) => e.nameEn.toLowerCase() === ex.exerciseNameEn.toLowerCase(),
-            );
-            if (!match) {
-              match = await insertCustomExercise(db, ex.exerciseNameEn);
-              exercises.push(match);
+          if (!Array.isArray(day?.exercises) || day.exercises.length === 0) {
+            throw new Error(INCOMPLETE_PLAN_ERROR);
+          }
+          for (const exercise of day.exercises) {
+            if (
+              !exercise ||
+              typeof exercise.exerciseNameEn !== 'string' ||
+              exercise.exerciseNameEn.trim().length === 0
+            ) {
+              throw new Error(INCOMPLETE_PLAN_ERROR);
             }
-            const exerciseId = match.id;
-
-            await createPlannedExercise(db, {
-              programDayId: savedDay.id,
-              exerciseId,
-              orderIndex: i,
-              targetSets: ex.targetSets,
-              targetReps: ex.targetReps,
-              targetRpe: ex.targetRpe ?? undefined,
-              targetPercent: ex.targetPercent ?? undefined,
-              notes: ex.notes,
-            });
           }
         }
       }
 
+      // Do NOT persist yet — show the preview so the user can review / save.
+      setGeneratedPlan(result);
+    } catch (error) {
+      if (isAICancelledError(error)) {
+        return;
+      }
+      const msg = error instanceof Error ? error.message : 'Unknown error';
+      showAlert(t('program.generationFailed'), msg);
+    } finally {
+      if (generateAbortRef.current === controller) {
+        if (generateTimerRef.current) {
+          clearInterval(generateTimerRef.current);
+          generateTimerRef.current = null;
+        }
+        generateAbortRef.current = null;
+        setGenerating(false);
+      }
+    }
+  };
+
+  const handleSaveGeneratedPlan = async (activateAfterSave: boolean) => {
+    if (!db || !generatedPlan) return;
+    setSavingGeneratedPlan(true);
+    try {
+      const data = parsedPlanToImportedPlan(generatedPlan);
+      const program = await saveImportedPlan(db, data, {
+        source: 'ai_generated',
+        goal: goalType,
+        includesDeload: includeDeload,
+      });
+      await verifyImportedPlan(db, program.id, data);
+
       setShowForm(false);
-      showAlert(t('common.success'), t('programOpts.programCreated', { name: program.name }));
+      setGeneratedPlan(null);
+      setStreamProgress(null);
       await refresh();
+
+      if (activateAfterSave) {
+        await handleSetActive(program);
+      } else {
+        showAlert(t('common.success'), t('programOpts.programCreated', { name: program.name }));
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unknown error';
       showAlert(t('program.generationFailed'), msg);
     } finally {
-      setGenerating(false);
+      setSavingGeneratedPlan(false);
     }
   };
 
@@ -323,7 +631,12 @@ export function ProgramScreen() {
     if (program.requiresInstantiation) {
       setInstantiatingProgram(program);
       setShowInstantiateModal(true);
-      const maxes = await getCurrentTrainingMaxes(db);
+      const [maxes, days] = await Promise.all([
+        getCurrentTrainingMaxes(db),
+        getAvailableTrainingDays(db, program.id),
+      ]);
+      const daysCount = days.length > 0 ? days.length : 4;
+      setScheduleWeekdays(getDefaultScheduleOffsets(daysCount));
       setTrainingMaxes(maxes);
       setInstSquatMax(maxes.squat?.value && maxes.squat.value > 0 ? maxes.squat.value : null);
       setInstBenchMax(maxes.bench?.value && maxes.bench.value > 0 ? maxes.bench.value : null);
@@ -335,6 +648,7 @@ export function ProgramScreen() {
       showAlert(t('programOpts.noTrainingDays'), t('programOpts.noTrainingDaysHint'));
       return;
     }
+    setScheduleWeekdays(getDefaultScheduleOffsets(days.length || 4));
     setWeekOneDays(days);
     setPickingDayProgram(program);
     setShowDayPicker(true);
@@ -343,7 +657,12 @@ export function ProgramScreen() {
   const handleDelete = (program: Program) => {
     if (!db) return;
     triggerHapticSelection();
-    confirmAction(t('program.deleteProgram'), t('programOpts.programDeleteConfirm', { name: program.name }), async () => {
+    const isDeletingActive = cycle != null && cycle.programId === program.id;
+    const baseMessage = t('programOpts.programDeleteConfirm', { name: program.name });
+    const confirmMessage = isDeletingActive
+      ? `${baseMessage}\n\n⚠️ 该计划是当前正在激活的周期，删除将同时结束当前周期并移除其日历排期，确定删除吗？`
+      : baseMessage;
+    confirmAction(t('program.deleteProgram'), confirmMessage, async () => {
       await deleteProgram(db, program.id);
       await refresh();
     });
@@ -355,17 +674,21 @@ export function ProgramScreen() {
     setShowDayPicker(false);
     setPickingDayProgram(null);
     const wasReplacing = cycle != null;
-    const startDate = new Date().toISOString().slice(0, 10);
+    const startDate = formatLocalDate(new Date());
+    const effectiveWeekdays =
+      scheduleWeekdays.length > 0
+        ? scheduleWeekdays
+        : getDefaultScheduleOffsets(weekOneDays.length || 4);
     try {
       // Finish the transactional calendar schedule before replacing the active cycle.
-      const scheduled = await scheduleProgramDays(db, pickingDayProgram.id, startDate, scheduleWeekdays);
+      const scheduled = await scheduleProgramDays(db, pickingDayProgram.id, startDate, effectiveWeekdays);
       await setCurrentCycle(db, {
         programId: pickingDayProgram.id,
         goal: pickingDayProgram.goal,
         currentWeek: 1,
         currentDay: dayNumber,
         currentPhase: 'entry',
-        trainingDaysPerWeek: daysPerWeek ?? 4,
+        trainingDaysPerWeek: effectiveWeekdays.length,
         startedAt: new Date().toISOString(),
         isActive: true,
       });
@@ -406,29 +729,39 @@ export function ProgramScreen() {
     if (trainingMaxes?.deadlift?.staleDays && trainingMaxes.deadlift.staleDays > 60) staleLifts.push('Deadlift');
     if (staleLifts.length > 0) warnings.push(`${staleLifts.join('、')} 估算值较旧（>60天），建议确认后再生成`);
 
-    const finalSquat = useTrainingMax ? instSquatMax * (trainingMaxPercent ?? 90) / 100 : instSquatMax;
-    const finalBench = useTrainingMax ? instBenchMax * (trainingMaxPercent ?? 90) / 100 : instBenchMax;
-    const finalDeadlift = useTrainingMax ? instDeadliftMax * (trainingMaxPercent ?? 90) / 100 : instDeadliftMax;
+    const effectiveTrainingMaxPercent = Math.min(100, Math.max(50, trainingMaxPercent ?? 90));
+    const finalSquat = useTrainingMax ? instSquatMax * effectiveTrainingMaxPercent / 100 : instSquatMax;
+    const finalBench = useTrainingMax ? instBenchMax * effectiveTrainingMaxPercent / 100 : instBenchMax;
+    const finalDeadlift = useTrainingMax ? instDeadliftMax * effectiveTrainingMaxPercent / 100 : instDeadliftMax;
+
+    if (!(finalSquat > 0 && finalBench > 0 && finalDeadlift > 0)) {
+      showAlert('数据无效', '训练基准值必须大于 0，请检查输入或训练上限百分比（50-100）。');
+      return;
+    }
+
+    const effectiveScheduleOffsets =
+      scheduleWeekdays.length > 0 ? scheduleWeekdays : getDefaultScheduleOffsets(4);
 
     setInstantiating(true);
     try {
-      await instantiateAndActivate(db, {
+      const instantiated = await instantiateAndActivate(db, {
         templateProgramId: instantiatingProgram.id,
         startDate: instStartDate,
         userMaxes: { squat: finalSquat, bench: finalBench, deadlift: finalDeadlift },
-        scheduleOffsets: scheduleWeekdays,
-        trainingDaysPerWeek: scheduleWeekdays.length || 4,
+        scheduleOffsets: effectiveScheduleOffsets,
+        trainingDaysPerWeek: effectiveScheduleOffsets.length,
         enableAiFatigueAdjustment: enableAiAdjustment,
         adjustmentWeeks: 2,
+        plateIncrementKg: 2.5,
+        benchIncrementKg: fineBenchIncrement ? 1.25 : 2.5,
       });
       setShowInstantiateModal(false);
       const wasReplacing = cycle != null && cycle.programId !== instantiatingProgram.id;
-      const aiNote = enableAiAdjustment ? '\nAI 疲劳微调已启用（前 2 周）' : '';
+      const aiNote = enableAiAdjustment ? (instantiated.adjustmentSummary ? `\n${instantiated.adjustmentSummary}` : '\nAI 疲劳微调已启用（前 2 周，当前状态无需调整）') : '';
       const replaceNote = wasReplacing ? '\n已替换当前激活周期' : '';
-      const intensityLabel = intensityPreference === 'conservative' ? '保守' : intensityPreference === 'aggressive' ? '激进' : '标准';
 
       // Compute first training date from startDate + schedule
-      const scheduleOffsets = scheduleWeekdays;
+      const scheduleOffsets = effectiveScheduleOffsets;
       const startOffset = getFirstTrainingOffset(instStartDate, scheduleOffsets);
       const firstTrainingDateObj = parseLocalDate(instStartDate);
       firstTrainingDateObj.setDate(firstTrainingDateObj.getDate() + startOffset);
@@ -439,8 +772,7 @@ export function ProgramScreen() {
         `开始日期：${instStartDate}\n` +
         `第一天训练：${firstTrainingDate}\n` +
         `训练频率：每周 ${scheduleOffsets.length} 天\n` +
-        `强度策略：${intensityLabel}\n` +
-        `周期长度：33 周\n\n` +
+        `周期长度：${instantiatingProgram.durationWeeks} 周\n\n` +
         `已排入日历。${aiNote}${replaceNote}`
       );
 
@@ -523,14 +855,23 @@ export function ProgramScreen() {
           <ScrollView
             contentContainerStyle={[
               styles.content,
-              { paddingBottom: spacing.dockBottomInset + 24 + insets.bottom },
+              {
+                paddingHorizontal: isDesktop ? spacing.xxl : isTablet ? spacing.xl : spacing.lg,
+                paddingBottom:
+                  (isDesktop ? spacing.xxl : spacing.dockBottomInset + 24) + insets.bottom,
+              },
+              isWideLayout && {
+                maxWidth: 1080,
+                width: '100%',
+                alignSelf: 'center',
+              },
             ]}
             onScroll={handleScroll}
             scrollEventThrottle={16}
             showsVerticalScrollIndicator={false}
           >
             {/* Open A2 Frameless Large Title Header */}
-            <View style={[styles.hero, { paddingTop: insets.top + spacing.sm }]}>
+            <View style={[styles.hero, { paddingTop: isDesktop ? spacing.md : insets.top + spacing.sm }]}>
               <Text style={styles.title}>{t('nav.program')}</Text>
               <Text style={styles.subtitle}>{t('programOpts.heroSubtitle')}</Text>
             </View>
@@ -650,90 +991,22 @@ export function ProgramScreen() {
                 </View>
               </View>
             ) : (
-              <View style={[styles.insetIsland24, styles.emptyIsland, webGroupedShadow]}>
+              <View style={[styles.insetIsland24, styles.emptyIsland, isWideLayout && styles.emptyIslandWide, webGroupedShadow]}>
                 <Text style={styles.emptyText}>{t('home.noActiveProgram')}</Text>
               </View>
             )}
 
-            {/* Quick-Create & Import — Clean iOS Inset Grouped Island (24px) */}
-            <SectionHeader
-              title={isZh ? '创建与导入' : 'Create & Import'}
-              subtitle={t('programOpts.createNewCycle')}
-            />
-            <View style={[styles.insetIsland24, webGroupedShadow]}>
-              <Pressable
-                onPress={() => {
-                  triggerHapticSelection();
-                  setShowForm(true);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={t('program.generateAIProgram')}
-                style={({ pressed }) => [styles.groupedActionRow, pressed && styles.rowPressed]}
-              >
-                <View style={[styles.actionIconBadge, { backgroundColor: theme.accentSoft }]}>
-                  <GeminiSparkle size={18} />
-                </View>
-                <View style={styles.groupedRowContent}>
-                  <Text style={styles.groupedRowTitle}>{t('program.generateAIProgram')}</Text>
-                  <Text style={styles.groupedRowSubtitle} numberOfLines={2}>
-                    {t('programOpts.aiDraftHint')}
-                  </Text>
-                </View>
-                <Text style={styles.chevron}>›</Text>
-              </Pressable>
-
-              <View style={styles.indentedDivider} />
-
-              <Pressable
-                onPress={() => {
-                  triggerHapticSelection();
-                  setShowImportModal(true);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={t('program.importExternalPlan')}
-                style={({ pressed }) => [styles.groupedActionRow, pressed && styles.rowPressed]}
-              >
-                <View style={[styles.actionIconBadge, { backgroundColor: theme.primarySoft }]}>
-                  <Svg width={17} height={17} viewBox="0 0 24 24">
-                    <Path
-                      d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
-                      stroke={theme.primary}
-                      strokeWidth={2}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      fill="none"
-                    />
-                    <Path
-                      d="M14 2v6h6M12 18v-6M9 15h6"
-                      stroke={theme.primary}
-                      strokeWidth={2}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      fill="none"
-                    />
-                  </Svg>
-                </View>
-                <View style={styles.groupedRowContent}>
-                  <Text style={styles.groupedRowTitle}>{t('program.importExternalPlan')}</Text>
-                  <Text style={styles.groupedRowSubtitle} numberOfLines={2}>
-                    {t('programOpts.importPlanDescription')}
-                  </Text>
-                </View>
-                <Text style={styles.chevron}>›</Text>
-              </Pressable>
-            </View>
-
-            {/* Program Library — Single Sculpted 24px iOS Inset Grouped Island */}
+            {/* Program Library — Moved UP to #3 immediately below Current Cycle */}
             <SectionHeader
               title={t('program.programLibrary')}
               subtitle={`${programs.length} ${t('programOpts.savedProgram')}${isZh || programs.length === 1 ? '' : 's'}`}
             />
             {programs.length === 0 ? (
-              <View style={[styles.insetIsland24, styles.emptyIsland, webGroupedShadow]}>
+              <View style={[styles.insetIsland24, styles.emptyIsland, isWideLayout && styles.emptyIslandWide, webGroupedShadow]}>
                 <Text style={styles.emptyText}>{t('programOpts.noSavedPrograms')}</Text>
               </View>
             ) : (
-              <View style={[styles.insetIsland24, webGroupedShadow]}>
+              <View style={isWideLayout ? styles.libraryGrid : [styles.insetIsland24, webGroupedShadow]}>
                 {programs.map((program, idx) => {
                   const sourceLabelMap: Record<string, string> = {
                     imported_excel: 'Excel 导入',
@@ -745,7 +1018,7 @@ export function ProgramScreen() {
                   const isSeedProgram = program.id.startsWith('seed-program-');
                   const localizedGoal = program.goal
                     ? isSeedProgram
-                      ? t(`seedPrograms.${program.id}.goal`)
+                      ? t(`seedPrograms.${program.id}.goal`, { defaultValue: program.goal })
                       : ['strength', 'hypertrophy', 'powerbuilding', 'maintenance'].includes(program.goal.toLowerCase())
                         ? t(`program.${program.goal.toLowerCase()}`)
                         : program.goal
@@ -758,9 +1031,10 @@ export function ProgramScreen() {
                     <View
                       key={program.id}
                       testID={program.id === 'seed-program-brad-full-cycle' ? 'brad-excel-card' : undefined}
+                      style={isWideLayout ? [styles.libraryGridCard, webGroupedShadow] : undefined}
                     >
-                      {idx > 0 ? <View style={styles.indentedDivider} /> : null}
-                      <View style={styles.libraryRow}>
+                      {!isWideLayout && idx > 0 ? <View style={styles.indentedDivider} /> : null}
+                      <View style={[styles.libraryRow, isWideLayout && styles.libraryRowGrid]}>
                         <Pressable
                           onPress={() => {
                             if (!isProgramActive) {
@@ -787,7 +1061,9 @@ export function ProgramScreen() {
                           </View>
 
                           <Text style={styles.programName}>
-                            {isSeedProgram ? t(`seedPrograms.${program.id}.name`) : program.name}
+                            {isSeedProgram
+                              ? t(`seedPrograms.${program.id}.name`, { defaultValue: program.name })
+                              : program.name}
                           </Text>
 
                           <View style={styles.programMetaRow}>
@@ -801,7 +1077,9 @@ export function ProgramScreen() {
 
                           {program.description ? (
                             <Text style={styles.programDesc} numberOfLines={2}>
-                              {isSeedProgram ? t(`seedPrograms.${program.id}.description`) : program.description}
+                              {isSeedProgram
+                                ? t(`seedPrograms.${program.id}.description`, { defaultValue: program.description ?? '' })
+                                : program.description}
                             </Text>
                           ) : null}
                         </Pressable>
@@ -818,10 +1096,30 @@ export function ProgramScreen() {
                               testID="brad-excel-activate-btn"
                               title={program.requiresInstantiation ? '生成并激活' : t('program.setActive')}
                               onPress={() => void handleSetActive(program)}
-                              variant="secondary"
+                              variant="primary"
                               size="sm"
                             />
                           )}
+                          <Button
+                            title={
+                              isSeedProgram
+                                ? isZh
+                                  ? '派生编辑'
+                                  : 'Fork & Edit'
+                                : isZh
+                                  ? '编辑'
+                                  : 'Edit'
+                            }
+                            onPress={() => void handleOpenEditProgram(program)}
+                            variant="secondary"
+                            size="sm"
+                          />
+                          <Button
+                            title={isZh ? '复制' : 'Clone'}
+                            onPress={() => void handleCloneProgram(program)}
+                            variant="secondary"
+                            size="sm"
+                          />
                           <Button
                             title={t('common.delete')}
                             onPress={() => handleDelete(program)}
@@ -835,12 +1133,142 @@ export function ProgramScreen() {
                 })}
               </View>
             )}
+
+            {/* Quick-Create & Import — Moved DOWN to #4 as compact 3-column horizontal glass tiles */}
+            <SectionHeader
+              title={isZh ? '创建与导入' : 'Create & Import'}
+              subtitle={t('programOpts.createNewCycle')}
+            />
+            <View style={styles.createTileRow}>
+              <Pressable
+                onPress={handleOpenAIGenerator}
+                accessibilityRole="button"
+                accessibilityLabel={t('program.generateAIProgram')}
+                style={({ pressed }) => [styles.createTilePress, pressed && styles.pressedOpacity]}
+              >
+                <GeminiGlassCard
+                  padding={spacing.sm + 4}
+                  style={styles.createTileCard}
+                  contentStyle={styles.createTileInner}
+                >
+                  <View style={[styles.createTileIconBadge, { backgroundColor: theme.surfaceMuted }]}>
+                    <GeminiSparkle size={16} />
+                  </View>
+                  <Text
+                    style={styles.createTileTitle}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {isZh ? '生成 AI 计划' : 'AI Plan'}
+                  </Text>
+                  <Text style={styles.createTileSubtitle} numberOfLines={1}>
+                    {isZh ? '智能周期排课' : 'Smart cycles'}
+                  </Text>
+                </GeminiGlassCard>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  triggerHapticSelection();
+                  setShowImportModal(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t('program.importExternalPlan')}
+                style={({ pressed }) => [styles.createTilePress, pressed && styles.pressedOpacity]}
+              >
+                <GeminiGlassCard
+                  padding={spacing.sm + 4}
+                  style={styles.createTileCard}
+                  contentStyle={styles.createTileInner}
+                >
+                  <View style={[styles.createTileIconBadge, { backgroundColor: theme.surfaceMuted }]}>
+                    <Svg width={15} height={15} viewBox="0 0 24 24">
+                      <Path
+                        d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
+                        stroke={theme.primary}
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        fill="none"
+                      />
+                      <Path
+                        d="M14 2v6h6M12 18v-6M9 15h6"
+                        stroke={theme.primary}
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        fill="none"
+                      />
+                    </Svg>
+                  </View>
+                  <Text
+                    style={styles.createTileTitle}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {isZh ? '导入外部计划' : 'Import Plan'}
+                  </Text>
+                  <Text style={styles.createTileSubtitle} numberOfLines={1}>
+                    {isZh ? '文本与表格' : 'Text & sheet'}
+                  </Text>
+                </GeminiGlassCard>
+              </Pressable>
+
+              <Pressable
+                onPress={handleOpenNewManualEditor}
+                accessibilityRole="button"
+                accessibilityLabel={isZh ? '手动编排训练计划' : 'Build Custom Program'}
+                style={({ pressed }) => [styles.createTilePress, pressed && styles.pressedOpacity]}
+              >
+                <GeminiGlassCard
+                  padding={spacing.sm + 4}
+                  style={styles.createTileCard}
+                  contentStyle={styles.createTileInner}
+                >
+                  <View style={[styles.createTileIconBadge, { backgroundColor: theme.surfaceMuted }]}>
+                    <Svg width={15} height={15} viewBox="0 0 24 24">
+                      <Path
+                        d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"
+                        stroke={theme.success}
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        fill="none"
+                      />
+                    </Svg>
+                  </View>
+                  <Text
+                    style={styles.createTileTitle}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {isZh ? '手动编排' : 'Custom Build'}
+                  </Text>
+                  <Text style={styles.createTileSubtitle} numberOfLines={1}>
+                    {isZh ? '自选动作组次' : 'Sets & RPE'}
+                  </Text>
+                </GeminiGlassCard>
+              </Pressable>
+            </View>
           </ScrollView>
           <ScrollCollapseHeader title={t('nav.program')} scrollY={scrollY} />
 
+      <ProgramEditorModal
+        visible={showEditorModal}
+        initialDraft={editorDraft}
+        isZh={isZh}
+        onClose={() => setShowEditorModal(false)}
+        onSaved={() => {
+          void refresh();
+        }}
+      />
+
       <AIProgramGeneratorModal
         visible={showForm}
-        onClose={() => setShowForm(false)}
+        onClose={handleCloseAIGenerator}
         t={t}
         goalType={goalType}
         setGoalType={setGoalType}
@@ -866,6 +1294,10 @@ export function ProgramScreen() {
         setProgressionStyle={setProgressionStyle}
         includeDeload={includeDeload}
         setIncludeDeload={setIncludeDeload}
+        unknownMaxes={unknownMaxes}
+        setUnknownMaxes={handleToggleUnknownMaxes}
+        skipBigThree={skipBigThree}
+        setSkipBigThree={handleToggleSkipBigThree}
         squatMax={squatMax}
         setSquatMax={setSquatMax}
         benchMax={benchMax}
@@ -874,6 +1306,13 @@ export function ProgramScreen() {
         setDeadliftMax={setDeadliftMax}
         generating={generating}
         onGenerate={() => void handleGenerate()}
+        maxSourceSummary={maxSourceSummary}
+        streamProgress={streamProgress}
+        onCancelGenerate={handleCancelGenerate}
+        generatedPlan={generatedPlan}
+        savingGeneratedPlan={savingGeneratedPlan}
+        onBackToForm={() => setGeneratedPlan(null)}
+        onSaveGenerated={(activateAfterSave) => void handleSaveGeneratedPlan(activateAfterSave)}
       />
 
       <DayPickerModal
@@ -913,8 +1352,12 @@ export function ProgramScreen() {
         setTrainingMaxPercent={setTrainingMaxPercent}
         enableAiAdjustment={enableAiAdjustment}
         setEnableAiAdjustment={setEnableAiAdjustment}
+        fineBenchIncrement={fineBenchIncrement}
+        setFineBenchIncrement={setFineBenchIncrement}
         instantiating={instantiating}
         onInstantiate={() => void handleInstantiate()}
+        scheduleWeekdays={scheduleWeekdays}
+        onChangeScheduleWeekdays={setScheduleWeekdays}
       />
 
       <ExternalPlanImportModal
@@ -963,10 +1406,10 @@ const createStyles = (theme: ColorPalette) =>
     loadingText: { ...typography.subhead, color: theme.textSecondary },
     hero: { paddingBottom: 2 },
     title: { ...typography.largeTitle, color: theme.textPrimary },
-    subtitle: { ...typography.subhead, color: theme.textSecondary, marginTop: 2, lineHeight: 20 },
+    subtitle: { ...typography.subhead, fontWeight: '400', color: theme.textSecondary, marginTop: 2, lineHeight: 20 },
     heroIsland28: {
       backgroundColor: theme.surface,
-      borderRadius: radius.island,
+      borderRadius: radius.xl,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.borderLight,
       padding: spacing.lg,
@@ -984,7 +1427,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     cycleRingText: {
       fontSize: 13,
-      fontWeight: '800',
+      fontWeight: '700',
       color: theme.primary,
       fontVariant: ['tabular-nums'],
     },
@@ -993,9 +1436,10 @@ const createStyles = (theme: ColorPalette) =>
       minWidth: 0,
       gap: 2,
     },
-    cycleName: { ...typography.title3, color: theme.textPrimary, fontWeight: '700' },
+    cycleName: { ...typography.title3, color: theme.textPrimary, fontWeight: '600' },
     cycleMetaLine: {
       ...typography.footnote,
+      fontWeight: '400',
       color: theme.textSecondary,
       fontVariant: ['tabular-nums'],
     },
@@ -1007,7 +1451,7 @@ const createStyles = (theme: ColorPalette) =>
     cycleDayChip: {
       flex: 1,
       minWidth: 0,
-      borderRadius: 14,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.borderLight,
@@ -1024,7 +1468,7 @@ const createStyles = (theme: ColorPalette) =>
     cycleDayChipText: {
       fontSize: 13,
       lineHeight: 17,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
     },
@@ -1032,6 +1476,7 @@ const createStyles = (theme: ColorPalette) =>
     cycleDayChipDate: {
       fontSize: 12,
       lineHeight: 15,
+      fontWeight: '400',
       color: theme.textSecondary,
       fontVariant: ['tabular-nums'],
     },
@@ -1062,7 +1507,7 @@ const createStyles = (theme: ColorPalette) =>
     cycleFooterDangerText: {
       ...typography.subhead,
       color: theme.danger,
-      fontWeight: '600',
+      fontWeight: '500',
     },
     pressedOpacity: { opacity: 0.7 },
     rowPressed: { backgroundColor: theme.surfaceMuted },
@@ -1075,7 +1520,28 @@ const createStyles = (theme: ColorPalette) =>
     },
     insetIsland24: {
       backgroundColor: theme.surface,
-      borderRadius: radius.bento,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.borderLight,
+      shadowColor: theme.shadow,
+      shadowOffset: { width: 0, height: 6 },
+      shadowOpacity: 1,
+      shadowRadius: 18,
+      elevation: 1,
+      overflow: 'hidden',
+    },
+    libraryGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.lg,
+      alignItems: 'stretch',
+    },
+    libraryGridCard: {
+      flexBasis: '48%',
+      flexGrow: 1,
+      minWidth: 320,
+      backgroundColor: theme.surface,
+      borderRadius: radius.lg,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.borderLight,
       shadowColor: theme.shadow,
@@ -1086,40 +1552,55 @@ const createStyles = (theme: ColorPalette) =>
       overflow: 'hidden',
     },
     emptyIsland: {
+      borderRadius: radius.lg,
       padding: spacing.lg,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    emptyText: { ...typography.subhead, color: theme.textTertiary, textAlign: 'center' },
-    groupedActionRow: {
+    emptyIslandWide: {
+      maxWidth: 560,
+      width: '100%',
+    },
+    emptyText: {
+      ...typography.subhead,
+      fontWeight: '400',
+      color: theme.textSecondary,
+      textAlign: 'center',
+    },
+    createTileRow: {
       flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.md,
-      paddingHorizontal: spacing.lg,
-      paddingVertical: 14,
-      minHeight: 62,
+      gap: spacing.sm,
+      alignItems: 'stretch',
     },
-    actionIconBadge: {
-      width: 34,
-      height: 34,
-      borderRadius: radius.md,
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
-    },
-    groupedRowContent: {
+    createTilePress: {
       flex: 1,
       minWidth: 0,
-      gap: 2,
     },
-    groupedRowTitle: {
-      ...typography.headline,
+    createTileCard: {
+      flex: 1,
+      borderRadius: radius.lg,
+    },
+    createTileInner: {
+      gap: 4,
+    },
+    createTileIconBadge: {
+      width: 30,
+      height: 30,
+      borderRadius: radius.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 2,
+    },
+    createTileTitle: {
+      ...typography.subhead,
+      fontWeight: '600',
       color: theme.textPrimary,
     },
-    groupedRowSubtitle: {
-      ...typography.footnote,
+    createTileSubtitle: {
+      ...typography.caption,
+      fontWeight: '400',
       color: theme.textSecondary,
-      lineHeight: 18,
+      lineHeight: 16,
     },
     indentedDivider: {
       height: StyleSheet.hairlineWidth,
@@ -1128,6 +1609,10 @@ const createStyles = (theme: ColorPalette) =>
     },
     libraryRow: {
       paddingBottom: spacing.md,
+    },
+    libraryRowGrid: {
+      flex: 1,
+      justifyContent: 'space-between',
     },
     libraryRowTopPressable: {
       paddingHorizontal: spacing.lg,
@@ -1147,7 +1632,7 @@ const createStyles = (theme: ColorPalette) =>
       gap: spacing.xs,
     },
     sourcePill: {
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       backgroundColor: theme.surfaceMuted,
       paddingHorizontal: spacing.sm,
       paddingVertical: 3,
@@ -1155,10 +1640,10 @@ const createStyles = (theme: ColorPalette) =>
     sourcePillText: {
       ...typography.caption,
       color: theme.textSecondary,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     weeksPill: {
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       backgroundColor: theme.primarySoft,
       paddingHorizontal: spacing.sm,
       paddingVertical: 3,
@@ -1166,36 +1651,39 @@ const createStyles = (theme: ColorPalette) =>
     weeksPillText: {
       ...typography.caption,
       color: theme.primary,
-      fontWeight: '700',
+      fontWeight: '500',
       fontVariant: ['tabular-nums'],
     },
-    programName: { ...typography.headline, color: theme.textPrimary, marginTop: 2 },
+    programName: { ...typography.headline, fontWeight: '600', color: theme.textPrimary, marginTop: 2 },
     programMetaRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
     },
-    programMeta: { ...typography.footnote, color: theme.textSecondary, flexShrink: 0 },
-    programGoal: { ...typography.footnote, color: theme.accent, fontWeight: '600', flexShrink: 1 },
-    programDesc: { ...typography.footnote, color: theme.textSecondary, lineHeight: 18, marginTop: 2 },
+    programMeta: { ...typography.footnote, fontWeight: '400', color: theme.textSecondary, flexShrink: 0 },
+    programGoal: { ...typography.footnote, color: theme.textSecondary, fontWeight: '400', flexShrink: 1 },
+    programDesc: { ...typography.footnote, fontWeight: '400', color: theme.textSecondary, lineHeight: 18, marginTop: 2 },
     programActions: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       gap: spacing.sm,
       paddingHorizontal: spacing.lg,
       paddingTop: 2,
     },
     activeBadgePill: {
-      borderRadius: radius.full,
+      minHeight: 40,
+      borderRadius: radius.sm,
       backgroundColor: theme.successSoft,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.successBorder,
       paddingHorizontal: spacing.md,
-      paddingVertical: 6,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     activeIndicator: {
       ...typography.footnote,
       color: theme.success,
-      fontWeight: '700',
+      fontWeight: '600',
     },
   });

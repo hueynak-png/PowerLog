@@ -18,6 +18,7 @@ jest.mock('expo-router', () => {
 jest.mock('expo-router/head', () => ({ __esModule: true, default: ({ children }: PropsWithChildren) => children ?? null }));
 jest.mock('react-native-reanimated', () => ({}));
 jest.mock('@/components/useColorScheme', () => ({ useColorScheme: () => 'dark' }));
+jest.mock('@/src/components/ui/OnboardingGuideModal', () => ({ OnboardingGuideModal: () => null }));
 jest.mock('@/src/components/ui/PwaUpdateBanner', () => ({ PwaUpdateBanner: () => null }));
 jest.mock('@/src/features/auth/WebAccessGate', () => {
   const React = require('react');

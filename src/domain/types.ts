@@ -142,7 +142,13 @@ export interface WeeklyReview {
 export type RpeValue = 6 | 6.5 | 7 | 7.5 | 8 | 8.5 | 9 | 9.5 | 10;
 
 export interface RuleSuggestion {
-  type: 'reduce_weight' | 'increase_weight' | 'stop_adding' | 'main_lift_underperformed';
+  type:
+    | 'reduce_weight'
+    | 'increase_weight'
+    | 'stop_adding'
+    | 'main_lift_underperformed'
+    | 'pain_alert'
+    | 'blacklist_warning';
   message: string;
   severity: 'info' | 'warning' | 'alert';
   suggestedAdjustmentPercent?: number;
@@ -152,6 +158,8 @@ export interface WorkoutSummary {
   durationSeconds: number;
   completionRate: number;
   totalVolume: number;
+  warmupVolume?: number;
+  effectiveSets?: number;
   setsCompleted: number;
   setsTotal: number;
   mainLiftPerformance: MainLiftPerformance[];
@@ -170,6 +178,7 @@ export interface MainLiftPerformance {
 }
 
 export interface RpeDistribution {
+  recovery?: number;
   low: number;
   medium: number;
   high: number;
@@ -258,4 +267,96 @@ export interface CurrentCycle {
   trainingDaysPerWeek: number;
   startedAt: string;
   isActive: boolean;
+}
+
+export type FormLiftFamily = 'squat' | 'bench' | 'deadlift' | 'generic';
+export type FormAnalysisSource = 'video' | 'camera';
+
+export interface FormRepMetric {
+  repNumber: number;
+  startTimeMs: number;
+  bottomTimeMs: number;
+  endTimeMs: number;
+  eccentricMs: number;
+  concentricMs: number;
+  meanConcentricVelocityPxPerSec: number;
+  meanConcentricVelocityMs?: number;
+  velocityLossPct: number;
+  squatDepthRatio?: number;
+  minKneeAngleDeg?: number;
+  maxTorsoLeanDeg?: number;
+  barDriftNorm?: number;
+  benchPauseMs?: number;
+  forearmVerticalDeviationDeg?: number;
+  deadliftHipRiseRatio?: number;
+  lockoutHipAngleDeg?: number;
+  stickingPointTimeMs?: number;
+  stickingPointHeightPct?: number;
+  stickingPointVelocityDropPct?: number;
+  stickingPointX?: number;
+  stickingPointY?: number;
+  flags: string[];
+}
+
+export interface FormAiFeedbackIssue {
+  title: string;
+  severity: 'low' | 'medium' | 'high';
+  evidence: string;
+  cue: string;
+}
+
+export interface FormAiFeedback {
+  overallScore: number;
+  verdict: string;
+  strengths: string[];
+  issues: FormAiFeedbackIssue[];
+  rpeAssessment: {
+    estimatedRpe: number | null;
+    rationale: string;
+  };
+  nextSetRecommendation: string;
+}
+
+export interface SetFormAnalysisRecord {
+  id: string;
+  workoutSetId: string | null;
+  workoutSessionId: string | null;
+  exerciseId: string | null;
+  exerciseNameEn: string;
+  exerciseNameZh: string;
+  liftFamily: FormLiftFamily;
+  analyzedAt: string;
+  analyzedDate: string;
+  source: FormAnalysisSource;
+  weightKg: number | null;
+  repCount: number;
+  velocityLossPct: number | null;
+  calibrated: boolean;
+  firstRepMcvMs: number | null;
+  lastRepMcvMs: number | null;
+  suggestedRpe: number | null;
+  actualRpeAtSave: number | null;
+  depthPassRate: number | null;
+  avgTorsoLeanDeg: number | null;
+  maxBarDriftNorm: number | null;
+  flagSummary: Record<string, number>;
+  reps: FormRepMetric[];
+  aiFeedback: FormAiFeedback | null;
+}
+
+export interface PeriodicFormLiftTrend {
+  liftFamily: FormLiftFamily;
+  exerciseNameEn: string;
+  exerciseNameZh: string;
+  analyzedSets: number;
+  totalReps: number;
+  avgWeightKg: number | null;
+  avgVelocityLossPct: number | null;
+  avgLastRepMcvMs: number | null;
+  firstHalfAvgVlPct: number | null;
+  secondHalfAvgVlPct: number | null;
+  depthPassRate: number | null;
+  avgTorsoLeanDeg: number | null;
+  avgRpeDelta: number | null;
+  topFlags: Array<{ flag: string; count: number }>;
 }

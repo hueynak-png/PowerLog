@@ -13,14 +13,29 @@ const getCompletedSetVolume = (set: WorkoutSet): number => {
   return calculateSetVolume(weight, reps);
 };
 
+export const getWorkingSets = (sets: WorkoutSet[]): WorkoutSet[] =>
+  sets.filter((set) => !set.isWarmup);
+
 export const calculateTotalVolume = (sets: WorkoutSet[]): number =>
-  sets.reduce((total, set) => total + getCompletedSetVolume(set), 0);
+  getWorkingSets(sets).reduce((total, set) => total + getCompletedSetVolume(set), 0);
+
+export const calculateWarmupVolume = (sets: WorkoutSet[]): number =>
+  sets
+    .filter((set) => set.isWarmup)
+    .reduce((total, set) => total + getCompletedSetVolume(set), 0);
 
 export const calculateCompletionRate = (sets: WorkoutSet[]): number => {
-  if (sets.length === 0) {
+  const workingSets = getWorkingSets(sets);
+  if (workingSets.length === 0) {
     return 0;
   }
 
-  const completed = sets.filter((set) => set.completed).length;
-  return completed / sets.length;
+  const completed = workingSets.filter((set) => set.completed).length;
+  return completed / workingSets.length;
 };
+
+export const isEffectiveSet = (set: WorkoutSet): boolean =>
+  set.completed && !set.isWarmup && (typeof set.actualRpe !== 'number' || set.actualRpe >= 6);
+
+export const countEffectiveSets = (sets: WorkoutSet[]): number =>
+  sets.filter(isEffectiveSet).length;

@@ -1,33 +1,123 @@
-import React, { useMemo } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Rect, Text as SvgText, Line } from 'react-native-svg';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type ViewStyle,
+} from 'react-native';
+import Svg, { Line, Rect, Text as SvgText } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
 
+import { useColorScheme } from '@/components/useColorScheme';
+import { triggerHapticSelection } from '@/src/lib/haptics';
 import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 
-interface BarData {
+export interface BarChartDatum {
   label: string;
   value: number;
   color?: string;
 }
 
-interface BarChartProps {
-  data: BarData[];
+export interface BarChartProps {
+  data: BarChartDatum[];
   title: string;
   height?: number;
+  unit?: string;
+  selectedIndex?: number | null;
+  onSelectBar?: (item: BarChartDatum, index: number) => void;
 }
 
-export function BarChart({ data, title, height = 140 }: BarChartProps) {
+function formatCompactBarValue(val: number): string {
+  const safe = Number.isFinite(val) ? Math.max(0, val) : 0;
+  if (safe >= 10000) {
+    return `${Number((safe / 1000).toFixed(1))}k`;
+  }
+  return `${Math.round(safe)}`;
+}
+
+function formatReadoutValue(val: number, unit: string): string {
+  const safe = Number.isFinite(val) ? Math.max(0, val) : 0;
+  const formatted = Math.round(safe).toLocaleString();
+  if (!unit) {
+    return formatted;
+  }
+  return unit === '%' ? `${formatted}%` : `${formatted} ${unit}`;
+}
+
+export function BarChart({
+  data,
+  title,
+  height = 148,
+  unit = '',
+  selectedIndex,
+  onSelectBar,
+}: BarChartProps) {
   const theme = useThemeColors();
+  const isDark = useColorScheme() === 'dark';
+  const isWeb = Platform.OS === 'web';
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { t } = useTranslation();
 
+  const [containerWidth, setContainerWidth] = useState(320);
+  const [internalSelectedIndex, setInternalSelectedIndex] = useState<number | null>(null);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [pillWidth, setPillWidth] = useState(124);
+
+  const isControlled = selectedIndex !== undefined;
+
+  const dataSignature = useMemo(
+    () => data.map((d) => `${d.label}:${d.value}`).join('|'),
+    [data],
+  );
+
+  useEffect(() => {
+    setInternalSelectedIndex(null);
+    setHoveredIndex(null);
+  }, [dataSignature]);
+
+  const handleContainerLayout = useCallback((event: LayoutChangeEvent) => {
+    const measured = Math.round(event.nativeEvent.layout.width);
+    if (measured > 0) {
+      setContainerWidth(measured);
+    }
+  }, []);
+
+  const handlePillLayout = useCallback((event: LayoutChangeEvent) => {
+    const measured = Math.round(event.nativeEvent.layout.width);
+    if (measured > 0) {
+      setPillWidth(measured);
+    }
+  }, []);
+
+  const handlePressBar = useCallback(
+    (item: BarChartDatum, index: number) => {
+      triggerHapticSelection();
+      if (!isControlled) {
+        setInternalSelectedIndex((prev) => (prev === index ? null : index));
+      }
+      onSelectBar?.(item, index);
+    },
+    [isControlled, onSelectBar],
+  );
+
+  const handleClearHover = useCallback(() => {
+    setHoveredIndex(null);
+  }, []);
+
   if (data.length === 0) {
     return (
-      <View style={styles.container}>
+      <View
+        style={styles.container}
+        accessible
+        accessibilityRole="image"
+        accessibilityLabel={`${title}: ${t('chart.noData')}`}
+      >
         <View style={styles.headerRow}>
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.badge}>{t('chart.noData')}</Text>
@@ -39,45 +129,249 @@ export function BarChart({ data, title, height = 140 }: BarChartProps) {
     );
   }
 
-  const width = 320;
-  const padding = { top: 20, right: 8, bottom: 24, left: 8 };
-  const chartW = width - padding.left - padding.right;
-  const chartH = height - padding.top - padding.bottom;
-  const maxVal = Math.max(...data.map((d) => d.value), 1);
-  const peakIndex = data.reduce(
-    (peak, d, i, arr) => (d.value > arr[peak].value ? i : peak),
-    0
+  const svgWidth = Math.max(containerWidth, 240);
+  const padding = { top: 22, right: 8, bottom: 26, left: 8 };
+  const chartW = Math.max(svgWidth - padding.left - padding.right, 40);
+  const chartH = Math.max(height - padding.top - padding.bottom, 40);
+  const baselineY = padding.top + chartH;
+
+  const safeValues = data.map((d) => (Number.isFinite(d.value) ? Math.max(0, d.value) : 0));
+  const maxVal = Math.max(...safeValues, 1);
+  const peakIndex = safeValues.reduce(
+    (peak, val, i, arr) => (val > arr[peak] ? i : peak),
+    0,
   );
-  const barWidth = Math.min(32, (chartW / data.length) * 0.7);
+
+  const slotWidth = chartW / data.length;
+  const barWidth = Math.min(44, Math.max(12, slotWidth * 0.62));
   const gap = (chartW - barWidth * data.length) / (data.length + 1);
+  const maxLabelChars = Math.max(5, Math.floor(slotWidth / 7));
+
+  const effectiveSelectedIndex = isControlled ? (selectedIndex ?? null) : internalSelectedIndex;
+  const validSelectedIndex =
+    effectiveSelectedIndex !== null &&
+    effectiveSelectedIndex >= 0 &&
+    effectiveSelectedIndex < data.length
+      ? effectiveSelectedIndex
+      : null;
+  const validHoveredIndex =
+    hoveredIndex !== null && hoveredIndex >= 0 && hoveredIndex < data.length
+      ? hoveredIndex
+      : null;
+
+  const activeIndex = validHoveredIndex ?? validSelectedIndex;
+  const activeDatum = activeIndex !== null ? data[activeIndex] : null;
+  const activeSafeValue = activeIndex !== null ? safeValues[activeIndex] : 0;
+
+  const getBarX = (i: number) => padding.left + gap + i * (barWidth + gap);
+  const activeCenterX = activeIndex !== null ? getBarX(activeIndex) + barWidth / 2 : 0;
+  const clampedPillLeft =
+    activeIndex !== null
+      ? Math.max(4, Math.min(svgWidth - pillWidth - 4, activeCenterX - pillWidth / 2))
+      : 0;
+
+  const activeColor =
+    activeIndex !== null
+      ? (data[activeIndex].color ??
+        (activeIndex === peakIndex ? theme.accent : theme.primary))
+      : theme.primary;
+
+  const pillText = activeDatum
+    ? `${activeDatum.label} · ${formatReadoutValue(activeSafeValue, unit)}`
+    : null;
+
+  const peakLabel = data[peakIndex]?.label ?? '';
+  const chartAccessibilityLabel = `${title}: ${peakLabel} ${formatReadoutValue(safeValues[peakIndex] ?? 0, unit)}`;
+
+  const webWrapperProps = isWeb
+    ? ({
+        onMouseLeave: handleClearHover,
+      } as unknown as Record<string, unknown>)
+    : undefined;
 
   return (
     <View style={styles.container}>
       <View style={styles.headerRow}>
-        <Text style={styles.title} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>{title}</Text>
-        <Text style={styles.badge}>{t('chart.peak', { value: Math.round(maxVal).toLocaleString() })}</Text>
+        <Text
+          style={styles.title}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.85}
+        >
+          {title}
+        </Text>
+        <Text style={styles.badge}>
+          {t('chart.peak', { value: formatReadoutValue(safeValues[peakIndex] ?? 0, unit) })}
+        </Text>
       </View>
-      <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
-        <Line x1={padding.left} y1={padding.top} x2={padding.left + chartW} y2={padding.top} stroke={theme.divider} strokeWidth={1} strokeDasharray="4 6" />
-        <Line x1={padding.left} y1={padding.top + chartH} x2={padding.left + chartW} y2={padding.top + chartH} stroke={theme.divider} strokeWidth={1} />
-        {data.map((d, i) => {
-          const barH = (d.value / maxVal) * chartH;
-          const x = padding.left + gap + i * (barWidth + gap);
-          const y = padding.top + chartH - barH;
-          const isPeak = i === peakIndex;
-          return (
-            <React.Fragment key={d.label}>
-              <Rect x={x} y={y} width={barWidth} height={barH} rx={6} fill={d.color ?? (isPeak ? theme.accent : theme.primary)} />
-              <SvgText x={x + barWidth / 2} y={Math.max(y - 5, 11)} fontSize={9} fill={theme.textSecondary} textAnchor="middle" fontWeight="700">
-                {Math.round(d.value)}
-              </SvgText>
-              <SvgText x={x + barWidth / 2} y={height - 5} fontSize={9.5} fill={theme.textTertiary} textAnchor="middle">
-                {d.label.length > 6 ? `${d.label.slice(0, 5)}…` : d.label}
-              </SvgText>
-            </React.Fragment>
-          );
-        })}
-      </Svg>
+
+      {/* Reserved floating inspection readout pill lane (zero vertical layout shift) */}
+      <View style={styles.tooltipLane} pointerEvents="none">
+        {activeDatum && pillText ? (
+          <View
+            onLayout={handlePillLayout}
+            testID="bar-chart-tooltip"
+            style={[
+              styles.tooltipPill,
+              {
+                backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
+                borderColor: theme.borderStrong,
+                shadowColor: theme.shadowMedium,
+                transform: [{ translateX: clampedPillLeft }],
+              },
+              isWeb
+                ? ({
+                    boxShadow: isDark
+                      ? '0 6px 18px rgba(0, 0, 0, 0.45)'
+                      : '0 6px 18px rgba(15, 23, 42, 0.12)',
+                  } as unknown as ViewStyle)
+                : null,
+            ]}
+          >
+            <View style={[styles.tooltipDot, { backgroundColor: activeColor }]} />
+            <Text style={[styles.tooltipText, { color: theme.textPrimary }]} numberOfLines={1}>
+              {pillText}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+
+      <View
+        style={styles.chartWrap}
+        onLayout={handleContainerLayout}
+        {...webWrapperProps}
+      >
+        <View
+          accessible
+          accessibilityRole="image"
+          accessibilityLabel={chartAccessibilityLabel}
+        >
+          <Svg width={svgWidth} height={height} viewBox={`0 0 ${svgWidth} ${height}`}>
+            <Line
+              x1={padding.left}
+              y1={padding.top}
+              x2={padding.left + chartW}
+              y2={padding.top}
+              stroke={theme.divider}
+              strokeWidth={1}
+              strokeDasharray="4 6"
+            />
+            <Line
+              x1={padding.left}
+              y1={baselineY}
+              x2={padding.left + chartW}
+              y2={baselineY}
+              stroke={theme.divider}
+              strokeWidth={1}
+            />
+            {data.map((d, i) => {
+              const safeVal = safeValues[i];
+              const barH = Math.max(0, Math.min(chartH, (safeVal / maxVal) * chartH));
+              const x = getBarX(i);
+              const y = baselineY - barH;
+              const isPeak = i === peakIndex && safeVal > 0;
+              const isActive = activeIndex === i;
+              const isDimmed = activeIndex !== null && !isActive;
+              const fillColor = d.color ?? (isPeak ? theme.accent : theme.primary);
+              const valueLabelY = Math.min(baselineY - 6, Math.max(y - 5, 11));
+              const trimmedLabel =
+                d.label.length > maxLabelChars
+                  ? `${d.label.slice(0, Math.max(1, maxLabelChars - 1))}…`
+                  : d.label;
+
+              return (
+                <React.Fragment key={`bar-${i}-${d.label}`}>
+                  {isActive && barH > 0 ? (
+                    <Rect
+                      x={x - 2}
+                      y={Math.max(padding.top - 2, y - 2)}
+                      width={barWidth + 4}
+                      height={barH + 2}
+                      rx={8}
+                      fill={fillColor}
+                      fillOpacity={isDark ? 0.24 : 0.16}
+                    />
+                  ) : null}
+                  <Rect
+                    x={x}
+                    y={y}
+                    width={barWidth}
+                    height={barH}
+                    rx={Math.min(6, barH / 2)}
+                    fill={fillColor}
+                    fillOpacity={isDimmed ? 0.42 : 1}
+                    stroke={isActive ? fillColor : 'none'}
+                    strokeWidth={isActive ? 1.5 : 0}
+                  />
+                  <SvgText
+                    x={x + barWidth / 2}
+                    y={valueLabelY}
+                    fontSize={9}
+                    fill={isActive ? theme.textPrimary : theme.textSecondary}
+                    textAnchor="middle"
+                    fontWeight="700"
+                    fillOpacity={isDimmed ? 0.6 : 1}
+                  >
+                    {formatCompactBarValue(safeVal)}
+                  </SvgText>
+                  <SvgText
+                    x={x + barWidth / 2}
+                    y={height - 6}
+                    fontSize={9.5}
+                    fill={isActive ? theme.textPrimary : theme.textTertiary}
+                    fontWeight={isActive ? '700' : '400'}
+                    textAnchor="middle"
+                  >
+                    {trimmedLabel}
+                  </SvgText>
+                </React.Fragment>
+              );
+            })}
+          </Svg>
+        </View>
+
+        {/* Interactive tap + web hover hit targets for each bar */}
+        <View style={styles.hitOverlay} pointerEvents="box-none">
+          {data.map((d, i) => {
+            const x = getBarX(i);
+            const hitLeft = Math.max(padding.left, x - gap / 2);
+            const hitWidth = Math.max(barWidth + gap, 22);
+            const isSelected = validSelectedIndex === i;
+
+            const webBarHoverProps = isWeb
+              ? ({
+                  onMouseEnter: () => setHoveredIndex(i),
+                  onMouseLeave: () =>
+                    setHoveredIndex((prev) => (prev === i ? null : prev)),
+                } as unknown as Record<string, unknown>)
+              : undefined;
+
+            return (
+              <Pressable
+                key={`bar-hit-${i}-${d.label}`}
+                onPress={() => handlePressBar(d, i)}
+                accessibilityRole="button"
+                accessibilityLabel={`${d.label}: ${formatReadoutValue(safeValues[i], unit)}`}
+                accessibilityState={{ selected: isSelected }}
+                testID={`bar-chart-bar-${i}`}
+                style={[
+                  styles.hitBar,
+                  {
+                    left: hitLeft,
+                    width: hitWidth,
+                    top: Math.max(0, padding.top - 8),
+                    height: chartH + 24,
+                  },
+                  isWeb
+                    ? ({ cursor: 'pointer', outlineStyle: 'none' } as unknown as ViewStyle)
+                    : null,
+                ]}
+                {...webBarHoverProps}
+              />
+            );
+          })}
+        </View>
+      </View>
     </View>
   );
 }
@@ -85,9 +379,73 @@ export function BarChart({ data, title, height = 140 }: BarChartProps) {
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
     container: { marginBottom: spacing.md },
-    headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md, marginBottom: spacing.sm },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.md,
+      marginBottom: spacing.xs,
+    },
     title: { ...typography.headline, color: theme.textPrimary, flex: 1, minWidth: 0 },
-    badge: { ...typography.footnote, color: theme.textSecondary, fontWeight: '800', fontVariant: ['tabular-nums'], backgroundColor: theme.surfaceMuted, borderRadius: radius.full, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden', flexShrink: 0 },
-    emptyPanel: { backgroundColor: theme.surfaceMuted, borderRadius: radius.lg, borderWidth: 1, borderColor: theme.borderLight, padding: spacing.lg },
+    badge: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      fontWeight: '800',
+      fontVariant: ['tabular-nums'],
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.full,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      overflow: 'hidden',
+      flexShrink: 0,
+    },
+    tooltipLane: {
+      height: 30,
+      marginBottom: 4,
+      justifyContent: 'center',
+      position: 'relative',
+    },
+    tooltipPill: {
+      alignSelf: 'flex-start',
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      borderRadius: radius.full,
+      borderWidth: 1,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 1,
+      shadowRadius: 10,
+      elevation: 4,
+    },
+    tooltipDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 3.5,
+    },
+    tooltipText: {
+      fontSize: 12,
+      lineHeight: 15,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+    },
+    chartWrap: {
+      position: 'relative',
+      width: '100%',
+    },
+    hitOverlay: {
+      ...StyleSheet.absoluteFillObject,
+    },
+    hitBar: {
+      position: 'absolute',
+    },
+    emptyPanel: {
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      padding: spacing.lg,
+    },
     empty: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
   });

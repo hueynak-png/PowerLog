@@ -1,6 +1,10 @@
 import type { ChatMessage } from '../services/gemini';
 
 /**
+ * @deprecated 现役客户端已统一使用 `dailyStrengthAnalysis.ts`，此文件仅保留用于向后兼容与历史测试，请勿在新代码中引用。
+ */
+
+/**
  * Prompt for generating a single workout session summary.
  * Provider: Google AI Studio (Gemini)
  */
@@ -32,7 +36,9 @@ export const buildSessionSummaryPrompt = (data: {
 2. 总结要简洁（3-5句话）
 3. 重点关注：主项表现、RPE是否合理、容量是否达标
 4. 如果有异常（RPE过高、完成率低），给出具体建议
-5. 返回JSON格式：
+5. 禁止使用 Markdown 标记（如 **、#、- 等符号），所有内容均为纯文本
+6. highlights、concerns、suggestions 数组最多 3 条
+7. 返回JSON格式：
 {
   "summary": "训练总结文字",
   "highlights": ["亮点1", "亮点2"],

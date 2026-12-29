@@ -1,16 +1,19 @@
 import React from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BlurView } from 'expo-blur';
-import { useRouter, type Href } from 'expo-router';
+import { usePathname, useRouter, type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import { useDatabase } from '@/src/hooks/useDatabase';
+import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { triggerHapticSelection } from '@/src/lib/haptics';
-import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
+import { getPersistedActiveSessionId, useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useTimerStore } from '@/src/stores/useTimerStore';
 import { useThemeColors } from '@/src/theme/colors';
 import { MOTION_DURATION, MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
+import { radius } from '@/src/theme/radius';
+import { spacing } from '@/src/theme/spacing';
 
 export interface ActiveWorkoutMiniBarProps {
   bottomOffset: number;
@@ -44,6 +47,8 @@ export function ActiveWorkoutMiniBar({
 }: ActiveWorkoutMiniBarProps) {
   const db = useDatabase();
   const router = useRouter();
+  const pathname = usePathname();
+  const { isTablet } = useResponsiveLayout();
   const { i18n } = useTranslation();
   const colorScheme = useColorScheme();
   const theme = useThemeColors();
@@ -52,6 +57,14 @@ export function ActiveWorkoutMiniBar({
   const isWeb = Platform.OS === 'web';
   const isDark = colorScheme === 'dark';
   const isZh = (i18n?.language ?? '').startsWith('zh');
+
+  const isViewingWorkout = pathname.startsWith('/workout/');
+  const isRedundantRoute =
+    pathname === '/' ||
+    pathname === '/index' ||
+    pathname === '/(tabs)' ||
+    pathname === '/workout' ||
+    isViewingWorkout;
 
   const session = useActiveWorkoutStore((s) => s.session);
   const isActive = useActiveWorkoutStore((s) => s.isActive);
@@ -65,7 +78,8 @@ export function ActiveWorkoutMiniBar({
   const hydrateRest = useTimerStore((s) => s.hydrateRest);
 
   const [programTitle, setProgramTitle] = React.useState<string | null>(null);
-  const hydratedRef = React.useRef(false);
+  const inFlightRef = React.useRef(false);
+  const sessionId = session?.id;
 
   // Compute set progress locally so the Zustand selector stays referentially stable.
   const { setsCompleted, setsTotal } = React.useMemo(
@@ -79,12 +93,18 @@ export function ActiveWorkoutMiniBar({
     [exercises],
   );
 
-  // Hydrate a persisted active session once the database is available.
+  // Tabs can stay mounted behind workout routes, which also use the store.
   React.useEffect(() => {
-    if (!db || isActive || hydratedRef.current) return;
-    hydratedRef.current = true;
-    void hydrateActiveWorkout(db).catch(() => undefined);
-  }, [db, isActive, hydrateActiveWorkout]);
+    if (!db || isActive || isViewingWorkout || inFlightRef.current) return;
+    if (!getPersistedActiveSessionId() && sessionId) return;
+
+    inFlightRef.current = true;
+    void hydrateActiveWorkout(db)
+      .catch(() => undefined)
+      .finally(() => {
+        inFlightRef.current = false;
+      });
+  }, [db, isActive, isViewingWorkout, sessionId, hydrateActiveWorkout]);
 
   // Keep both the elapsed timer and the rest countdown ticking while active.
   React.useEffect(() => {
@@ -161,7 +181,7 @@ export function ActiveWorkoutMiniBar({
     return isZh ? '点此继续训练' : 'Tap to resume';
   }, [clockText, isZh, restRemainingSec, setsCompleted, setsTotal]);
 
-  if (!isActive || !session || session.endedAt) {
+  if (!isActive || !session || session.endedAt || isRedundantRoute) {
     return null;
   }
 
@@ -208,8 +228,8 @@ export function ActiveWorkoutMiniBar({
               WebkitBackdropFilter: 'blur(24px) saturate(180%)',
             }),
         boxShadow: isDark
-          ? '0 14px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
-          : '0 12px 34px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+          ? '0 8px 22px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+          : '0 6px 18px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
         cursor: 'pointer',
       } as any)
     : null;
@@ -222,6 +242,16 @@ export function ActiveWorkoutMiniBar({
       } as any)
     : null;
 
+  const nativeShadowStyle = isWeb
+    ? null
+    : {
+        shadowColor: isDark ? '#000000' : '#0B1020',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: isDark ? 0.42 : 0.14,
+        shadowRadius: 14,
+        elevation: 4,
+      };
+
   const handlePress = () => {
     triggerHapticSelection();
     router.push(`/workout/${activeSessionId}` as Href);
@@ -231,16 +261,7 @@ export function ActiveWorkoutMiniBar({
     <View pointerEvents="box-none" style={styles.root}>
       <View
         pointerEvents="box-none"
-        style={[
-          styles.shadowWrapper,
-          { bottom: bottomOffset },
-          isWeb
-            ? null
-            : {
-                shadowColor: isDark ? '#000000' : '#0B1020',
-                shadowOpacity: isDark ? 0.42 : 0.14,
-              },
-        ]}
+        style={[styles.shadowWrapper, { bottom: bottomOffset }, nativeShadowStyle]}
       >
         <Pressable
           onPress={handlePress}
@@ -249,6 +270,7 @@ export function ActiveWorkoutMiniBar({
           accessibilityLabel={isZh ? '返回进行中的训练' : 'Return to active workout'}
           style={({ pressed }) => [
             styles.pill,
+            isTablet ? styles.pillTablet : null,
             {
               backgroundColor: surfaceBg,
               borderColor,
@@ -325,21 +347,23 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 16,
     right: 16,
-    borderRadius: 999,
-    shadowOffset: { width: 0, height: 8 },
-    shadowRadius: 18,
-    elevation: 6,
+    alignItems: 'center',
+    borderRadius: radius.lg,
   },
   pill: {
-    height: 50,
-    borderRadius: 999,
+    width: '100%',
+    height: 48,
+    borderRadius: radius.lg,
     borderWidth: 1,
     overflow: 'hidden',
-    paddingHorizontal: 14,
+    paddingHorizontal: spacing.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: spacing.sm,
+  },
+  pillTablet: {
+    maxWidth: 480,
   },
   left: {
     flex: 1,
@@ -356,13 +380,13 @@ const styles = StyleSheet.create({
   },
   statusHaloFill: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 999,
+    borderRadius: radius.full,
     opacity: 0.18,
   },
   statusDot: {
     width: 8,
     height: 8,
-    borderRadius: 999,
+    borderRadius: radius.full,
   },
   textColumn: {
     flex: 1,
@@ -370,13 +394,13 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 13,
-    lineHeight: 16,
-    fontWeight: '700',
+    lineHeight: 17,
+    fontWeight: '600',
   },
   meta: {
-    fontSize: 11,
-    lineHeight: 14,
-    fontWeight: '600',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '400',
     marginTop: 1,
   },
   right: {
@@ -388,13 +412,13 @@ const styles = StyleSheet.create({
   badge: {
     height: 26,
     paddingHorizontal: 9,
-    borderRadius: 999,
+    borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
   },
   badgeText: {
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   chevron: {

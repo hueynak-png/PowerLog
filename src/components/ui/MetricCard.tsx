@@ -1,6 +1,8 @@
 import React from 'react';
 import { View, Text, StyleSheet, ViewStyle } from 'react-native';
 import { useThemeColors } from '@/src/theme/colors';
+import { radius } from '@/src/theme/radius';
+import { spacing } from '@/src/theme/spacing';
 
 interface MetricCardProps {
   label: string;
@@ -38,7 +40,7 @@ export function MetricCard({
     <View
       style={[
         styles.container,
-        { backgroundColor: surfaceColor, borderColor: theme.borderLight },
+        { backgroundColor: surfaceColor, borderColor: theme.border },
         style,
       ]}
     >
@@ -80,24 +82,24 @@ export function MetricCard({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    borderRadius: 16,
+    borderRadius: radius.lg,
     borderWidth: 1,
-    paddingVertical: 14,
-    paddingHorizontal: 10,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
     alignItems: 'flex-start',
     minWidth: 0,
     flexShrink: 1,
   },
   accentBar: {
-    width: 22,
+    width: 20,
     height: 3,
     borderRadius: 2,
-    marginBottom: 10,
+    marginBottom: spacing.sm,
   },
   label: {
     fontSize: 12,
-    fontWeight: '600',
-    marginBottom: 2,
+    fontWeight: '500',
+    marginBottom: spacing.xs,
   },
   valueLine: {
     width: '100%',
@@ -108,7 +110,7 @@ const styles = StyleSheet.create({
   },
   value: {
     fontSize: 24,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: -0.6,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
@@ -116,12 +118,13 @@ const styles = StyleSheet.create({
   },
   unit: {
     fontSize: 12,
-    fontWeight: '700',
-    marginLeft: 3,
+    fontWeight: '500',
+    marginLeft: spacing.xs,
     flexShrink: 0,
   },
   detail: {
     fontSize: 12,
-    marginTop: 4,
+    fontWeight: '400',
+    marginTop: spacing.xs,
   },
 });

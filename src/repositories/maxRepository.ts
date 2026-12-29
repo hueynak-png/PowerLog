@@ -62,3 +62,7 @@ export const upsertMax = async (db: SQLiteDatabase, max: Omit<Max, 'id'> & { id?
 export const deleteMax = async (db: SQLiteDatabase, id: string): Promise<void> => {
   await db.runAsync('DELETE FROM maxes WHERE id = ?', [id]);
 };
+
+export const deleteMaxByLiftType = async (db: SQLiteDatabase, liftType: LiftType): Promise<void> => {
+  await db.runAsync('DELETE FROM maxes WHERE lift_type = ?', [liftType]);
+};

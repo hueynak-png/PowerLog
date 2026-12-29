@@ -1,0 +1,588 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { Platform } from 'react-native';
+import initSqlJs from 'sql.js/dist/sql-asm.js';
+
+import { getDatabase } from '@/src/db/database';
+import { createTables } from '@/src/db/schema';
+import type { PowerLogDatabase } from '@/src/db/types';
+import {
+  getScopedLocalStorageItem,
+  migrateLegacyLocalStorageKey,
+  removeScopedLocalStorageItem,
+  setScopedLocalStorageItem,
+} from '@/src/lib/storageNamespace';
+
+import { cancelScheduledAutoSync, markSyncDirty } from './autoSyncService.web';
+import { restoreLatestCloudSnapshot, type CloudSnapshotRestoreDependencies } from './cloudSnapshotRestoreService';
+import {
+  applyRemoteDeltaOps,
+  captureTableState,
+  clearPersistedDeltaState,
+  DELTA_TABLE_COLUMNS,
+  DELTA_TRACKED_TABLES,
+  diffFingerprintsToOps,
+  loadPersistedDeltaState,
+  resetDeltaSyncBaseline,
+  savePersistedDeltaState,
+  syncDeltaWithCloud,
+  type RemoteDeltaOp,
+} from './deltaSyncService.web';
+import { getWebClientId, markSnapshotRestored, updateCloudBackupStatus } from './syncService.web';
+
+jest.mock('@/src/db/database', () => ({ getDatabase: jest.fn() }));
+jest.mock('@/src/db/snapshot', () => ({}));
+jest.mock('./snapshotBackupService', () => ({ createSnapshotUploadPayload: jest.fn() }));
+jest.mock('./syncService', () => jest.requireActual('./syncService.web'));
+
+const createTestDb = async (): Promise<PowerLogDatabase> => {
+  const SQL = await initSqlJs();
+  const raw = new SQL.Database();
+  raw.run('PRAGMA foreign_keys = ON');
+
+  const normalize = (params?: unknown[]) =>
+    (params ?? []).map((v) => (v === undefined ? null : v));
+
+  const runAsync = async (sql: string, params?: unknown[]) => {
+    raw.run(sql, normalize(params) as (string | number | null | Uint8Array)[]);
+    return { changes: raw.getRowsModified(), lastInsertRowId: 0 };
+  };
+
+  const getAllAsync = async <T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+  ): Promise<T[]> => {
+    const stmt = raw.prepare(sql);
+    stmt.bind(normalize(params) as (string | number | null | Uint8Array)[]);
+    const rows: T[] = [];
+    while (stmt.step()) {
+      rows.push(stmt.getAsObject() as T);
+    }
+    stmt.free();
+    return rows;
+  };
+
+  const getFirstAsync = async <T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+  ): Promise<T | null> => {
+    const rows = await getAllAsync<T>(sql, params);
+    return rows[0] ?? null;
+  };
+
+  const execAsync = async (sql: string) => {
+    raw.exec(sql);
+  };
+
+  const withBatchAsync = async <T>(fn: () => Promise<T>): Promise<T> => {
+    raw.run('BEGIN TRANSACTION');
+    try {
+      const res = await fn();
+      raw.run('COMMIT');
+      return res;
+    } catch (err) {
+      raw.run('ROLLBACK');
+      throw err;
+    }
+  };
+
+  const db = {
+    runAsync,
+    getAllAsync,
+    getFirstAsync,
+    execAsync,
+    withBatchAsync,
+  } as unknown as PowerLogDatabase;
+
+  await createTables(db);
+  return db;
+};
+
+describe('deltaSyncService.web', () => {
+  const storageMap = new Map<string, string>();
+  const originalWindow = globalThis.window;
+
+  beforeEach(() => {
+    storageMap.clear();
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        localStorage: {
+          getItem: (key: string) => storageMap.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            storageMap.set(key, value);
+          },
+          removeItem: (key: string) => {
+            storageMap.delete(key);
+          },
+        },
+      },
+    });
+    clearPersistedDeltaState();
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: originalWindow,
+    });
+    jest.restoreAllMocks();
+  });
+
+  it('tracks every requested table with the exact columns from the SQLite schema', async () => {
+    const db = await createTestDb();
+    expect(DELTA_TRACKED_TABLES).toEqual([
+      'profile', 'exercises', 'workout_sessions', 'workout_exercises', 'workout_sets',
+      'set_form_analyses', 'bodyweight_entries', 'nutrition_entries', 'nutrition_presets',
+      'maxes', 'rest_days', 'weekly_reviews', 'program_day_reschedules',
+    ]);
+    for (const table of DELTA_TRACKED_TABLES) {
+      const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
+      expect(DELTA_TABLE_COLUMNS[table]).toEqual(columns.map(({ name }) => name));
+    }
+  });
+
+  it('detects row upserts and deletes against saved fingerprint baseline', async () => {
+    const db = await createTestDb();
+
+    await db.runAsync(
+      'INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)',
+      ['bw-1', '2026-12-27', 82.4, 'morning'],
+    );
+    const baseline = await captureTableState(db);
+    savePersistedDeltaState({
+      initialized: true,
+      lastSeq: 5,
+      fingerprints: baseline.fingerprints,
+    });
+
+    // Mutate bw-1, insert bw-2, delete nothing yet -> 2 upserts
+    await db.runAsync(
+      'UPDATE bodyweight_entries SET bodyweight = ? WHERE id = ?',
+      [82.8, 'bw-1'],
+    );
+    await db.runAsync(
+      'INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)',
+      ['bw-2', '2026-12-28', 82.1, null],
+    );
+
+    const afterInsert = await captureTableState(db);
+    const ops1 = diffFingerprintsToOps(loadPersistedDeltaState(), afterInsert, '2026-12-28T08:00:00.000Z');
+    expect(ops1).toHaveLength(2);
+    expect(ops1.map((o) => `${o.opType}:${o.tableName}:${o.rowId}`).sort()).toEqual([
+      'upsert:bodyweight_entries:bw-1',
+      'upsert:bodyweight_entries:bw-2',
+    ]);
+
+    // Update baseline, then delete bw-2 -> 1 delete op
+    savePersistedDeltaState({
+      initialized: true,
+      lastSeq: 7,
+      fingerprints: afterInsert.fingerprints,
+    });
+    await db.runAsync('DELETE FROM bodyweight_entries WHERE id = ?', ['bw-2']);
+    const afterDelete = await captureTableState(db);
+    const ops2 = diffFingerprintsToOps(loadPersistedDeltaState(), afterDelete, '2026-12-28T09:00:00.000Z');
+    expect(ops2).toHaveLength(1);
+    expect(ops2[0]).toMatchObject({
+      opType: 'delete',
+      tableName: 'bodyweight_entries',
+      rowId: 'bw-2',
+      payload: null,
+    });
+  });
+
+  it('merges non-overlapping remote ops across tables without overwriting local dirty rows', async () => {
+    const db = await createTestDb();
+
+    // Seed local exercise for FK integrity when testing workout rows too
+    await db.runAsync(
+      'INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)',
+      ['bw-local', '2026-12-28', 83.0, 'local edit'],
+    );
+
+    const remoteOps: RemoteDeltaOp[] = [
+      {
+        seq: 10,
+        id: 'op-own',
+        tableName: 'bodyweight_entries',
+        rowId: 'bw-own',
+        opType: 'upsert',
+        payload: { id: 'bw-own', date: '2026-12-26', bodyweight: 81.0, notes: null },
+        updatedAt: '2026-12-28T09:00:00.000Z',
+        clientId: 'client-local',
+      },
+      {
+        seq: 11,
+        id: 'op-remote-nutrition',
+        tableName: 'nutrition_entries',
+        rowId: 'nut-remote',
+        opType: 'upsert',
+        payload: {
+          id: 'nut-remote',
+          date: '2026-12-28',
+          status_tags: '[]',
+          notes: 'logged on phone',
+          ai_tags: null,
+          food_items_json: '[]',
+          total_calories: 2400,
+          total_protein: 185,
+          total_carbs: 260,
+          total_fat: 65,
+          updated_at: '2026-12-28T10:00:00.000Z',
+          malicious_extra_column: 'ignored',
+        },
+        updatedAt: '2026-12-28T10:00:00.000Z',
+        clientId: 'client-phone',
+      },
+      {
+        seq: 12,
+        id: 'op-conflict-local-row',
+        tableName: 'bodyweight_entries',
+        rowId: 'bw-local',
+        opType: 'upsert',
+        payload: { id: 'bw-local', date: '2026-12-28', bodyweight: 99.9, notes: 'stale remote' },
+        updatedAt: '2026-12-28T09:59:00.000Z',
+        clientId: 'client-phone',
+      },
+    ];
+
+    const res = await applyRemoteDeltaOps(
+      db,
+      remoteOps,
+      'client-local',
+      new Set(['bodyweight_entries:bw-local']),
+    );
+
+    expect(res.skippedOwnOps).toBe(1);
+    expect(res.appliedUpserts).toBe(1);
+    expect(res.appliedDeletes).toBe(0);
+
+    const bw = await db.getFirstAsync<{ bodyweight: number; notes: string }>(
+      'SELECT bodyweight, notes FROM bodyweight_entries WHERE id = ?',
+      ['bw-local'],
+    );
+    expect(bw).toEqual({ bodyweight: 83.0, notes: 'local edit' });
+
+    const nut = await db.getFirstAsync<{ total_calories: number; notes: string }>(
+      'SELECT total_calories, notes FROM nutrition_entries WHERE id = ?',
+      ['nut-remote'],
+    );
+    expect(nut).toEqual({ total_calories: 2400, notes: 'logged on phone' });
+  });
+
+  it('updates workout parents in place with foreign keys enabled', async () => {
+    const db = await createTestDb();
+    await db.execAsync(`
+      INSERT INTO exercises (id, name_en, name_zh, category, lift_family, role, muscle_groups)
+      VALUES ('squat', 'Squat', 'Squat', 'strength', 'squat', 'main', '[]');
+      INSERT INTO workout_sessions (id, date, started_at, notes)
+      VALUES ('session-1', '2026-12-28', '2026-12-28T08:00:00.000Z', 'original session');
+      INSERT INTO workout_exercises (id, workout_session_id, exercise_id, order_index)
+      VALUES ('exercise-1', 'session-1', 'squat', 1);
+      INSERT INTO workout_sets (id, workout_exercise_id, set_number, actual_weight)
+      VALUES ('set-1', 'exercise-1', 1, 100);
+    `);
+    expect(await db.getFirstAsync('PRAGMA foreign_keys')).toEqual({ foreign_keys: 1 });
+    const originalSession = await db.getFirstAsync<Record<string, unknown>>('SELECT rowid, * FROM workout_sessions');
+    const originalExercise = await db.getFirstAsync<Record<string, unknown>>('SELECT * FROM workout_exercises');
+    const originalSets = await db.getAllAsync('SELECT * FROM workout_sets');
+    const captured = await captureTableState(db);
+    const endedAt = '2026-12-28T09:00:00.000Z';
+    const ops: RemoteDeltaOp[] = [
+      {
+        seq: 1,
+        id: 'finish-session',
+        tableName: 'workout_sessions',
+        rowId: 'session-1',
+        opType: 'upsert',
+        payload: { ...captured.rowsByTable.workout_sessions['session-1'], ended_at: endedAt, total_volume: 500 },
+        updatedAt: endedAt,
+      },
+      {
+        seq: 2,
+        id: 'edit-exercise',
+        tableName: 'workout_exercises',
+        rowId: 'exercise-1',
+        opType: 'upsert',
+        payload: { notes: 'paused reps' },
+        updatedAt: endedAt,
+      },
+    ];
+
+    expect(await applyRemoteDeltaOps(db, ops, 'local')).toMatchObject({ appliedUpserts: 2 });
+    expect(await db.getFirstAsync('SELECT rowid, * FROM workout_sessions')).toEqual({
+      ...originalSession, ended_at: endedAt, total_volume: 500,
+    });
+    expect(await db.getAllAsync('SELECT * FROM workout_exercises')).toEqual([
+      { ...originalExercise, notes: 'paused reps' },
+    ]);
+    expect(await db.getAllAsync('SELECT * FROM workout_sets')).toEqual(originalSets);
+    expect(await db.getAllAsync('PRAGMA foreign_key_check')).toEqual([]);
+  });
+
+  it('round-trips form analyses and date-keyed rest days through delta upserts and deletes', async () => {
+    const source = await createTestDb();
+    const target = await createTestDb();
+    const baseline = await captureTableState(source);
+    const date = '2026-12-28';
+    const timestamp = `${date}T08:00:00.000Z`;
+    await source.runAsync(
+      'INSERT INTO set_form_analyses (id, analyzed_at, analyzed_date, rep_count) VALUES (?, ?, ?, ?)',
+      ['analysis-1', timestamp, date, 4],
+    );
+    await source.runAsync('INSERT INTO rest_days (date, reason, created_at) VALUES (?, ?, ?)', [
+      date, 'recovery', timestamp,
+    ]);
+    const sourceRows = await captureTableState(source);
+    const upserts = diffFingerprintsToOps(
+      { initialized: true, lastSeq: 0, fingerprints: baseline.fingerprints },
+      sourceRows,
+    );
+    expect(upserts).toMatchObject([
+      { opType: 'upsert', tableName: 'set_form_analyses', rowId: 'analysis-1', payload: { rep_count: 4 } },
+      { opType: 'upsert', tableName: 'rest_days', rowId: date, payload: { date, reason: 'recovery' } },
+    ]);
+    const remoteUpserts = upserts.map((op, index) => ({ ...op, seq: index + 1 }));
+    // The primary key may only be present in rowId.
+    remoteUpserts[1].payload = { reason: 'recovery', created_at: timestamp };
+    expect(await applyRemoteDeltaOps(target, remoteUpserts, 'local')).toMatchObject({ appliedUpserts: 2 });
+    expect(await captureTableState(target)).toEqual(sourceRows);
+
+    await source.execAsync('DELETE FROM set_form_analyses; DELETE FROM rest_days;');
+    const deletes = diffFingerprintsToOps(
+      { initialized: true, lastSeq: 2, fingerprints: sourceRows.fingerprints },
+      await captureTableState(source),
+    );
+    expect(deletes).toMatchObject([
+      { opType: 'delete', tableName: 'set_form_analyses', rowId: 'analysis-1', payload: null },
+      { opType: 'delete', tableName: 'rest_days', rowId: date, payload: null },
+    ]);
+    expect(await applyRemoteDeltaOps(target, deletes.map((op, index) => ({ ...op, seq: index + 3 })), 'local'))
+      .toMatchObject({ appliedDeletes: 2 });
+    expect(await captureTableState(target)).toEqual(baseline);
+  });
+
+  it('does not report rows from missing legacy tables as deletes', async () => {
+    const db = await createTestDb();
+    await db.runAsync(
+      'INSERT INTO rest_days (date, created_at) VALUES (?, ?)',
+      ['2026-12-28', '2026-12-28T08:00:00.000Z'],
+    );
+    const before = await captureTableState(db);
+    await db.execAsync('DROP TABLE rest_days;');
+    const after = await captureTableState(db);
+    expect(after.unavailableTables).toEqual(new Set(['rest_days']));
+    expect(diffFingerprintsToOps({ initialized: true, lastSeq: 1, fingerprints: before.fingerprints }, after))
+      .toEqual([]);
+  });
+
+  it('advances the restored baseline through cloud pages without replaying their ops', async () => {
+    const db = await createTestDb();
+    const date = '2026-12-28';
+    const timestamp = `${date}T08:00:00.000Z`;
+    await db.runAsync('INSERT INTO rest_days (date, reason, created_at) VALUES (?, ?, ?)', [
+      date, 'restored', timestamp,
+    ]);
+    const restored = await captureTableState(db);
+    // Read the pre-upgrade persisted shape, then keep its cursor when marking the restore.
+    setScopedLocalStorageItem('ironbase-delta-sync-state-v1', JSON.stringify({
+      initialized: true,
+      lastSeq: 5,
+      fingerprints: { rest_days: { [date]: 'previous fingerprint' } },
+    }));
+    expect(loadPersistedDeltaState().fingerprints.rest_days[date]).toBe('previous fingerprint');
+    markSnapshotRestored({ id: 'restored', createdAt: timestamp, sizeBytes: 100, sha256: 'a'.repeat(64), schemaVersion: 1 });
+    const staleDelete: RemoteDeltaOp = {
+      seq: 6,
+      id: 'stale-delete',
+      tableName: 'rest_days',
+      rowId: date,
+      opType: 'delete',
+      payload: null,
+      updatedAt: timestamp,
+    };
+    const fetchImpl = jest.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: { ops: [staleDelete], nextSeq: 6, latestSeq: 10, hasMore: true },
+      })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: { ops: [{ ...staleDelete, seq: 10 }], nextSeq: 10, latestSeq: 10, hasMore: false },
+      })));
+
+    await resetDeltaSyncBaseline(db, { advanceRemoteCursor: true, fetchImpl });
+
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      '/api/sync/delta/pull?sinceSeq=5&limit=200',
+      '/api/sync/delta/pull?sinceSeq=6&limit=200',
+    ]);
+    expect(await captureTableState(db)).toEqual(restored);
+    expect(loadPersistedDeltaState()).toEqual({ initialized: true, lastSeq: 10, fingerprints: restored.fingerprints });
+    expect(JSON.parse(getScopedLocalStorageItem('ironbase-delta-sync-state-v1')!)).toEqual({
+      version: 1, initialized: true, lastSeq: 10, rowHashes: restored.fingerprints,
+    });
+  });
+
+  it('keeps the previous cursor when skipping the pull or when the cloud is offline', async () => {
+    const db = await createTestDb();
+    const before = await captureTableState(db);
+    savePersistedDeltaState({ initialized: true, lastSeq: 5, fingerprints: before.fingerprints });
+    await db.runAsync('INSERT INTO rest_days (date, created_at) VALUES (?, ?)', [
+      '2026-12-28', '2026-12-28T08:00:00.000Z',
+    ]);
+    const fetchImpl = jest.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
+    await resetDeltaSyncBaseline(db, { advanceRemoteCursor: false, fetchImpl });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await resetDeltaSyncBaseline(db, { fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(loadPersistedDeltaState()).toEqual({
+      initialized: true, lastSeq: 5, fingerprints: (await captureTableState(db)).fingerprints,
+    });
+  });
+
+  it('cancels the upload scheduled during replacement and baselines the restored web database', async () => {
+    const db = await createTestDb();
+    const date = '2026-12-28';
+    const timestamp = `${date}T08:00:00.000Z`;
+    const meta = { id: 'restored', createdAt: timestamp, sizeBytes: 1, sha256: 'b'.repeat(64), schemaVersion: 1 };
+    const bytes = new Uint8Array([1]);
+    const platform = jest.replaceProperty(Platform, 'OS', 'web');
+    jest.mocked(getDatabase).mockResolvedValue(db);
+    jest.useFakeTimers();
+    const uploadTimer = jest.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      data: { ops: [], nextSeq: 0, latestSeq: 12, hasMore: false },
+    })));
+    try {
+      updateCloudBackupStatus({ state: 'synced', pending: false, conflict: false });
+      const validateDatabaseSnapshot = jest.fn<CloudSnapshotRestoreDependencies['validateDatabaseSnapshot']>();
+      const validateLocalDatabaseSnapshot = jest.fn<CloudSnapshotRestoreDependencies['validateLocalDatabaseSnapshot']>();
+      await expect(restoreLatestCloudSnapshot({
+        downloadLatestSnapshot: async () => ({ bytes, meta }),
+        sha256Hex: async () => meta.sha256,
+        exportLocalSnapshot: async () => new Uint8Array([0]),
+        createPreRestoreBackup: async () => ({ backupId: 'pre-restore', createdAt: timestamp }),
+        validateDatabaseSnapshot,
+        validateLocalDatabaseSnapshot,
+        replaceLocalSnapshot: async () => {
+          await db.runAsync('INSERT INTO rest_days (date, created_at) VALUES (?, ?)', [date, timestamp]);
+          markSyncDirty();
+          expect(uploadTimer).toHaveBeenLastCalledWith(expect.any(Function), 8_000);
+        },
+      })).resolves.toEqual({ meta, backupId: 'pre-restore' });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(uploadTimer.mock.results[0].value);
+      expect(loadPersistedDeltaState()).toEqual({
+        initialized: true, lastSeq: 12, fingerprints: (await captureTableState(db)).fingerprints,
+      });
+    } finally {
+      cancelScheduledAutoSync();
+      uploadTimer.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      jest.useRealTimers();
+      platform.restore();
+    }
+  });
+
+  it('continues when accessing localStorage itself throws', () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    Object.defineProperty(window, 'localStorage', {
+      get: () => { throw new DOMException('Storage is disabled', 'SecurityError'); },
+    });
+    expect(() => migrateLegacyLocalStorageKey('test-key', 'owner', true)).not.toThrow();
+    expect(getScopedLocalStorageItem('test-key')).toBeNull();
+    expect(() => setScopedLocalStorageItem('test-key', 'value')).not.toThrow();
+    expect(() => removeScopedLocalStorageItem('test-key')).not.toThrow();
+    expect(loadPersistedDeltaState()).toMatchObject({ initialized: false, lastSeq: 0 });
+    expect(getWebClientId()).toBeTruthy();
+  });
+
+  it('executes full pull -> merge -> push -> baseline refresh cycle via syncDeltaWithCloud', async () => {
+    const db = await createTestDb();
+
+    // Establish initial baseline
+    const initialCapture = await captureTableState(db);
+    savePersistedDeltaState({
+      initialized: true,
+      lastSeq: 3,
+      fingerprints: initialCapture.fingerprints,
+    });
+
+    // Local device records a max entry
+    await db.runAsync(
+      'INSERT INTO maxes (id, lift_type, one_rm, source, date, notes) VALUES (?, ?, ?, ?, ?, ?)',
+      ['max-local-1', 'squat', 180, 'manual', '2026-12-28', 'desktop PR'],
+    );
+
+    const pushedBodies: Array<{ ops: unknown[] }> = [];
+    const mockFetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/sync/delta/pull')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              ops: [
+                {
+                  seq: 4,
+                  id: 'remote-bw-op',
+                  tableName: 'bodyweight_entries',
+                  rowId: 'bw-from-phone',
+                  opType: 'upsert',
+                  payload: { id: 'bw-from-phone', date: '2026-12-28', bodyweight: 82.6, notes: 'phone' },
+                  updatedAt: '2026-12-28T10:05:00.000Z',
+                  clientId: 'client-phone',
+                },
+              ],
+              nextSeq: 4,
+              latestSeq: 4,
+              hasMore: false,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/sync/delta/push')) {
+        pushedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(
+          JSON.stringify({ success: true, data: { accepted: 1, latestSeq: 5 } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await syncDeltaWithCloud(db, {
+      fetchImpl: mockFetch,
+      clientId: 'client-desktop',
+    });
+
+    expect(result).toEqual({
+      pulledOps: 1,
+      appliedRemoteOps: 1,
+      pushedOps: 1,
+      latestSeq: 5,
+    });
+    expect(pushedBodies).toHaveLength(1);
+    expect(pushedBodies[0].ops).toHaveLength(1);
+
+    // Both local max and remote bodyweight now coexist in local DB
+    const maxRow = await db.getFirstAsync<{ one_rm: number }>(
+      'SELECT one_rm FROM maxes WHERE id = ?',
+      ['max-local-1'],
+    );
+    const bwRow = await db.getFirstAsync<{ bodyweight: number }>(
+      'SELECT bodyweight FROM bodyweight_entries WHERE id = ?',
+      ['bw-from-phone'],
+    );
+    expect(maxRow?.one_rm).toBe(180);
+    expect(bwRow?.bodyweight).toBe(82.6);
+
+    // Saved delta state advanced to seq 5 and contains both rows so next diff is empty
+    const nextState = loadPersistedDeltaState();
+    expect(nextState.lastSeq).toBe(5);
+    const nextDiff = diffFingerprintsToOps(nextState, await captureTableState(db));
+    expect(nextDiff).toHaveLength(0);
+  });
+});

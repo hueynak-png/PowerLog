@@ -1052,7 +1052,7 @@ export interface SlideActionPillProps {
   style?: StyleProp<ViewStyle>;
 }
 
-const SLIDER_HEIGHT = 54;
+const SLIDER_HEIGHT = 52;
 const THUMB_SIZE = 44;
 const THUMB_INSET = (SLIDER_HEIGHT - THUMB_SIZE) / 2;
 const CONFIRM_THRESHOLD = 0.76;
@@ -1359,7 +1359,7 @@ export function SlideActionPill({
   }, []);
 
   // Theme palette for track, trail, thumb, icon, label
-  const isLightTrack = !showDisabledStyle && !confirmed && variant === 'primary' && isDark;
+  const isLightTrack = false;
   const trackBg = showDisabledStyle
     ? theme.disabledBg
     : confirmed
@@ -1371,16 +1371,14 @@ export function SlideActionPill({
         : variant === 'success'
           ? theme.success
           : isDark
-            ? '#F8FAFC'
+            ? '#1D4ED8'
             : '#0F172A';
 
   const thumbBg = showDisabledStyle
     ? theme.surface
     : confirmed
       ? '#FFFFFF'
-      : isLightTrack
-        ? '#080A0F'
-        : '#FFFFFF';
+      : '#FFFFFF';
 
   const thumbIconColor = showDisabledStyle
     ? theme.disabledText
@@ -1388,25 +1386,17 @@ export function SlideActionPill({
       ? isDark
         ? '#059669'
         : '#047857'
-      : isLightTrack
-        ? '#F8FAFC'
-        : variant === 'danger'
-          ? theme.danger
-          : variant === 'success'
-            ? theme.success
+      : variant === 'danger'
+        ? theme.danger
+        : variant === 'success'
+          ? theme.success
+          : isDark
+            ? '#1D4ED8'
             : '#0F172A';
 
-  const labelColor = showDisabledStyle
-    ? theme.disabledText
-    : isLightTrack
-      ? '#080A0F'
-      : '#FFFFFF';
+  const labelColor = showDisabledStyle ? theme.disabledText : '#FFFFFF';
 
-  const trailColor = confirmed
-    ? 'rgba(255,255,255,0.18)'
-    : isLightTrack
-      ? 'rgba(8,10,15,0.12)'
-      : 'rgba(255,255,255,0.16)';
+  const trailColor = confirmed ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.16)';
 
   const progressRatio = Math.max(0, Math.min(1, dragX / maxTravel));
   const displayedLabel = confirmed ? (confirmLabel ?? label) : label;
@@ -1423,8 +1413,8 @@ export function SlideActionPill({
         boxShadow: showDisabledStyle
           ? 'none'
           : isDark
-            ? '0 10px 26px rgba(0,0,0,0.42)'
-            : '0 10px 26px rgba(15,23,42,0.16)',
+            ? '0 4px 16px rgba(29,78,216,0.30)'
+            : '0 4px 14px rgba(15,23,42,0.12)',
       } as unknown as ViewStyle)
     : undefined;
 
@@ -1692,7 +1682,7 @@ export interface SegmentedSliderProps<T extends string> {
   testID?: string;
 }
 
-const SEGMENT_PADDING = 3;
+const SEGMENT_PADDING = 4;
 
 export function SegmentedSlider<T extends string>({
   options,
@@ -1749,10 +1739,14 @@ export function SegmentedSlider<T extends string>({
           ? 'none'
           : `transform ${MOTION_DURATION.sheet}ms ${MOTION_EASE.spring}`,
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 2px 8px rgba(0,0,0,0.42)'
-          : '0 2px 8px rgba(15,23,42,0.08), 0 1px 2px rgba(15,23,42,0.04)',
+          ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 1px 4px rgba(0,0,0,0.28)'
+          : '0 1px 4px rgba(15,23,42,0.07), 0 1px 2px rgba(15,23,42,0.04)',
       } as unknown as ViewStyle)
     : undefined;
+
+  const trackBg = isDark ? theme.backgroundElevated : theme.surfaceMuted;
+  const thumbBg = isDark ? theme.surfaceRaised : theme.surface;
+  const thumbBorderColor = isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.06)';
 
   return (
     <View
@@ -1762,19 +1756,19 @@ export function SegmentedSlider<T extends string>({
       style={[
         styles.segmentedTrack,
         {
-          backgroundColor: theme.surfaceMuted,
-          borderColor: theme.borderLight,
+          backgroundColor: trackBg,
+          borderColor: theme.border,
         },
         style,
       ]}
     >
-      {/* Active sliding capsule */}
+      {/* Active sliding indicator */}
       {isWeb ? (
         <View
           pointerEvents="none"
           style={[
             styles.segmentedThumb,
-            { backgroundColor: theme.surface },
+            { backgroundColor: thumbBg, borderColor: thumbBorderColor },
             webThumbStyle,
           ]}
         />
@@ -1784,7 +1778,8 @@ export function SegmentedSlider<T extends string>({
           style={[
             styles.segmentedThumb,
             {
-              backgroundColor: theme.surface,
+              backgroundColor: thumbBg,
+              borderColor: thumbBorderColor,
               width: segmentWidth,
               shadowColor: theme.shadow,
               shadowOffset: { width: 0, height: 2 },
@@ -1830,7 +1825,7 @@ export function SegmentedSlider<T extends string>({
                 styles.segmentedLabel,
                 {
                   color: isSelected ? theme.textPrimary : theme.textSecondary,
-                  fontWeight: isSelected ? '700' : '600',
+                  fontWeight: isSelected ? '600' : '500',
                 },
               ]}
             >
@@ -2200,7 +2195,7 @@ const styles = StyleSheet.create({
   dialogCard: {
     width: '100%',
     maxWidth: 420,
-    borderRadius: radius.island,
+    borderRadius: radius.xl,
     borderWidth: 1,
     overflow: 'hidden',
     shadowColor: '#000000',
@@ -2211,7 +2206,7 @@ const styles = StyleSheet.create({
   },
   sliderTrack: {
     height: SLIDER_HEIGHT,
-    borderRadius: radius.full,
+    borderRadius: radius.md,
     justifyContent: 'center',
     overflow: 'hidden',
     position: 'relative',
@@ -2221,7 +2216,7 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
     bottom: 0,
-    borderRadius: radius.full,
+    borderRadius: radius.md,
   },
   sliderLabelWrap: {
     position: 'absolute',
@@ -2234,7 +2229,7 @@ const styles = StyleSheet.create({
   },
   sliderLabel: {
     ...typography.subhead,
-    fontWeight: '700',
+    fontWeight: '600',
     textAlign: 'center',
     letterSpacing: 0.1,
   },
@@ -2244,14 +2239,14 @@ const styles = StyleSheet.create({
     top: THUMB_INSET,
     width: THUMB_SIZE,
     height: THUMB_SIZE,
-    borderRadius: THUMB_SIZE / 2,
+    borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.14,
+    shadowRadius: 6,
+    elevation: 3,
   },
   ringContainer: {
     alignItems: 'center',
@@ -2266,10 +2261,10 @@ const styles = StyleSheet.create({
   segmentedTrack: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: radius.full,
+    borderRadius: radius.md,
     borderWidth: 1,
     padding: SEGMENT_PADDING,
-    minHeight: 42,
+    minHeight: 40,
     position: 'relative',
     overflow: 'hidden',
   },
@@ -2278,11 +2273,12 @@ const styles = StyleSheet.create({
     top: SEGMENT_PADDING,
     bottom: SEGMENT_PADDING,
     left: SEGMENT_PADDING,
-    borderRadius: radius.full,
+    borderRadius: radius.sm,
+    borderWidth: 1,
   },
   segmentedOption: {
     flex: 1,
-    minHeight: 34,
+    minHeight: 32,
     paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',

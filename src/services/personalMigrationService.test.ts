@@ -7,7 +7,7 @@ jest.mock('sql.js', () => ({
 
 import initSqlJs, { type Database as SqlJsDatabase } from 'sql.js';
 
-import { runMigrations } from '@/src/db/migrations';
+import { CURRENT_SCHEMA_VERSION, runMigrations } from '@/src/db/migrations';
 import { createTables } from '@/src/db/schema';
 import { seedExercises } from '@/src/db/seedExercises';
 import type { PowerLogDatabase } from '@/src/db/types';
@@ -447,7 +447,7 @@ describe('v14 -> v15 pull-up system-weight migration', () => {
     const versionRow = await db.getFirstAsync<{ version: number }>(
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
-    expect(versionRow?.version).toBe(17);
+    expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
 
     const migratedPlannedSets = await db.getAllAsync<{
       target_load: number;

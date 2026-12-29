@@ -7,9 +7,22 @@ export interface TrainingMaxEntry {
   source: 'analytics_e1rm' | 'manual_1rm' | 'none';
   updatedAt?: string;
   confidence?: 'high' | 'medium' | 'low';
+  reliability?: 'reliable' | 'fallback';
   /** Days since last update; null if unknown */
   staleDays?: number;
 }
+
+export type LiftMaxInfo = TrainingMaxEntry;
+
+export const applyTrainingMaxDiscount = (
+  value: number,
+  discountPercent: number = 95,
+): number => {
+  if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(discountPercent) || discountPercent <= 0) {
+    return 0;
+  }
+  return Math.round(((value * discountPercent) / 100) * 10) / 10;
+};
 
 export interface CurrentTrainingMaxes {
   squat?: TrainingMaxEntry;

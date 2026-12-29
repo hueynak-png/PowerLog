@@ -4,6 +4,7 @@
     "workout": "训练",
     "calendar": "日历",
     "program": "计划",
+    "formCheck": "测速",
     "analytics": "分析",
     "settings": "设置"
   },
@@ -134,7 +135,23 @@
     "skip": "跳过",
     "unsavedWorkout": "离开训练",
     "leaveConfirm": "当前还有未完成的训练组。进度已保存在本地，稍后可在首页继续训练。",
-    "discardWorkout": "离开"
+    "discardWorkout": "离开",
+    "flagPain": "不适标记",
+    "painFlagged": "已标不适",
+    "blacklistBadge": "黑名单",
+    "blacklistWarning": "SSOT 黑名单动作（匹配：{{rule}}）",
+    "blacklistWhitelistHint": "建议替代：{{alternatives}}",
+    "blacklistConfirmTitle": "黑名单动作提醒",
+    "blacklistConfirmMessage": "「{{name}}」命中你的伤病黑名单（{{rule}}）。推荐白名单替代：{{alternatives}}。仍要添加到本次训练吗？",
+    "abandonSession": "放弃训练",
+    "abandonSessionConfirm": "确定删除这次未完成的训练记录吗？本次已记录的训练组将一并移除。",
+    "completionSummary": "完成率 {{percent}}% · 总容量 {{volume}} kg",
+    "removeSet": "移除该组",
+    "programDayPreview": {
+      "close": "关闭",
+      "reschedule": "调期",
+      "start": "开始本次训练"
+    }
   },
   "calendar": {
     "trainingHistory": "训练历史",
@@ -184,7 +201,15 @@
     "bodyweightContext": "体重变化对运动表现的影响参考。",
     "squat": "深蹲",
     "bench": "卧推",
-    "deadlift": "硬拉"
+    "deadlift": "硬拉",
+    "recoveryRpe": "恢复 (<6)",
+    "weeklyHardSets": "每周肌群有效组",
+    "weeklyHardSetsSub": "近 7 天非热身有效组（主肌群 1.0 / 协同 0.5），建议区间 {{min}}–{{max}} 组",
+    "volumeLow": "偏低",
+    "volumeOptimal": "理想",
+    "volumeHigh": "偏高",
+    "bw7dTrend": "7日均重趋势",
+    "bw7dDelta": "近7日均重 {{recent}} kg（较前7日 {{delta}} kg / {{pct}}%）"
   },
   "program": {
     "programBuilder": "计划生成器",
@@ -231,7 +256,12 @@
     "saveToLibrary": "保存到计划库",
     "importFailed": "导入失败",
     "importSuccess": "计划已解析并保存到计划库。",
-    "importNoText": "请先粘贴计划内容。"
+    "importNoText": "请先粘贴计划内容。",
+    "plateIncrement": "最小配片步长",
+    "plateIncrementStandard": "标准 2.5 kg",
+    "plateIncrementFineBench": "卧推 1.25 kg 微调",
+    "blacklistPlanWarningTitle": "检测到 SSOT 黑名单动作",
+    "blacklistPlanWarningBody": "计划包含 {{count}} 个黑名单动作：{{names}}。建议替换为：{{alternatives}}"
   },
   "review": {
     "weeklyReview": "周报",
@@ -259,7 +289,15 @@
     "viewReport": "查看",
     "backToLatest": "← 返回最新",
     "selectFromCalendar": "从日历选择日期",
-    "generateReviewForPeriod": "为 {{start}} → {{end}} 生成周报"
+    "generateReviewForPeriod": "为 {{start}} → {{end}} 生成周报",
+    "noReviewYetTitle": "暂无周报",
+    "generateReview": "生成本周复盘",
+    "volumeAndMuscleCheck": "容量与肌群预算",
+    "bodyCompAndNutrition": "体成分与营养联动",
+    "deloadLevelNone": "无需减载",
+    "deloadLevelLocal": "建议局部降容",
+    "deloadLevelReactive": "触发反应式减载",
+    "deloadPrescription": "减载处方"
   },
   "settings": {
     "controlRoom": "控制中心",
@@ -296,7 +334,47 @@
     "updateReady": "有新版本",
     "appUpToDate": "已是最新版本",
     "lastSaved": "上次保存：{{date}}",
-    "saveFailed": "保存失败"
+    "saveFailed": "保存失败",
+    "push": {
+      "title": "推送通知",
+      "badgeUnconfigured": "服务未配置",
+      "badgeAddToHome": "需添加到主屏幕",
+      "badgeBlocked": "通知被阻止",
+      "badgeActive": "已启用 · {{count}} 台设备",
+      "badgeOtherDevices": "{{count}} 台其他设备已订阅",
+      "badgeOff": "未启用",
+      "serverUnconfiguredSummary": "推送服务器尚未配置。",
+      "iosInstallSummary": "请先添加到主屏幕以启用推送通知。",
+      "deniedSummary": "通知权限已被阻止，请在浏览器设置中允许。",
+      "activeSummary": "此设备已启用推送，共 {{count}} 条提醒。",
+      "disabledSummary": "此设备尚未启用推送通知。",
+      "deviceEnabled": "此设备已启用推送通知。",
+      "deviceDisabled": "此设备已停用推送通知。",
+      "testSent": "已发送 {{count}} 条测试通知。",
+      "actionFailed": "操作失败：{{message}}",
+      "saved": "推送设置已保存。",
+      "enableDevice": "启用此设备",
+      "disableDevice": "停用此设备",
+      "sendTest": "发送测试",
+      "masterToggle": "启用推送提醒",
+      "nutritionGroup": "营养提醒",
+      "workoutGroup": "训练计划",
+      "restGroup": "组间休息",
+      "nutritionMorning": "早晨",
+      "nutritionNoon": "中午",
+      "nutritionEvening": "傍晚",
+      "nutritionBedtime": "睡前",
+      "workoutReminder": "训练提醒",
+      "onlyWhenPlanned": "仅在计划训练日",
+      "restTimerReminder": "休息计时结束提醒",
+      "restTimerHint": "组间休息结束时提醒你。",
+      "timezoneLabel": "时区：{{tz}}",
+      "savePreferences": "保存偏好设置",
+      "androidTip": "提示：Android 设备请将应用安装到主屏幕以获得最佳推送体验。",
+      "iosInstallGuide": "在 iOS 上，请点击「分享」→「添加到主屏幕」，然后从主屏幕打开应用以启用推送通知。",
+      "deniedGuide": "通知权限已被阻止。请在浏览器或系统设置中允许此站点发送通知，然后刷新页面。",
+      "serverUnconfiguredGuide": "服务器尚未配置 Web 推送（缺少 VAPID 密钥）。请联系管理员配置后重试。"
+    }
   },
   "guidance": {
     "stopAddingLoad": "停止加片",
@@ -313,7 +391,18 @@
     "overshotRpe": "第 {{setNumber}} 组超出计划 RPE {{deviation}}。建议减重 2.5-5%。",
     "undershotRpe": "第 {{setNumber}} 组低于计划 RPE {{deviation}}。建议适当加重。",
     "consecutiveOvershoot": "连续两组均超出计划 RPE。停止加片或减轻重量。",
-    "mainLiftCompletionLow": "主项完成率为 {{rate}}%，低于 80% 目标。"
+    "mainLiftCompletionLow": "主项完成率为 {{rate}}%，低于 80% 目标。",
+    "painStopTitle": "已标记关节不适，停止加重",
+    "painStopMessage": "检测到疼痛或不适标记：请立刻停止加重，降低重量/组数，或切换至无痛白名单替代动作。",
+    "deloadHoldTitle": "减载周保持保守",
+    "deloadHoldMessage": "当前处于减载阶段，即使体感偏轻也请保持保守重量，专注恢复与技术。",
+    "addAccessoryMessage": "上一组偏轻松：辅助动作优先增加次数（双渐进），满次后再小幅加重。",
+    "missedMultipleReps": "{{exercise}}：未完成计划次数达 2 次及以上。请停止加重，减重 7.5% 或结束该动作。",
+    "missedSingleRep": "{{exercise}}：少完成 1 次计划次数，建议下一组减重 5%。",
+    "painAlertMessage": "已标记疼痛或关节不适。请停止加重，降低重量/组数，或替换为无痛平替动作。",
+    "addAccessoryLoadMessage": "上一组体感偏轻，动作稳固的前提下可优先采用双渐进（先加次数），达标后再加重 2.5%。",
+    "overshotRpeSummary": "{{count}} 组平均超出计划 RPE {{deviation}}，建议减重 2.5–5%。",
+    "undershotRpeSummary": "整体低于计划 RPE {{deviation}}（{{count}} 组偏轻），下次可考虑小幅加重。"
   },
   "errors": {
     "cloudSyncNotConfigured": "云同步未配置。",
@@ -469,34 +558,59 @@
   },
   "seedPrograms": {
     "seed-program-brad-full-cycle": {
-      "name": "Brad Excel 大周期",
-      "goal": "导入 Brad 风格力量举/增肌周期",
-      "description": "从 33 个非 PR 训练周表确定性导入。"
-    },
-    "seed-program-brad-powerbuilding-8": {
-      "name": "Brad 风格增肌力量 8 周",
-      "goal": "顶组/退阶增肌力量模块",
-      "description": "四天 Brad 风格模板，含竞赛配对和辅助动作。"
+      "name": "Adam Powerlifting",
+      "goal": "33 周中高级力量举/增肌大周期（Block A–H），包含竞赛顶组与退阶组、定期块末减载与赛前冲峰。",
+      "description": "Adam Powerlifting 33 周大周期模板（已修正 Block C/D 周次顺序、补齐定期减载标记、削减减载/冲峰周冗余辅助容量并清理零值百分比）。"
     },
     "seed-program-powerlifting-strength-12": {
       "name": "力量举力量 12 周",
-      "goal": "通过容量和强化提升三大项力量",
-      "description": "12 周力量举模板，含计划减载和测试周。"
+      "goal": "通过积累期、强化期、减载、减量与纯竞赛测试周，科学推高深蹲、卧推、硬拉三项极限力量。",
+      "description": "12 周 4 天力量举力量模板：下背疲劳分散于 4 天、主项顶组+退阶结构，含 W4/W8/W11 减载与 W12 纯三项测试。"
     },
     "seed-program-hypertrophy-upper-lower-8": {
       "name": "增肌上下肢分化 8 周",
-      "goal": "稳定 RPE 的高质量上下肢训练量",
-      "description": "8 周上下肢增肌模块，含控制节奏。"
+      "goal": "通过推/股四/拉肩/后链均衡 4 天分化与双进阶机制，稳步积累高质量全身肌肥大训练量。",
+      "description": "8 周 4 天均衡上下肢增肌模板：推拉与股四后链分离避免过度疲劳，主项结构化组次配辅助 targetRepRange，第 8 周减载。"
     },
     "seed-program-dup-strength-hypertrophy-10": {
-      "name": "DUP 力量增肌 10 周",
-      "goal": "轮换容量、力量和强度刺激",
-      "description": "10 周波动模板，含辅助训练和减量周。"
+      "name": "RTS 真日内波动力量举 10 周",
+      "goal": "每周 4 天内涵盖肌肥大、力量、爆发与高强度单次四种刺激，兼顾三项爆发力与围度增长。",
+      "description": "10 周 RTS 真 DUP 模板：D1 肌肥大(4x7/4x8)、D2 上肢力量(1x4+3x4)、D3 硬拉(1x3+3x3)、D4 顶单练习(1x1+3x3)，第 5/10 周减载。"
     },
     "seed-program-deload-peak-test-12": {
       "name": "减载冲峰测试 12 周",
-      "goal": "低疲劳冲峰和测试周执行",
-      "description": "12 周冲峰/测试模板，含计划减载检查点。"
+      "goal": "从基础力量积累平滑过渡到赛前冲峰、渐进削减辅助容量与测试周峰值表现。",
+      "description": "12 周备赛/冲峰测试模板：W4/W8 减载、W9-10 冲峰辅助递减（3→2→1 组）、W11 开把减量、W12 纯三项极限测试。"
+    },
+    "seed-program-spine-sparing-powerbuilding-8": {
+      "name": "下背友好 · 脊柱减压力量增肌 8 周",
+      "goal": "在零黑名单风险动作前提下，用安全杠深蹲、腰带深蹲、RPE封顶直腿硬拉与胸托划船实现 10-12 组/周高效力量增肌。",
+      "description": "8 周 3 天脊柱减压模板（65-75 分钟/次）：100% 通过个人伤病黑名单检查，主项顶组+退阶，第 4/8 周减载。"
+    },
+    "seed-program-minimalist-cut-strength-8": {
+      "name": "高效 3 天减脂保强度周期 8 周",
+      "goal": "在减脂热量缺口期以 60-70 分钟高强度低容量训练，死守重顶组力量与神经适应。",
+      "description": "8 周 3 天极简高效减脂保强度模板：主项 1x3-5 重顶组（RPE 7.5-8.5）+ 2 组退阶，大肌群 8-12 组/周，第 4/8 周减载。"
+    },
+    "seed-program-bench-specialization-8": {
+      "name": "卧推专项突破 8 周（3×/周高频）",
+      "goal": "通过每周 3 次高频卧推（停顿强度/上斜增肌/窄距速度）配高比例水平拉，实现卧推专项突破。",
+      "description": "8 周 4 天卧推专项模板：3×/周卧推刺激 + 高水平拉与面拉护肩 + 脊柱友好下肢维持，第 4/8 周减载。"
+    },
+    "seed-program-531-fsl-12": {
+      "name": "经典 5/3/1 FSL 力量进阶 12 周",
+      "goal": "通过 3 轮 4 周波浪（5s / 3s / 531+ / 减载）与 5x5 FSL 容量组，长期稳步推高三大项与推举力量。",
+      "description": "12 周正统 5/3/1 FSL 模板（建议开启 90% TM 换算）：主项 65/75/85%+、70/80/90%+、75/85/95%+ 阶梯 + 5x5 FSL 退阶组 + 推/拉/单腿核心平衡辅助。"
+    },
+    "seed-program-ulppl-hypertrophy-8": {
+      "name": "ULPPL 现代科学肌肥大 8 周（5 天）",
+      "goal": "每周 5 天 Upper/Lower/Push/Pull/Legs 分化，大肌群维持 12-16 组/周最佳有效容量。",
+      "description": "8 周 5 天现代科学肌肥大模板（65-75 分钟/次）：拉伸位优先选动作 + 双进阶 targetRepRange，第 8 周减载。"
+    },
+    "seed-program-beginner-linear-strength-8": {
+      "name": "新手 3 天全身线性力量 8 周",
+      "goal": "通过每周 3 次 A/B 交替全身训练与 RPE 6.5→8.0 线性渐进，夯实四大复合动作技术与力量基础。",
+      "description": "8 周 3 天全身 A/B 交替线性力量模板（约 60 分钟/次）：A 日深蹲/卧推/划船，B 日高杠蹲/推举/硬拉，第 8 周减载。"
     }
   },
   "chart": {
@@ -567,7 +681,26 @@
     "sessionDuration": "每次训练时长",
     "programWeeks": "计划周数",
     "anchorPercentages": "用于确定百分比和负重基准。",
+    "unknownMaxes": "不知道三大项 1RM（边练边自动校准）",
+    "unknownMaxesHint": "免填 1RM，每个动作按实际记录与体感 RPE 自动递增重量",
+    "skipBigThree": "不做杠铃三大项（仅用器械 / 哑铃 / 自重）",
+    "skipBigThreeHint": "避开深蹲、卧推、硬拉，改用哑铃、绳索与固定器械编排",
     "generatingHint": "可能需要最多 2 分钟…",
+    "percentageDisabledHint": "未填 1RM 或不做三大项时，将自动按双进阶或 RPE 边练边校准重量",
+    "maxesAutoFilledHint": "已自动带入训练基准：{{sources}}",
+    "maxSourceManual": "手动 1RM",
+    "maxSourceAnalytics": "分析估算 e1RM",
+    "generatingConnecting": "正在连接 AI 教练并分析参数…",
+    "generatingWriting": "AI 教练正在编排训练周期…",
+    "generatingStats": "已耗时 {{seconds}} 秒 · 已接收 {{chars}} 字符",
+    "generatingElapsedOnly": "已耗时 {{seconds}} 秒",
+    "cancelGenerate": "取消生成",
+    "generatedPreviewTitle": "生成计划预览",
+    "backToForm": "返回调整",
+    "regeneratePlan": "重新生成",
+    "saveOnly": "仅保存",
+    "saveAndActivate": "保存并激活",
+    "savingPlan": "正在保存…",
     "programCreated": "计划「{{name}}」已创建！",
     "programStartConfirm": "将「{{name}}」设为当前周期？",
     "programDeleteConfirm": "删除「{{name}}」？此操作不可撤销。",
@@ -614,7 +747,10 @@
     "exercisesSubtitle": "快速输入公斤/次数/RPE 记录每组训练。",
     "emptyStateHint": "添加第一个动作，然后记录重量、次数和 RPE。",
     "deleteExercise": "删除 {{name}}",
-    "deleteSet": "删除第 {{number}} 组"
+    "deleteSet": "删除第 {{number}} 组",
+    "title": "训练记录",
+    "confirmRemoveExercise": "确定要从本次训练中移除该动作及其所有组记录吗？",
+    "confirmRemoveSet": "确定要从本次训练中移除该组吗？"
   },
   "workoutSummary": {
     "strongWork": "干得漂亮。",
@@ -638,7 +774,32 @@
     "structuredSummary": "结构化总结",
     "goal": "目标",
     "effectiveSets": "有效组",
-    "nextFocus": "下次重点"
+    "nextFocus": "下次重点",
+    "warmupExcludedNote": "已排除热身组",
+    "scoreExecution": "执行",
+    "scoreStimulus": "刺激",
+    "scoreSafety": "安全与疲劳",
+    "readinessOnTrack": "按计划推进",
+    "readinessConservative": "分级保护",
+    "readinessFatigueWarning": "疲劳预警",
+    "readinessDeloadExecuted": "减载执行",
+    "liftHighlights": "核心动作速评",
+    "trainingQuality": "训练质量与负荷",
+    "actionIncrease": "加重",
+    "actionHold": "保持",
+    "actionReduce": "减负",
+    "actionSwap": "换动作"
+  },
+  "nutrition": {
+    "goalCut": "减脂",
+    "goalRecomp": "重组",
+    "goalMaintain": "维持",
+    "goalBulk": "增肌",
+    "fatFloorLabel": "脂肪生理底线",
+    "carbTargetLabel": "建议训练碳水",
+    "loggingCoverage": "记录覆盖率",
+    "lowCoverageHint": "本周仅记录 {{logged}}/{{total}} 天，达标率仅供参考",
+    "fatFloorWarning": "有 {{days}} 天脂肪低于生理底线（{{floor}}g）"
   },
   "reviewExtras": {
     "noWorkoutsToReview": "最近 7 天无训练记录可供回顾。",
@@ -647,7 +808,8 @@
     "aiPoweredAnalysis": "AI 训练周分析",
     "savedReview": "已保存回顾：",
     "fatigueSigns": "疲劳信号",
-    "noWorkoutsInRange": "所选日期范围内无训练记录。"
+    "noWorkoutsInRange": "所选日期范围内无训练记录。",
+    "noReviewGeneratedYet": "生成 AI 周复盘，查看本周训练趋势、疲劳信号与下周调整建议。"
   },
   "settingsExtras": {
     "cloudSnapshotFound": "云快照找到于",
@@ -729,5 +891,188 @@
   "backupRecovery": {
     "noCompletedWorkouts": "无法上传：本地数据库中没有已完成的训练记录。",
     "cloudSnapshotSize": "云端快照大小"
+  },
+  "onboarding": {
+    "skip": "跳过",
+    "close": "关闭",
+    "back": "上一步",
+    "next": "下一步",
+    "getStarted": "开始使用",
+    "finish": "完成",
+    "stepBadge": "{{current}} / {{total}}",
+    "chapterLabel": "章节 {{index}}",
+    "settingsCardTitle": "使用指南与快速教程",
+    "settingsCardSummary": "重温引导流程、分章节教程与 RPE / RIR 速查表",
+    "settingsCardBadge": "6 步",
+    "replayWalkthrough": "重新播放完整引导",
+    "quickJumpTitle": "快速跳转章节",
+    "rpeGuideTitle": "RPE / RIR 速查表",
+    "rpeGuideSubtitle": "主项组必填 RPE，系统据此自动计算 e1RM 与实时加减重建议。",
+    "rpeRows": {
+      "rpe10": {
+        "rpe": "RPE 10",
+        "rir": "0 RIR",
+        "zone": "极限力竭",
+        "desc": "无法再多做一次，适合测试周或冲峰顶组。"
+      },
+      "rpe89": {
+        "rpe": "RPE 8–9",
+        "rir": "1–2 RIR",
+        "zone": "主力增肌/力量区",
+        "desc": "高刺激与可控疲劳的黄金区间，最适合主力顶组与退阶组。"
+      },
+      "rpe7": {
+        "rpe": "RPE 7",
+        "rir": "3 RIR",
+        "zone": "速度 / 技术积累",
+        "desc": "杠铃速度流畅、技术稳定，适合动态努力与容量积累。"
+      },
+      "rpe6": {
+        "rpe": "RPE ≤ 6",
+        "rir": "4+ RIR",
+        "zone": "热身 / 减载恢复",
+        "desc": "热身组（不计入有效组）或减载周，专注技术与恢复。"
+      }
+    },
+    "steps": {
+      "welcome": {
+        "chipLabel": "核心闭环",
+        "title": "欢迎使用 PowerLog",
+        "subtitle": "围绕科学周期、实时 RPE 自调节与复盘同步打造的力量训练指挥中心。",
+        "highlights": [
+          {
+            "title": "三步核心闭环",
+            "description": "挑选或导入训练计划 → 实时记录重量/次数/RPE 并接收自调节建议 → 训练后复盘与云端同步。"
+          },
+          {
+            "title": "离线优先本地 SQLite",
+            "description": "健身房地下室无信号也能秒开记录；所有组次、计划与营养日志均实时保存在本地设备。"
+          },
+          {
+            "title": "PWA 安装提示",
+            "description": "浏览器访问时点击「添加到主屏幕」，即可获得全屏原生体验与组间休息推送提醒。"
+          }
+        ]
+      },
+      "profile": {
+        "chipLabel": "1RM 与 SSOT",
+        "title": "三大项 1RM、体重与 SSOT 档案",
+        "subtitle": "完善基准数据与伤病规则，解锁精准配片换算与双层安全护栏。",
+        "cta": "前往设置",
+        "highlights": [
+          {
+            "title": "自动配片与宏量基准",
+            "description": "填写蹲/推/拉 1RM 与体重即可自动换算计划重量（支持卧推 1.25 kg 微调配片）及营养目标。"
+          },
+          {
+            "title": "SSOT 伤病黑名单护栏",
+            "description": "运动员 SSOT 档案会将伤病禁忌与替代白名单同时注入 AI 教练与本地安全拦截，主动避开高风险动作。"
+          },
+          {
+            "title": "深浅双模与双语切换",
+            "description": "在设置顶部可随时切换浅色极光 / 深色星空 / 跟随系统主题，以及中英文界面。"
+          }
+        ]
+      },
+      "programs": {
+        "chipLabel": "计划与日历",
+        "title": "11 套科学模板与智能日历",
+        "subtitle": "内置循证力量增肌模板，并支持粘贴外部 AI 计划与日历顺延调度。",
+        "cta": "浏览计划库",
+        "highlights": [
+          {
+            "title": "11 套开箱即用科学模板",
+            "description": "涵盖脊柱减压 3 天、减脂保强度 3 天、卧推专项、5/3/1 FSL、RTS 真 DUP、ULPPL 与 Adam 33 周大周期，支持 TM 换算。"
+          },
+          {
+            "title": "外部 AI 计划一键解析",
+            "description": "把 Gemini 或表格生成的自由文本计划直接粘贴进来，自动结构化为周次、训练日、目标 RPE 与组数。"
+          },
+          {
+            "title": "日历休息日与顺延调度",
+            "description": "今日设为休息日或调整某天安排时，支持一键顺延后续训练课次，周期节奏永不打乱。"
+          }
+        ]
+      },
+      "recording": {
+        "chipLabel": "记录与 RPE",
+        "title": "实时训练记录、RPE 与疼痛标记",
+        "subtitle": "结合 RTS 自调节引擎与关节不适保护，让每一组都练在刀刃上。",
+        "highlights": [
+          {
+            "title": "RTS RPE 智能自调节",
+            "description": "自动排除热身组并识别减载周保守策略；主项按 RPE 偏离动态提示加减重，辅助动作优先双进阶加次数。"
+          },
+          {
+            "title": "关节不适 [PAIN] 一键拦截",
+            "description": "任意动作标亮关节不适后，系统立即覆盖加重建议并提示降重减组或切换白名单替代动作。"
+          },
+          {
+            "title": "自动休息计时与杠铃片预览",
+            "description": "勾完一组自动启动组间倒计时（支持推送提醒），点击重量即可展开单边杠铃配片示意图。"
+          }
+        ]
+      },
+      "analytics": {
+        "chipLabel": "营养与分析",
+        "title": "今日营养与训练情报看板",
+        "subtitle": "把饮食恢复与力量趋势放在同一套科学指标体系下追踪。",
+        "cta": "查看分析",
+        "highlights": [
+          {
+            "title": "营养预设与生理底线",
+            "description": "内置食物库与 AI 饮食解析，提供减脂/重组/维持/增肌四档预设，自动监控脂肪生理底线与训练日碳水。"
+          },
+          {
+            "title": "RTS e1RM 与有效组热力",
+            "description": "按 RTS 换算三大项预估 1RM 曲线，统计近 7 天非热身每周肌群有效组（主肌群 1.0 / 协同 0.5）与连续 RPE 区间。"
+          },
+          {
+            "title": "7 日滚动体重趋势",
+            "description": "用 7 日均重平滑日常水分波动，客观对照减脂速率或增肌盈余对三大项表现的影响。"
+          }
+        ]
+      },
+      "aiCloud": {
+        "chipLabel": "AI 与云同步",
+        "title": "AI 教练复盘与云端时光机",
+        "subtitle": "离线规则兜底、SSOT 感知 AI 评估，配合静默云同步守护十年训练档案。",
+        "cta": "配置 AI 与云同步",
+        "highlights": [
+          {
+            "title": "离线规则 + AI 每日/周报复盘",
+            "description": "即使离线也有本地规则总结；联网后 AI 训练后分析与周报会严格遵循你的 SSOT 伤病与周期目标。"
+          },
+          {
+            "title": "Cloudflare 静默同步与时光机",
+            "description": "配置恢复密钥后自动静默同步，R2 云端保留最近 10 份历史快照，随时可跨设备回溯恢复。"
+          },
+          {
+            "title": "Google Sheets 与本地兜底备份",
+            "description": "支持自动同步至 Google 表格留档；每次云端恢复或导入前都会先在本地保存一份安全快照。"
+          }
+        ]
+      }
+    }
+  },
+  "pushNotifications": {
+    "loadFailed": "暂时无法读取推送设置，请稍后重试。"
+  },
+  "formCheck": {
+    "entryTitle": "动作分析与 VBT",
+    "entrySubtitle": "导入训练视频或实时拍摄，分析深蹲/卧推/硬拉深度、杠铃轨迹与速度衰减",
+    "entryButton": "打开动作分析",
+    "menuAction": "动作分析",
+    "title": "动作分析",
+    "webOnlyTitle": "仅支持 Web 版",
+    "webOnlyDesc": "姿态识别与杠铃轨迹分析目前仅在浏览器 PWA 中可用。",
+    "backToWorkout": "返回训练",
+    "calibratePlate": "标定片径",
+    "calibrated": "已标定",
+    "videoMode": "视频回放分析",
+    "cameraMode": "实时摄像头",
+    "saveToCloud": "保存到云端趋势记录",
+    "backfillSet": "回填到第 {{setNumber}} 组",
+    "savedToast": "分析记录已保存并同步至云端"
   }
 }

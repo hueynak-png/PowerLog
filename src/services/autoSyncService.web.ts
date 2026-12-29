@@ -1,5 +1,10 @@
 import { createSnapshotUploadPayload } from './snapshotBackupService';
 import {
+  clearPersistedDeltaState,
+  syncDeltaWithCloud,
+  type DeltaSyncCycleResult,
+} from './deltaSyncService.web';
+import {
   getLocalSyncStatus,
   getSyncStatus,
   isSyncConflictError,
@@ -8,19 +13,83 @@ import {
   updateCloudBackupStatus,
   uploadSnapshot,
 } from './syncService';
-import { subscribeToDatabasePersisted } from '@/src/db/persistenceEvents';
+import type { UploadSnapshotOptions as WebUploadSnapshotOptions } from './syncService.web';
+import {
+  getRegisteredActiveDatabase,
+  subscribeToDatabasePersisted,
+} from '@/src/db/persistenceEvents';
+import { getActiveUserId } from '@/src/lib/storageNamespace';
 
 const UPLOAD_DELAY_MS = 8_000;
 const PENDING_CHECK_MS = 15 * 60_000;
+const ERROR_RETRY_DELAYS_MS = [15_000, 30_000, 60_000] as const;
+
+type SnapshotUploadPayload = Awaited<ReturnType<typeof createSnapshotUploadPayload>>;
+
+export interface FlushAutoSyncOptions {
+  keepalive?: boolean;
+  allowRetryFromError?: boolean;
+}
+
 let uploadTimer: ReturnType<typeof setTimeout> | undefined;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let retryAttempts = 0;
 let pendingCheckTimer: ReturnType<typeof setInterval> | undefined;
 let disposePersistence: (() => void) | undefined;
 let uploadInFlight: Promise<boolean> | undefined;
+let uploadInFlightUserId: string | null | undefined;
 
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 const normalizedHash = (value: string | undefined) => value?.toLowerCase();
 const isBlockedAutoSyncState = (state: ReturnType<typeof getLocalSyncStatus>['state']) =>
   state === 'error' || state === 'unavailable' || state === 'checking' || state === 'initial-backup-required';
+const isConflictOrDivergentState = (status: ReturnType<typeof getLocalSyncStatus>) =>
+  Boolean(status.conflict) ||
+  status.state === 'conflict' ||
+  status.state === 'needs-choice' ||
+  status.state === 'remote-update';
+const isSameUser = (capturedUserId: string | null) => getActiveUserId() === capturedUserId;
+
+const clearRetryTimer = (): void => {
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  }
+};
+
+const resetRetryBackoff = (): void => {
+  clearRetryTimer();
+  retryAttempts = 0;
+};
+
+export const cancelScheduledAutoSync = (): void => {
+  if (uploadTimer) {
+    clearTimeout(uploadTimer);
+    uploadTimer = undefined;
+  }
+  resetRetryBackoff();
+};
+
+const isAuthFailureError = (error: unknown): boolean => {
+  const message = error instanceof Error ? error.message : '';
+  return /\b401\b|unauthori[sz]ed|访问会话无效/i.test(message);
+};
+
+const scheduleErrorRetry = (capturedUserId: string | null): void => {
+  if (isOffline()) return;
+  if (retryAttempts >= ERROR_RETRY_DELAYS_MS.length) return;
+  clearRetryTimer();
+  const delayMs = ERROR_RETRY_DELAYS_MS[retryAttempts];
+  retryAttempts += 1;
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    if (!isSameUser(capturedUserId)) return;
+    if (isOffline()) return;
+    const current = getLocalSyncStatus();
+    if (current.state !== 'error') return;
+    void flushAutoSync({ allowRetryFromError: true });
+  }, delayMs);
+};
 
 const safeSyncError = (error: unknown, fallback: string): string => {
   const message = error instanceof Error ? error.message : '';
@@ -30,14 +99,23 @@ const safeSyncError = (error: unknown, fallback: string): string => {
   return message;
 };
 
-export const checkSyncState = async (): Promise<ReturnType<typeof getLocalSyncStatus>> => {
+const checkSyncStateInternal = async (
+  precomputedPayload?: SnapshotUploadPayload,
+): Promise<{ status: ReturnType<typeof getLocalSyncStatus>; payload: SnapshotUploadPayload | null }> => {
+  const capturedUserId = getActiveUserId();
   if (isOffline()) {
     updateCloudBackupStatus({ pending: true, state: 'offline' });
-    return getLocalSyncStatus();
+    return { status: getLocalSyncStatus(), payload: precomputedPayload ?? null };
   }
   updateCloudBackupStatus({ state: 'checking', lastError: undefined });
   try {
-    const [payload, status] = await Promise.all([createSnapshotUploadPayload(), getSyncStatus()]);
+    const [payload, status] = await Promise.all([
+      precomputedPayload ? Promise.resolve(precomputedPayload) : createSnapshotUploadPayload(),
+      getSyncStatus(),
+    ]);
+    if (!isSameUser(capturedUserId)) {
+      return { status: getLocalSyncStatus(), payload };
+    }
     const remote = status.latestSnapshot;
     const localHash = normalizedHash(payload.meta.sha256)!;
     const remoteHash = normalizedHash(remote?.sha256);
@@ -49,18 +127,36 @@ export const checkSyncState = async (): Promise<ReturnType<typeof getLocalSyncSt
     else if (remoteHash === lastSyncedHash) updateCloudBackupStatus({ ...checked, pending: true, conflict: false, state: 'pending' });
     else if (localHash === lastSyncedHash) updateCloudBackupStatus({ ...checked, pending: false, conflict: false, state: 'remote-update' });
     else updateCloudBackupStatus({ ...checked, pending: false, conflict: true, state: 'conflict' });
+    const nextStatus = getLocalSyncStatus();
+    if (nextStatus.state !== 'pending') {
+      resetRetryBackoff();
+    }
+    return { status: nextStatus, payload };
   } catch (error) {
-    const state = getLocalSyncStatus().state === 'unavailable' ? 'unavailable' : 'error';
     const message = safeSyncError(error, 'Cloud backup check failed');
+    if (!isSameUser(capturedUserId)) throw new Error(message);
+    const state = getLocalSyncStatus().state === 'unavailable' ? 'unavailable' : 'error';
     updateCloudBackupStatus({ state, lastError: message });
     throw new Error(message);
   }
-  return getLocalSyncStatus();
+};
+
+export const checkSyncState = async (
+  precomputedPayload?: SnapshotUploadPayload,
+): Promise<ReturnType<typeof getLocalSyncStatus>> => {
+  resetRetryBackoff();
+  const result = await checkSyncStateInternal(precomputedPayload);
+  return result.status;
 };
 
 export const markSyncDirty = (): void => {
   const current = getLocalSyncStatus();
-  if (current.conflict || current.state === 'needs-choice' || current.state === 'remote-update') return;
+  if (isConflictOrDivergentState(current)) {
+    if (!current.pending) {
+      updateCloudBackupStatus({ pending: true });
+    }
+    return;
+  }
   if (current.state === 'initial-backup-required') {
     updateCloudBackupStatus({ pending: false, conflict: false });
     return;
@@ -75,30 +171,103 @@ export const markSyncDirty = (): void => {
 
 export const scheduleAutoUpload = (): void => {
   if (uploadTimer) clearTimeout(uploadTimer);
-  if (isOffline() || isBlockedAutoSyncState(getLocalSyncStatus().state)) return;
-  uploadTimer = setTimeout(() => { void flushAutoSync(); }, UPLOAD_DELAY_MS);
+  const current = getLocalSyncStatus();
+  if (isOffline() || isBlockedAutoSyncState(current.state) || isConflictOrDivergentState(current)) return;
+  const capturedUserId = getActiveUserId();
+  uploadTimer = setTimeout(() => {
+    uploadTimer = undefined;
+    if (!isSameUser(capturedUserId)) return;
+    void flushAutoSync();
+  }, UPLOAD_DELAY_MS);
 };
 
-export const flushAutoSync = async (): Promise<boolean> => {
-  if (uploadInFlight) return uploadInFlight;
+const uploadAutoSnapshot = (
+  payload: SnapshotUploadPayload,
+  expectedSha256: string,
+  keepalive?: boolean,
+): Promise<RemoteSnapshotMeta> => {
+  const options: WebUploadSnapshotOptions = keepalive
+    ? { expectedSha256, keepalive: true }
+    : { expectedSha256 };
+  return uploadSnapshot(payload.bytes, payload.meta, 'auto', options as never);
+};
+
+const trySyncDeltasBestEffort = async (
+  capturedUserId: string | null,
+): Promise<DeltaSyncCycleResult | null> => {
+  if (typeof getRegisteredActiveDatabase !== 'function') return null;
+  const db = getRegisteredActiveDatabase();
+  if (!db || !isSameUser(capturedUserId) || isOffline()) return null;
+  try {
+    return await syncDeltaWithCloud(db);
+  } catch {
+    return null;
+  }
+};
+
+const tryResolveConflictViaDeltaMerge = async (
+  capturedUserId: string | null,
+  conflictMeta: RemoteSnapshotMeta | null,
+  keepalive?: boolean,
+): Promise<boolean> => {
+  if (keepalive || !conflictMeta?.sha256) return false;
+  const deltaRes = await trySyncDeltasBestEffort(capturedUserId);
+  if (!deltaRes || deltaRes.appliedRemoteOps <= 0 || !isSameUser(capturedUserId)) {
+    return false;
+  }
+  try {
+    const mergedPayload = await createSnapshotUploadPayload();
+    if (!isSameUser(capturedUserId)) return false;
+    await uploadAutoSnapshot(mergedPayload, normalizedHash(conflictMeta.sha256)!, false);
+    resetRetryBackoff();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const flushAutoSync = async (options?: FlushAutoSyncOptions): Promise<boolean> => {
+  const capturedUserId = getActiveUserId();
+  if (uploadInFlight) {
+    if (uploadInFlightUserId === capturedUserId) return uploadInFlight;
+    const staleInFlight = uploadInFlight;
+    await staleInFlight.catch(() => false);
+    if (!isSameUser(capturedUserId)) return false;
+    if (uploadInFlight) {
+      return uploadInFlightUserId === capturedUserId ? uploadInFlight : false;
+    }
+  }
+  if (!isSameUser(capturedUserId)) return false;
   if (uploadTimer) {
     clearTimeout(uploadTimer);
     uploadTimer = undefined;
   }
-  uploadInFlight = (async () => {
+  const inFlight = (async () => {
     if (isOffline()) {
       updateCloudBackupStatus({ pending: true, state: 'offline' });
       return false;
     }
     const currentStatus = getLocalSyncStatus();
-    if (isBlockedAutoSyncState(currentStatus.state)) return false;
-    if (currentStatus.conflict || currentStatus.state === 'needs-choice' || currentStatus.state === 'remote-update') return false;
+    if (isBlockedAutoSyncState(currentStatus.state)) {
+      if (!(options?.allowRetryFromError && currentStatus.state === 'error')) {
+        return false;
+      }
+    }
+    if (isConflictOrDivergentState(currentStatus)) return false;
 
-    if ((currentStatus.state === 'pending' || currentStatus.state === 'offline') && currentStatus.pending && Boolean(currentStatus.lastSyncedSha256)) {
+    const canFastPath =
+      (currentStatus.state === 'pending' ||
+        currentStatus.state === 'offline' ||
+        (options?.allowRetryFromError && currentStatus.state === 'error')) &&
+      currentStatus.pending &&
+      Boolean(currentStatus.lastSyncedSha256);
+
+    if (canFastPath) {
       const lastSyncedHash = normalizedHash(currentStatus.lastSyncedSha256)!;
       let localHash: string | undefined;
       try {
         const payload = await createSnapshotUploadPayload();
+        if (!isSameUser(capturedUserId)) return false;
         localHash = normalizedHash(payload.meta.sha256)!;
         if (localHash === lastSyncedHash) {
           updateCloudBackupStatus({
@@ -108,13 +277,20 @@ export const flushAutoSync = async (): Promise<boolean> => {
             lastSyncedSha256: localHash,
             lastSyncedAt: new Date().toISOString(),
           });
+          resetRetryBackoff();
           return false;
         }
         updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
-        await uploadSnapshot(payload.bytes, payload.meta, 'auto', { expectedSha256: lastSyncedHash });
+        await uploadAutoSnapshot(payload, lastSyncedHash, options?.keepalive);
+        resetRetryBackoff();
+        if (!options?.keepalive) {
+          void trySyncDeltasBestEffort(capturedUserId);
+        }
         return true;
       } catch (error) {
+        if (!isSameUser(capturedUserId)) return false;
         if (isSyncConflictError(error)) {
+          resetRetryBackoff();
           if (error.latestSnapshot?.sha256 && normalizedHash(error.latestSnapshot.sha256) === localHash) {
             updateCloudBackupStatus({
               pending: false,
@@ -127,6 +303,12 @@ export const flushAutoSync = async (): Promise<boolean> => {
             });
             return false;
           }
+          const merged = await tryResolveConflictViaDeltaMerge(
+            capturedUserId,
+            error.latestSnapshot,
+            options?.keepalive,
+          );
+          if (merged) return true;
           updateCloudBackupStatus({
             conflict: true,
             pending: true,
@@ -136,32 +318,73 @@ export const flushAutoSync = async (): Promise<boolean> => {
           });
           return false;
         }
-        updateCloudBackupStatus({ state: 'error', lastError: safeSyncError(error, 'Cloud backup upload failed') });
+        const message = safeSyncError(error, 'Cloud backup upload failed');
+        const nextState = getLocalSyncStatus().state === 'unavailable' ? 'unavailable' : 'error';
+        updateCloudBackupStatus({ state: nextState, lastError: message });
+        if (nextState === 'error' && !isAuthFailureError(error) && !options?.keepalive) {
+          scheduleErrorRetry(capturedUserId);
+        }
         return false;
       }
     }
 
-    let state: ReturnType<typeof getLocalSyncStatus>;
+    let payload: SnapshotUploadPayload;
     try {
-      state = await checkSyncState();
-    } catch {
+      payload = await createSnapshotUploadPayload();
+    } catch (error) {
+      if (!isSameUser(capturedUserId)) return false;
+      const message = safeSyncError(error, 'Cloud backup check failed');
+      updateCloudBackupStatus({ state: 'error', lastError: message });
+      if (!isAuthFailureError(error) && !options?.keepalive) {
+        scheduleErrorRetry(capturedUserId);
+      }
       return false;
     }
+    if (!isSameUser(capturedUserId)) return false;
+
+    let state: ReturnType<typeof getLocalSyncStatus>;
+    try {
+      const checked = await checkSyncStateInternal(payload);
+      state = checked.status;
+    } catch (error) {
+      if (
+        isSameUser(capturedUserId) &&
+        getLocalSyncStatus().state === 'error' &&
+        !isAuthFailureError(error) &&
+        !options?.keepalive
+      ) {
+        scheduleErrorRetry(capturedUserId);
+      }
+      return false;
+    }
+    if (!isSameUser(capturedUserId)) return false;
     if (state.state !== 'pending' || !state.pending || !state.lastCheckAt || state.conflict) return false;
     updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
     try {
-      const payload = await createSnapshotUploadPayload();
       const remote = state.latestSnapshot;
       if (normalizedHash(remote?.sha256) === normalizedHash(payload.meta.sha256)) {
         updateCloudBackupStatus({ pending: false, conflict: false, state: 'synced', lastSyncedSha256: payload.meta.sha256, lastSyncedAt: new Date().toISOString() });
+        resetRetryBackoff();
         return false;
       }
-      const currentStatus = getLocalSyncStatus();
-      const expectedSha256 = normalizedHash(currentStatus.lastSyncedSha256) ?? normalizedHash(currentStatus.latestSnapshot?.sha256) ?? 'none';
-      await uploadSnapshot(payload.bytes, payload.meta, 'auto', { expectedSha256 });
+      const nextStatus = getLocalSyncStatus();
+      const expectedSha256 = normalizedHash(nextStatus.lastSyncedSha256) ?? normalizedHash(nextStatus.latestSnapshot?.sha256) ?? 'none';
+      await uploadAutoSnapshot(payload, expectedSha256, options?.keepalive);
+      resetRetryBackoff();
+      if (!options?.keepalive) {
+        void trySyncDeltasBestEffort(capturedUserId);
+      }
       return true;
     } catch (error) {
+      if (!isSameUser(capturedUserId)) return false;
       if (isSyncConflictError(error)) {
+        resetRetryBackoff();
+        const merged = await tryResolveConflictViaDeltaMerge(
+          capturedUserId,
+          error.latestSnapshot,
+          options?.keepalive,
+        );
+        if (merged) return true;
         updateCloudBackupStatus({
           conflict: true,
           pending: true,
@@ -171,17 +394,37 @@ export const flushAutoSync = async (): Promise<boolean> => {
         });
         return false;
       }
-      updateCloudBackupStatus({ state: 'error', lastError: safeSyncError(error, 'Cloud backup upload failed') });
+      const message = safeSyncError(error, 'Cloud backup upload failed');
+      const nextState = getLocalSyncStatus().state === 'unavailable' ? 'unavailable' : 'error';
+      updateCloudBackupStatus({ state: nextState, lastError: message });
+      if (nextState === 'error' && !isAuthFailureError(error) && !options?.keepalive) {
+        scheduleErrorRetry(capturedUserId);
+      }
       return false;
     }
   })();
-  try { return await uploadInFlight; } finally { uploadInFlight = undefined; }
+  uploadInFlight = inFlight;
+  uploadInFlightUserId = capturedUserId;
+  try {
+    return await inFlight;
+  } finally {
+    if (uploadInFlight === inFlight) {
+      uploadInFlight = undefined;
+      uploadInFlightUserId = undefined;
+    }
+  }
 };
+
+export const resetAutoSyncForUserSwitch = cancelScheduledAutoSync;
 
 export const overwriteCloudWithLocal = async (): Promise<RemoteSnapshotMeta> => {
   const payload = await createSnapshotUploadPayload();
   updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
-  return uploadSnapshot(payload.bytes, payload.meta, 'manual', { force: true });
+  const uploaded = await uploadSnapshot(payload.bytes, payload.meta, 'manual', { force: true });
+  resetRetryBackoff();
+  clearPersistedDeltaState();
+  void trySyncDeltasBestEffort(getActiveUserId());
+  return uploaded;
 };
 
 export const createInitialCloudBackup = async (
@@ -203,7 +446,9 @@ export const createInitialCloudBackup = async (
   updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
   try {
     const payload = await createSnapshotUploadPayload();
-    return await uploadSnapshot(payload.bytes, payload.meta, 'manual', { expectedSha256: 'none' });
+    const uploaded = await uploadSnapshot(payload.bytes, payload.meta, 'manual', { expectedSha256: 'none' });
+    resetRetryBackoff();
+    return uploaded;
   } catch (error) {
     if (isSyncConflictError(error)) {
       updateCloudBackupStatus({
@@ -228,11 +473,14 @@ export const initializeAutoSync = (): (() => void) => {
     .then((state) => { if (state.state === 'pending' && state.pending) void flushAutoSync(); })
     .catch(() => undefined);
   pendingCheckTimer = setInterval(() => { if (getLocalSyncStatus().pending) void flushAutoSync(); }, PENDING_CHECK_MS);
-  const onOnline = () => { void flushAutoSync(); };
+  const onOnline = () => {
+    resetRetryBackoff();
+    void flushAutoSync({ allowRetryFromError: true });
+  };
   const onVisibility = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') void flushAutoSync();
   };
-  const onPageHide = () => { void flushAutoSync(); };
+  const onPageHide = () => { void flushAutoSync({ keepalive: true }); };
   const onBeforeUnload = (event: BeforeUnloadEvent) => {
     const s = getLocalSyncStatus();
     if (s.state === 'uploading' || (s.state === 'pending' && s.pending)) {
@@ -265,9 +513,9 @@ export const initializeAutoSync = (): (() => void) => {
 };
 
 export const disposeAutoSync = (): void => {
-  if (uploadTimer) clearTimeout(uploadTimer);
+  cancelScheduledAutoSync();
   if (pendingCheckTimer) clearInterval(pendingCheckTimer);
-  uploadTimer = undefined; pendingCheckTimer = undefined;
+  pendingCheckTimer = undefined;
   disposePersistence?.(); disposePersistence = undefined;
 };
 

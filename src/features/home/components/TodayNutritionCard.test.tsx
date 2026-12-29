@@ -1,4 +1,5 @@
 import React from 'react';
+import { Image, Platform } from 'react-native';
 import {
   act,
   cleanup,
@@ -22,6 +23,10 @@ import type {
 } from '@/src/domain/types';
 import { upsertNutritionByDate } from '@/src/repositories/nutritionRepository';
 import { isAIConfigured, requestNutritionParse } from '@/src/services/aiService';
+import {
+  compressWebImageFile,
+  ImageCompressionError,
+} from '@/src/lib/imageCompression';
 
 import { TodayNutritionCard } from './TodayNutritionCard';
 import type { TodayNutritionCardProps } from './TodayNutritionCard';
@@ -99,6 +104,18 @@ jest.mock('@/src/services/aiService', () => ({
   requestNutritionParse: jest.fn(),
 }));
 
+jest.mock('@/src/lib/imageCompression', () => {
+  const actual = jest.requireActual(
+    '@/src/lib/imageCompression',
+  ) as typeof import('@/src/lib/imageCompression');
+
+  return {
+    __esModule: true,
+    ...actual,
+    compressWebImageFile: jest.fn(),
+  };
+});
+
 // 手风琴在测试中同步渲染：折叠时不渲染内容，展开时立即渲染。
 jest.mock('@/src/components/ui/AnimatedAccordion', () => {
   const ReactLib = jest.requireActual('react') as typeof import('react');
@@ -140,6 +157,18 @@ const mockedUpsertNutritionByDate =
   upsertNutritionByDate as unknown as MockFn;
 const mockedIsAIConfigured = isAIConfigured as unknown as MockFn;
 const mockedRequestNutritionParse = requestNutritionParse as unknown as MockFn;
+const mockedCompressWebImageFile =
+  compressWebImageFile as unknown as MockFn;
+
+const ORIGINAL_PLATFORM_OS: string = Platform.OS;
+
+const setPlatformOS = (os: string): void => {
+  (Platform as unknown as { OS: string }).OS = os;
+};
+
+const restorePlatformOS = (): void => {
+  setPlatformOS(ORIGINAL_PLATFORM_OS);
+};
 
 const mockDb = { __mock: 'db' } as unknown as PowerLogDatabase;
 
@@ -255,11 +284,13 @@ describe('TodayNutritionCard', () => {
     jest.clearAllMocks();
     mockedIsAIConfigured.mockReturnValue(false);
     mockedRequestNutritionParse.mockReset();
+    mockedCompressWebImageFile.mockReset();
   });
 
   afterEach(() => {
     cleanup();
     jest.useRealTimers();
+    restorePlatformOS();
   });
 
   it('renders the collapsed header with saved totals and the streak badge', async () => {
@@ -548,5 +579,162 @@ describe('TodayNutritionCard', () => {
 
     // 份量翻倍，热量由 200 kcal 变为 400 kcal
     expect(getByText('400 kcal')).toBeTruthy();
+  });
+
+  it('lets web users attach a compressed photo, parse it with image payload, and clears the photo after success', async () => {
+    setPlatformOS('web');
+    mockedIsAIConfigured.mockReturnValue(true);
+
+    const compressedPhoto = {
+      base64: 'ZmFrZS1qcGVnLWJhc2U2NA==',
+      mimeType: 'image/jpeg' as const,
+      previewDataUrl: 'data:image/jpeg;base64,ZmFrZS1qcGVnLWJhc2U2NA==',
+      sizeBytes: 150 * 1024,
+      width: 800,
+      height: 600,
+    };
+
+    mockedCompressWebImageFile.mockResolvedValueOnce(compressedPhoto);
+    mockedRequestNutritionParse.mockResolvedValueOnce({
+      data: {
+        items: [
+          {
+            id: 'ai-photo-chicken-1',
+            foodId: 'ai-photo-chicken',
+            name: '鸡胸肉',
+            foodName: '鸡胸肉',
+            nameZh: '鸡胸肉',
+            nameEn: 'Chicken Breast',
+            grams: 200,
+            amount: 200,
+            amountGrams: 200,
+            weightGrams: 200,
+            unit: 'g',
+            serving: '200g',
+            quantity: 1,
+            calories: 330,
+            kcal: 330,
+            unitCalories: 330,
+            protein: 62,
+            proteinG: 62,
+            unitProtein: 62,
+            carbs: 0,
+            carbsG: 0,
+            unitCarbs: 0,
+            fat: 7,
+            fatG: 7,
+            unitFat: 7,
+            isCustom: true,
+          },
+        ],
+        suggestedTags: ['high_protein'],
+      },
+    });
+
+    const {
+      getByText,
+      getByTestId,
+      queryByText,
+      UNSAFE_getByType,
+      UNSAFE_queryByType,
+    } = await renderCard();
+
+    fireEvent.press(getByText('今日营养'));
+    expect(getByTestId('ai-meal-photo-button')).toBeTruthy();
+
+    const fileInput = UNSAFE_getByType('input' as any);
+    const fakeFile = { name: 'meal.jpg', type: 'image/jpeg', size: 1024 };
+
+    await act(async () => {
+      fireEvent(fileInput, 'change', {
+        target: { files: [fakeFile], value: 'meal.jpg' },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mockedCompressWebImageFile).toHaveBeenCalledWith(fakeFile);
+    expect(getByText('已选 1 张照片')).toBeTruthy();
+    expect(getByText('已压缩 150 KB')).toBeTruthy();
+
+    const thumbnail = UNSAFE_getByType(Image as any);
+    expect(thumbnail.props.source).toEqual({
+      uri: compressedPhoto.previewDataUrl,
+    });
+
+    fireEvent.changeText(getByTestId('ai-meal-parse-input'), '少油');
+    fireEvent.press(getByTestId('ai-meal-parse-button'));
+
+    await waitFor(() => expect(getByText(/识图添加/)).toBeTruthy());
+
+    expect(mockedRequestNutritionParse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: '少油',
+        imageBase64: compressedPhoto.base64,
+        imageMimeType: 'image/jpeg',
+      }),
+    );
+    expect(getByText('鸡胸肉')).toBeTruthy();
+    expect(getByText('330 kcal')).toBeTruthy();
+    expect(getByTestId('ai-meal-undo-button')).toBeTruthy();
+
+    // 解析成功后清空已附加照片
+    expect(queryByText('已选 1 张照片')).toBeNull();
+    expect(queryByText('已压缩 150 KB')).toBeNull();
+    expect(UNSAFE_queryByType(Image as any)).toBeNull();
+  });
+
+  it('shows a friendly 25 MB limit error without crashing or clearing existing foods', async () => {
+    setPlatformOS('web');
+    mockedIsAIConfigured.mockReturnValue(true);
+
+    mockedCompressWebImageFile.mockRejectedValueOnce(
+      new ImageCompressionError(
+        'FILE_TOO_LARGE',
+        '图片文件过大，请选择 25MB 以内的图片',
+      ),
+    );
+
+    const todayEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+    });
+
+    const {
+      getByText,
+      getByTestId,
+      queryByText,
+      UNSAFE_getByType,
+    } = await renderCard({ initialEntry: todayEntry });
+
+    fireEvent.press(getByText('今日营养'));
+
+    expect(getByTestId('ai-meal-photo-button')).toBeTruthy();
+    expect(getByText('鸡胸肉')).toBeTruthy();
+
+    const fileInput = UNSAFE_getByType('input' as any);
+    const fakeFile = {
+      name: 'huge.jpg',
+      type: 'image/jpeg',
+      size: 30 * 1024 * 1024,
+    };
+
+    await act(async () => {
+      fireEvent(fileInput, 'change', {
+        target: { files: [fakeFile], value: 'huge.jpg' },
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(getByText('图片超过 25 MB，请换一张再试。')).toBeTruthy(),
+    );
+
+    // 不崩溃且已有食物保留
+    expect(getByText('今日营养')).toBeTruthy();
+    expect(getByText('鸡胸肉')).toBeTruthy();
+    expect(getByText('200 kcal')).toBeTruthy();
+    expect(queryByText('已选 1 张照片')).toBeNull();
+    expect(queryByText(/已压缩/)).toBeNull();
   });
 });

@@ -71,6 +71,29 @@ export interface SheetsSyncResult {
 }
 
 const SHEETS_BACKUP_PREFS_KEY = 'ironbase-sheets-backup-prefs-v1';
+const SHEETS_KEEPALIVE_MAX_BYTES = 60_000;
+const SHEETS_SYNC_TIMEOUT_MS = 30_000;
+
+export function getUtf8ByteLength(value: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(value).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 export interface SheetsBackupPrefs {
   autoSyncOnWorkoutComplete: boolean;
@@ -344,13 +367,30 @@ export async function syncBackupToGoogleSheets(
   try {
     const payload = await buildSheetsBackupPayload(db);
     const body = JSON.stringify(payload);
-    const response = await fetch('/api/backup/sheets', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-      keepalive: body.length < 55_000,
-    });
+    const canUseKeepalive = getUtf8ByteLength(body) < SHEETS_KEEPALIVE_MAX_BYTES;
+    const controller =
+      !canUseKeepalive && typeof AbortController !== 'undefined'
+        ? new AbortController()
+        : undefined;
+    const timeoutId = controller
+      ? setTimeout(() => controller.abort(), SHEETS_SYNC_TIMEOUT_MS)
+      : undefined;
+
+    let response: Response;
+    try {
+      response = await fetch('/api/backup/sheets', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: canUseKeepalive,
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+    }
 
     const data = (await response.json().catch(() => ({}))) as Partial<SheetsSyncResult> & {
       error?: string;

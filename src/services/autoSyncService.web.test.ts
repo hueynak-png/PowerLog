@@ -37,6 +37,9 @@ jest.mock('./syncService', () => {
 jest.mock('@/src/db/persistenceEvents', () => ({
   subscribeToDatabasePersisted: jest.fn(),
 }));
+jest.mock('@/src/lib/storageNamespace', () => ({
+  getActiveUserId: jest.fn(() => null),
+}));
 
 import {
   checkSyncState,
@@ -55,6 +58,7 @@ const mockGetLatestSnapshotMeta = syncServiceMock.getLatestSnapshotMeta;
 const mockGetSyncStatus = syncServiceMock.getSyncStatus;
 const mockUploadSnapshot = syncServiceMock.uploadSnapshot;
 const mockSubscribeToDatabasePersisted = (jest.requireMock('@/src/db/persistenceEvents') as { subscribeToDatabasePersisted: any }).subscribeToDatabasePersisted;
+const mockGetActiveUserId = (jest.requireMock('@/src/lib/storageNamespace') as { getActiveUserId: any }).getActiveUserId;
 
 const tick = async () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const drainMicrotasks = async (): Promise<void> => {
@@ -72,6 +76,7 @@ describe('web automatic cloud backup', () => {
   const originalDocument = globalThis.document;
 
   beforeEach(() => {
+    mockGetActiveUserId.mockReset().mockImplementation(() => null);
     mockStatus = { state: 'idle' };
     mockCreateSnapshotUploadPayload.mockReset().mockImplementation(async () => localPayload);
     mockGetLatestSnapshotMeta.mockReset();
@@ -334,7 +339,7 @@ describe('web automatic cloud backup', () => {
         localPayload.bytes,
         expect.objectContaining({ sha256: changedHash }),
         'auto',
-        { expectedSha256: initialHash },
+        { expectedSha256: initialHash, keepalive: true },
       );
 
       dispose();
@@ -390,6 +395,199 @@ describe('web automatic cloud backup', () => {
       dispose = undefined;
     } finally {
       dispose?.();
+      disposeAutoSync();
+      jest.useRealTimers();
+    }
+  });
+
+  it('aborts user A in-flight upload after switching to user B without touching user B status', async () => {
+    const initialHash = localPayload.meta.sha256;
+    const changedHash = '1'.repeat(64);
+    let resolvePayload: (payload: typeof localPayload) => void = () => undefined;
+    const pendingPayload = new Promise<typeof localPayload>((resolve) => {
+      resolvePayload = resolve;
+    });
+
+    mockStatus = {
+      state: 'pending',
+      pending: true,
+      conflict: false,
+      latestSnapshot: remoteSnapshot(initialHash),
+      lastSyncedSha256: initialHash,
+      lastSyncedAt: '2026-07-24T00:00:00.000Z',
+    };
+    mockCreateSnapshotUploadPayload.mockImplementation(() => pendingPayload);
+    mockGetActiveUserId.mockReturnValue('user-a');
+
+    const flushPromise = flushAutoSync();
+    expect(mockCreateSnapshotUploadPayload).toHaveBeenCalledTimes(1);
+
+    mockGetActiveUserId.mockReturnValue('user-b');
+    const userBStatus = {
+      state: 'synced' as const,
+      pending: false,
+      conflict: false,
+      latestSnapshot: remoteSnapshot(changedHash),
+      lastSyncedSha256: changedHash,
+      lastSyncedAt: '2026-07-24T01:00:00.000Z',
+    };
+    mockStatus = userBStatus;
+
+    resolvePayload({
+      ...localPayload,
+      meta: { ...localPayload.meta, sha256: changedHash },
+    });
+    await expect(flushPromise).resolves.toBe(false);
+
+    expect(mockUploadSnapshot).not.toHaveBeenCalled();
+    expect(mockStatus).toEqual(userBStatus);
+  });
+
+  it('does not let user A delayed upload timer trigger an upload after switching to user B', async () => {
+    jest.useFakeTimers();
+    try {
+      const initialHash = localPayload.meta.sha256;
+      const userAStatus = {
+        state: 'pending' as const,
+        pending: true,
+        conflict: false,
+        latestSnapshot: remoteSnapshot(initialHash),
+        lastSyncedSha256: initialHash,
+        lastSyncedAt: '2026-07-24T00:00:00.000Z',
+      };
+      mockStatus = userAStatus;
+      mockGetActiveUserId.mockReturnValue('user-a');
+
+      scheduleAutoUpload();
+
+      const userBHash = '3'.repeat(64);
+      const userBStatus = {
+        state: 'pending' as const,
+        pending: true,
+        conflict: false,
+        latestSnapshot: remoteSnapshot(userBHash),
+        lastSyncedSha256: userBHash,
+        lastSyncedAt: '2026-07-24T01:00:00.000Z',
+      };
+      mockStatus = userBStatus;
+      mockGetActiveUserId.mockReturnValue('user-b');
+      mockCreateSnapshotUploadPayload.mockImplementation(async () => ({
+        ...localPayload,
+        meta: { ...localPayload.meta, sha256: '4'.repeat(64) },
+      }));
+
+      jest.advanceTimersByTime(8_000);
+      await drainMicrotasks();
+
+      expect(mockCreateSnapshotUploadPayload).not.toHaveBeenCalled();
+      expect(mockUploadSnapshot).not.toHaveBeenCalled();
+      expect(mockStatus).toEqual(userBStatus);
+    } finally {
+      disposeAutoSync();
+      jest.useRealTimers();
+    }
+  });
+
+  it('builds the snapshot payload only once during a non-fast-path flushAutoSync', async () => {
+    const initialHash = localPayload.meta.sha256;
+    const changedHash = '7'.repeat(64);
+    mockStatus = {
+      state: 'synced',
+      pending: false,
+      conflict: false,
+      latestSnapshot: remoteSnapshot(initialHash),
+      lastSyncedSha256: initialHash,
+      lastSyncedAt: '2026-07-24T00:00:00.000Z',
+    };
+    mockGetSyncStatus.mockImplementation(async () => ({
+      ...emptyCloudStatus(),
+      latestSnapshot: remoteSnapshot(initialHash),
+    }));
+    mockCreateSnapshotUploadPayload.mockImplementation(async () => ({
+      ...localPayload,
+      meta: { ...localPayload.meta, sha256: changedHash },
+    }));
+
+    await expect(flushAutoSync()).resolves.toBe(true);
+
+    expect(mockCreateSnapshotUploadPayload).toHaveBeenCalledTimes(1);
+    expect(mockGetSyncStatus).toHaveBeenCalledTimes(1);
+    expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['conflict', 'needs-choice', 'remote-update'] as const)(
+    'preserves pending:true in markSyncDirty when state is %s without auto-uploading',
+    async (blockedState) => {
+      const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+      mockStatus = {
+        state: blockedState,
+        pending: false,
+        conflict: blockedState === 'conflict',
+      };
+
+      markSyncDirty();
+
+      expect(mockStatus).toMatchObject({
+        state: blockedState,
+        pending: true,
+        conflict: blockedState === 'conflict',
+      });
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+
+      await expect(flushAutoSync()).resolves.toBe(false);
+      expect(mockUploadSnapshot).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retries transient error states with bounded exponential backoff (15s, 30s, 60s, max 3) and resets on recovery', async () => {
+    jest.useFakeTimers();
+    try {
+      const initialHash = localPayload.meta.sha256;
+      const changedHash = '8'.repeat(64);
+      mockStatus = {
+        state: 'pending',
+        pending: true,
+        conflict: false,
+        latestSnapshot: remoteSnapshot(initialHash),
+        lastSyncedSha256: initialHash,
+        lastSyncedAt: '2026-07-24T00:00:00.000Z',
+      };
+      mockCreateSnapshotUploadPayload.mockImplementation(async () => ({
+        ...localPayload,
+        meta: { ...localPayload.meta, sha256: changedHash },
+      }));
+      mockUploadSnapshot.mockRejectedValue(new Error('Temporary network error'));
+
+      // Initial attempt fails -> enters error & schedules 15s retry #1
+      await expect(flushAutoSync()).resolves.toBe(false);
+      expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
+      expect(mockStatus.state).toBe('error');
+
+      // Before 15s: no retry yet
+      jest.advanceTimersByTime(14_999);
+      await drainMicrotasks();
+      expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
+
+      // At 15s: retry #1 fires -> fails -> schedules 30s retry #2
+      jest.advanceTimersByTime(1);
+      await drainMicrotasks();
+      expect(mockUploadSnapshot).toHaveBeenCalledTimes(2);
+
+      // At +30s: retry #2 fires -> fails -> schedules 60s retry #3
+      jest.advanceTimersByTime(30_000);
+      await drainMicrotasks();
+      expect(mockUploadSnapshot).toHaveBeenCalledTimes(3);
+
+      // At +60s: retry #3 fires -> fails -> stops (max 3 retries reached)
+      jest.advanceTimersByTime(60_000);
+      await drainMicrotasks();
+      expect(mockUploadSnapshot).toHaveBeenCalledTimes(4);
+
+      // Advancing further does not trigger retry #4
+      jest.advanceTimersByTime(120_000);
+      await drainMicrotasks();
+      expect(mockUploadSnapshot).toHaveBeenCalledTimes(4);
+    } finally {
       disposeAutoSync();
       jest.useRealTimers();
     }

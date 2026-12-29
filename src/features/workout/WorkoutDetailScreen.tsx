@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '@/src/i18n';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { type Href, useRouter } from 'expo-router';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { GeminiBackdrop, SafeAreaView, ScreenTransition } from '@/src/components/ui';
@@ -13,13 +13,15 @@ import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { CompletionBadge } from '@/src/components/workout/CompletionBadge';
 import { ExerciseCard } from '@/src/components/workout/ExerciseCard';
 import { RpeSelector } from '@/src/components/workout/RpeSelector';
-import { SetInput } from '@/src/components/workout/SetInput';
-import type { WorkoutSet } from '@/src/domain/types';
+import { SetInput, type SetInputPendingUpdates } from '@/src/components/workout/SetInput';
+import type { CyclePhase, SetFormAnalysisRecord, WorkoutSet } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
+import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { formatDateTimeLocale, formatDurationLocale } from '@/src/lib/date';
 import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
-import { updateWorkoutSession } from '@/src/repositories';
+import { getCurrentCycle, getFormAnalysesBySession, getProgramDayContext, updateWorkoutSession } from '@/src/repositories';
+import { normalizeLiftFamily } from '@/src/services/formAnalysis/geometry';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
@@ -31,8 +33,29 @@ type SetField = 'actualWeight' | 'actualReps' | 'actualRpe' | 'completed';
 
 const isMainLiftRole = (role: string): boolean => role === 'competition' || role === 'variation';
 
+const inferDetailLiftFamily = (exercise: {
+  id?: string;
+  liftFamily?: string;
+  nameEn?: string;
+  nameZh?: string;
+}): 'squat' | 'bench' | 'deadlift' | 'generic' => {
+  const direct = normalizeLiftFamily(exercise.liftFamily);
+  if (direct !== 'generic') return direct;
+  const haystack = `${exercise.id ?? ''} ${exercise.nameEn ?? ''} ${exercise.nameZh ?? ''}`.toLowerCase();
+  if (haystack.includes('squat') || haystack.includes('深蹲')) return 'squat';
+  if (haystack.includes('bench') || haystack.includes('卧推')) return 'bench';
+  if (haystack.includes('deadlift') || haystack.includes('硬拉') || haystack.includes('rdl')) return 'deadlift';
+  return 'generic';
+};
+
 const formatValue = (value?: number, unit = ''): string =>
   typeof value === 'number' ? `${value}${unit}` : '—';
+
+const getLatestSetSnapshot = (set: WorkoutSet): WorkoutSet =>
+  useActiveWorkoutStore
+    .getState()
+    .exercises.flatMap((exercise) => exercise.sets)
+    .find((workoutSet) => workoutSet.id === set.id) ?? set;
 
 function ReadOnlySetRow({ set }: { set: WorkoutSet }) {
   const { t } = useTranslation();
@@ -66,22 +89,99 @@ export function WorkoutDetailScreen() {
   const router = useRouter();
   const db = useDatabase();
   const insets = useSafeAreaInsets();
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
+  const horizontalPadding = isDesktop ? spacing.xxl : isTablet ? spacing.xl : spacing.lg;
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const session = useActiveWorkoutStore((state) => state.session);
   const exercises = useActiveWorkoutStore((state) => state.exercises);
+  const patchSession = useActiveWorkoutStore((state) => state.patchSession);
   const addSet = useActiveWorkoutStore((state) => state.addSet);
   const removeExercise = useActiveWorkoutStore((state) => state.removeExercise);
   const removeSet = useActiveWorkoutStore((state) => state.removeSet);
   const updateSet = useActiveWorkoutStore((state) => state.updateSet);
   const completeSet = useActiveWorkoutStore((state) => state.completeSet);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(exercises.map((exercise) => exercise.id)));
+  const previousExerciseIds = useRef(expandedIds);
   const [isEditing, setIsEditing] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
+  const [currentPhase, setCurrentPhase] = useState<CyclePhase | undefined>(undefined);
+  const [formAnalyses, setFormAnalyses] = useState<SetFormAnalysisRecord[]>([]);
+
+  useEffect(() => {
+    const currentIds = exercises.map((exercise) => exercise.id);
+    const addedIds = currentIds.filter((id) => !previousExerciseIds.current.has(id));
+    previousExerciseIds.current = new Set(currentIds);
+    if (addedIds.length > 0) {
+      setExpandedIds((current) => new Set([...current, ...addedIds]));
+    }
+  }, [exercises]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!db || !session?.id) {
+        setFormAnalyses([]);
+        return undefined;
+      }
+      let cancelled = false;
+      getFormAnalysesBySession(db, session.id)
+        .then((records) => {
+          if (!cancelled) {
+            setFormAnalyses(records);
+          }
+        })
+        .catch(() => undefined);
+      return () => {
+        cancelled = true;
+      };
+    }, [db, session?.id]),
+  );
+
+  const analysisBySetId = useMemo(() => {
+    const map = new Map<string, SetFormAnalysisRecord>();
+    for (const record of formAnalyses) {
+      if (record.workoutSetId) {
+        map.set(record.workoutSetId, record);
+      }
+    }
+    return map;
+  }, [formAnalyses]);
+
+  useEffect(() => {
+    if (!db) return;
+    let cancelled = false;
+    const resolvePhase = async () => {
+      if (session?.programDayId) {
+        const dayCtx = await getProgramDayContext(db, session.programDayId).catch(() => null);
+        if (dayCtx && !cancelled) {
+          setCurrentPhase(dayCtx.phase);
+          return;
+        }
+      }
+      const cycle = await getCurrentCycle(db).catch(() => null);
+      if (!cancelled) {
+        setCurrentPhase(cycle?.currentPhase);
+      }
+    };
+    void resolvePhase();
+    return () => {
+      cancelled = true;
+    };
+  }, [db, session?.programDayId]);
+
+  const painExerciseIds = useMemo(
+    () =>
+      exercises
+        .filter((exercise) => exercise.notes?.includes('[PAIN]'))
+        .map((exercise) => exercise.exercise.id),
+    [exercises],
+  );
 
   const summary = calculateWorkoutSummary(
     exercises.map((exercise) => ({ workoutExercise: exercise, exercise: exercise.exercise, sets: exercise.sets })),
     session?.durationSeconds ?? 0,
+    { currentPhase, painExerciseIds },
   );
 
   const showError = (error: unknown) => {
@@ -103,7 +203,8 @@ export function WorkoutDetailScreen() {
     try {
       if (field === 'completed') {
         if (value === true) {
-          if (rpeRequired && typeof set.actualRpe !== 'number') {
+          const effectiveRpe = getLatestSetSnapshot(set).actualRpe;
+          if (rpeRequired && typeof effectiveRpe !== 'number') {
             showAlert(t('workout.rpeRequired'), t('workoutRecording.rpeAlertMainLift'));
             return;
           }
@@ -115,6 +216,34 @@ export function WorkoutDetailScreen() {
       }
 
       await updateSet(db, set.id, { [field as SetField]: value } as Partial<WorkoutSet>);
+    } catch (error) {
+      showError(error);
+    }
+  };
+
+  const handleCommitSetCompletion = async (
+    set: WorkoutSet,
+    nextCompleted: boolean,
+    pendingUpdates: SetInputPendingUpdates,
+    rpeRequired: boolean,
+  ) => {
+    if (!db) return;
+
+    try {
+      const latestSet = getLatestSetSnapshot(set);
+
+      if (nextCompleted === true) {
+        const effectiveRpe = 'actualRpe' in pendingUpdates ? pendingUpdates.actualRpe : latestSet.actualRpe;
+        if (rpeRequired && typeof effectiveRpe !== 'number') {
+          if (Object.keys(pendingUpdates).length > 0) {
+            await updateSet(db, set.id, pendingUpdates as Partial<WorkoutSet>);
+          }
+          showAlert(t('workout.rpeRequired'), t('workoutRecording.rpeAlertMainLift'));
+          return;
+        }
+      }
+
+      await updateSet(db, set.id, { ...pendingUpdates, completed: nextCompleted } as Partial<WorkoutSet>);
     } catch (error) {
       showError(error);
     }
@@ -190,7 +319,18 @@ export function WorkoutDetailScreen() {
     <GeminiBackdrop>
       <ScreenTransition variant="push">
         <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
-        <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + spacing.sm }]} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          contentContainerStyle={[
+            styles.content,
+            {
+              paddingHorizontal: horizontalPadding,
+              paddingTop: insets.top + spacing.sm,
+              paddingBottom: Math.max(insets.bottom, spacing.xl) + spacing.lg,
+            },
+          ]}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={[styles.innerContent, isWideLayout && styles.contentWide]}>
           <Pressable onPress={() => router.back()} style={styles.backBtn}>
             <Text style={styles.backBtnText}>{`‹ ${t('common.back')}`}</Text>
           </Pressable>
@@ -213,11 +353,12 @@ export function WorkoutDetailScreen() {
               variant={isEditing ? 'primary' : 'secondary'}
               onPress={async () => {
                 if (isEditing && db && session) {
+                  const totals = { completionRate: summary.completionRate, totalVolume: summary.totalVolume };
                   try {
-                    await updateWorkoutSession(db, session.id, {
-                      completionRate: summary.completionRate,
-                      totalVolume: summary.totalVolume,
-                    });
+                    await updateWorkoutSession(db, session.id, totals);
+                    if (useActiveWorkoutStore.getState().session?.id === session.id) {
+                      patchSession(totals);
+                    }
                   } catch (error) {
                     showError(error);
                     return;
@@ -299,6 +440,7 @@ export function WorkoutDetailScreen() {
                                 isWarmup={set.isWarmup}
                                 rpeRequired={rpeRequired}
                                 onUpdate={(field, value) => void handleSetUpdate(set, field, value, rpeRequired)}
+                                onCommitCompletion={(nextCompleted, pendingUpdates) => void handleCommitSetCompletion(set, nextCompleted, pendingUpdates, rpeRequired)}
                               />
                             </View>
                             <Pressable
@@ -329,12 +471,85 @@ export function WorkoutDetailScreen() {
                   ) : (
                     <>
                       {workoutExercise.notes ? <Text style={styles.notes}>{t('common.notes')}: {workoutExercise.notes}</Text> : null}
-                      {workoutExercise.sets.map((set) => (
-                        <View key={set.id}>
-                          <ReadOnlySetRow set={set} />
-                          {set.notes ? <Text style={styles.setNotes}>{t('workoutDetail.setNote')} {set.notes}</Text> : null}
-                        </View>
-                      ))}
+                      {workoutExercise.sets.map((set) => {
+                        const linkedVbt = analysisBySetId.get(set.id);
+                        const inferredFamily = inferDetailLiftFamily(workoutExercise.exercise);
+                        const vbtSummaryParts: string[] = [];
+                        if (linkedVbt) {
+                          if (linkedVbt.firstRepMcvMs != null && linkedVbt.lastRepMcvMs != null) {
+                            vbtSummaryParts.push(
+                              `⚡ VBT ${linkedVbt.firstRepMcvMs.toFixed(2)}→${linkedVbt.lastRepMcvMs.toFixed(2)} m/s`,
+                            );
+                          } else {
+                            vbtSummaryParts.push(
+                              isZh ? `⚡ VBT ${linkedVbt.repCount} 次` : `⚡ VBT ${linkedVbt.repCount} reps`,
+                            );
+                          }
+                          if (linkedVbt.velocityLossPct != null) {
+                            vbtSummaryParts.push(
+                              isZh
+                                ? `掉速 ${Math.round(linkedVbt.velocityLossPct)}%`
+                                : `VL ${Math.round(linkedVbt.velocityLossPct)}%`,
+                            );
+                          }
+                          if (linkedVbt.suggestedRpe != null) {
+                            vbtSummaryParts.push(`RPE ${linkedVbt.suggestedRpe}`);
+                          }
+                        }
+                        const showVbtRow =
+                          Boolean(linkedVbt) ||
+                          (Platform.OS === 'web' && Boolean(session) && !set.isWarmup);
+
+                        return (
+                          <View key={set.id}>
+                            <ReadOnlySetRow set={set} />
+                            {showVbtRow ? (
+                              <View style={styles.vbtMetaRow}>
+                                {linkedVbt ? (
+                                  <View style={styles.vbtBadge}>
+                                    <Text style={styles.vbtBadgeText} numberOfLines={1}>
+                                      {vbtSummaryParts.join(' · ')}
+                                    </Text>
+                                  </View>
+                                ) : (
+                                  <View />
+                                )}
+                                {Platform.OS === 'web' && session && !set.isWarmup ? (
+                                  <Pressable
+                                    onPress={() => {
+                                      const weightParam = set.actualWeight ?? set.plannedWeight ?? '';
+                                      router.push(
+                                        `/form-check?sessionId=${session.id}&workoutExerciseId=${workoutExercise.id}&setId=${set.id}&setNumber=${set.setNumber}&exerciseId=${workoutExercise.exerciseId}&liftFamily=${inferredFamily}&nameEn=${encodeURIComponent(workoutExercise.exercise.nameEn)}&nameZh=${encodeURIComponent(workoutExercise.exercise.nameZh)}&weight=${weightParam}` as Href,
+                                      );
+                                    }}
+                                    accessibilityRole="button"
+                                    style={[
+                                      styles.vbtLinkBtn,
+                                      linkedVbt && styles.vbtLinkBtnActive,
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.vbtLinkText,
+                                        linkedVbt && styles.vbtLinkTextActive,
+                                      ]}
+                                    >
+                                      {linkedVbt
+                                        ? isZh
+                                          ? '📹 重测'
+                                          : '📹 Re-check'
+                                        : isZh
+                                          ? '📹 关联测速'
+                                          : '📹 Link VBT'}
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                            ) : null}
+                            {set.notes ? <Text style={styles.setNotes}>{t('workoutDetail.setNote')} {set.notes}</Text> : null}
+                          </View>
+                        );
+                      })}
                     </>
                   )}
                 </ExerciseCard>
@@ -357,10 +572,12 @@ export function WorkoutDetailScreen() {
 
           <Button title={t('workout.viewSummary')} variant="secondary" onPress={() => session && router.push(`/workout/${session.id}/summary` as Href)} />
           <Button title={t('common.done')} onPress={() => router.replace('/(tabs)/calendar')} />
+          </View>
         </ScrollView>
         {isEditing ? (
           <ExercisePickerModal
             visible={showPicker}
+            // The picker calls onSelect after saving; the exercise-list effect expands the new row.
             onSelect={() => setShowPicker(false)}
             onClose={() => setShowPicker(false)}
           />
@@ -374,7 +591,9 @@ export function WorkoutDetailScreen() {
 function createStyles(theme: ColorPalette) {
   return StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: 'transparent' },
-    content: { padding: spacing.lg, paddingBottom: spacing.dockBottomInset, gap: spacing.md },
+    content: { paddingVertical: spacing.lg },
+    innerContent: { gap: spacing.md },
+    contentWide: { maxWidth: 860, width: '100%', alignSelf: 'center' },
     backBtn: { alignSelf: 'flex-start', paddingVertical: spacing.sm },
     backBtnText: { ...typography.callout, color: theme.primary, fontWeight: '600' },
     hero: { paddingTop: spacing.xs, paddingBottom: spacing.sm },
@@ -392,9 +611,54 @@ function createStyles(theme: ColorPalette) {
     plannedValue: { ...typography.caption, color: theme.textTertiary, marginTop: 2 },
     notes: { ...typography.callout, color: theme.textPrimary, lineHeight: 20 },
     setNotes: { ...typography.caption, color: theme.textSecondary, lineHeight: 18, paddingBottom: spacing.xs, paddingLeft: spacing.xl },
+    vbtMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.xs,
+      paddingLeft: spacing.xl,
+      paddingTop: 4,
+      paddingBottom: 4,
+    },
+    vbtBadge: {
+      flexShrink: 1,
+      backgroundColor: theme.primarySoft,
+      borderColor: theme.primaryBorder,
+      borderWidth: 1,
+      borderRadius: radius.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 2,
+    },
+    vbtBadgeText: {
+      ...typography.caption,
+      color: theme.primary,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+    },
+    vbtLinkBtn: {
+      borderRadius: radius.sm,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      backgroundColor: theme.surfaceMuted,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 3,
+    },
+    vbtLinkBtnActive: {
+      borderColor: theme.primaryBorder,
+      backgroundColor: theme.primarySoft,
+    },
+    vbtLinkText: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '600',
+    },
+    vbtLinkTextActive: {
+      color: theme.primary,
+      fontWeight: '700',
+    },
     empty: { ...typography.callout, color: theme.textSecondary, lineHeight: 20 },
     // Edit mode styles
-    deleteExerciseBtn: { alignSelf: 'flex-start', marginBottom: spacing.sm, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radius.full, backgroundColor: theme.dangerSoft },
+    deleteExerciseBtn: { alignSelf: 'flex-start', marginBottom: spacing.sm, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radius.sm, backgroundColor: theme.dangerSoft },
     deleteExerciseText: { ...typography.footnote, color: theme.danger, fontWeight: '700' },
     editSetBlock: { marginBottom: spacing.sm },
     editSetRow: { flexDirection: 'row', alignItems: 'center' },

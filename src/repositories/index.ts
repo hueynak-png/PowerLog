@@ -1,6 +1,7 @@
 export * from './analyticsRepository';
 export * from './bodyweightRepository';
 export * from './exerciseRepository';
+export * from './formAnalysisRepository';
 export * from './maxRepository';
 export * from './nutritionRepository';
 export * from './profileRepository';

@@ -22,5 +22,23 @@ export const subscribeToPwaUpdates = (listener: UpdateListener): (() => void) =>
 };
 
 export const reloadForPwaUpdate = () => {
-  if (Platform.OS === 'web' && typeof window !== 'undefined') window.location.reload();
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+
+  let dispatched = false;
+  try {
+    window.dispatchEvent(new CustomEvent('powerlog:apply-update'));
+    dispatched = true;
+  } catch {
+    dispatched = false;
+  }
+
+  if (!dispatched) {
+    window.location.reload();
+    return;
+  }
+
+  // Fallback reload if no waiting SW controllerchange fires within 600ms
+  setTimeout(() => {
+    window.location.reload();
+  }, 600);
 };

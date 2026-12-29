@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnimatedSheet, Button, NumberField } from '@/src/components/ui';
 import type { Profile } from '@/src/domain/types';
 import {
   calculateProteinPerKg,
+  resolveFullMacroTargets,
   resolveNutritionTargets,
+  type NutritionGoal,
 } from '@/src/lib/nutrition';
 import {
   triggerHapticSelection,
@@ -30,6 +33,18 @@ export interface NutritionTargetSheetProps {
 }
 
 type TargetMode = 'auto' | 'custom';
+
+const GOAL_OPTIONS: ReadonlyArray<{
+  key: NutritionGoal;
+  i18nKey: string;
+  zhFallback: string;
+  enFallback: string;
+}> = [
+  { key: 'cut', i18nKey: 'nutrition.goalCut', zhFallback: '减脂', enFallback: 'Cut' },
+  { key: 'recomp', i18nKey: 'nutrition.goalRecomp', zhFallback: '重组', enFallback: 'Recomp' },
+  { key: 'maintain', i18nKey: 'nutrition.goalMaintain', zhFallback: '维持', enFallback: 'Maintain' },
+  { key: 'bulk', i18nKey: 'nutrition.goalBulk', zhFallback: '增肌', enFallback: 'Bulk' },
+];
 
 const PROTEIN_MIN = 40;
 const PROTEIN_MAX = 400;
@@ -59,6 +74,7 @@ export function NutritionTargetSheet({
   onClose,
 }: NutritionTargetSheetProps) {
   const colors = useThemeColors();
+  const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
@@ -68,6 +84,7 @@ export function NutritionTargetSheet({
   const profileCalories = profile?.calorieTarget;
 
   const [mode, setMode] = useState<TargetMode>('auto');
+  const [selectedGoal, setSelectedGoal] = useState<NutritionGoal | null>(null);
   const [proteinValue, setProteinValue] = useState<number | null>(null);
   const [calorieValue, setCalorieValue] = useState<number | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -86,6 +103,7 @@ export function NutritionTargetSheet({
       isPositiveFinite(profileProtein) || isPositiveFinite(profileCalories);
 
     setMode(hasCustomTargets ? 'custom' : 'auto');
+    setSelectedGoal(null);
     setProteinValue(resolved.proteinTarget);
     setCalorieValue(resolved.calorieTarget);
     setError(null);
@@ -114,14 +132,55 @@ export function NutritionTargetSheet({
     [proteinValue, bodyweight],
   );
 
+  const macroPreview = useMemo(() => {
+    if (mode === 'auto') {
+      return resolveFullMacroTargets(null, latestBodyweightKg);
+    }
+    const activeProtein = isPositiveFinite(proteinValue)
+      ? proteinValue
+      : autoTargets.proteinTarget;
+    const activeCalories = isPositiveFinite(calorieValue)
+      ? calorieValue
+      : autoTargets.calorieTarget;
+    return resolveFullMacroTargets(
+      { proteinTargetGrams: activeProtein, calorieTarget: activeCalories },
+      latestBodyweightKg,
+      selectedGoal ?? undefined,
+    );
+  }, [
+    autoTargets.calorieTarget,
+    autoTargets.proteinTarget,
+    calorieValue,
+    latestBodyweightKg,
+    mode,
+    proteinValue,
+    selectedGoal,
+  ]);
+
   const handleSelectMode = useCallback(
     (next: TargetMode) => {
       if (next === mode) return;
       triggerHapticSelection();
       setMode(next);
+      if (next === 'auto') {
+        setSelectedGoal(null);
+      }
       setError(null);
     },
     [mode],
+  );
+
+  const handleSelectGoal = useCallback(
+    (goal: NutritionGoal) => {
+      triggerHapticSelection();
+      const targets = resolveFullMacroTargets(null, latestBodyweightKg, goal);
+      setSelectedGoal(goal);
+      setMode('custom');
+      setProteinValue(targets.proteinTarget);
+      setCalorieValue(targets.calorieTarget);
+      setError(null);
+    },
+    [latestBodyweightKg],
   );
 
   const handleSave = useCallback(async () => {
@@ -230,6 +289,40 @@ export function NutritionTargetSheet({
           })}
         </View>
 
+        <View style={styles.goalRow}>
+          {GOAL_OPTIONS.map((option) => {
+            const active = selectedGoal === option.key && mode === 'custom';
+            const label = t(option.i18nKey, {
+              defaultValue: isZh ? option.zhFallback : option.enFallback,
+            });
+            return (
+              <Pressable
+                key={option.key}
+                onPress={() => handleSelectGoal(option.key)}
+                style={({ pressed }) => [
+                  styles.goalPill,
+                  active && styles.goalPillActive,
+                  pressed && styles.segmentPressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={label}
+                accessibilityState={{ selected: active }}
+                testID={`nutrition-goal-${option.key}`}
+              >
+                <Text
+                  style={[
+                    styles.goalPillText,
+                    active && styles.goalPillTextActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
         {mode === 'auto' ? (
           <View
             style={styles.infoCard}
@@ -247,7 +340,10 @@ export function NutritionTargetSheet({
             <NumberField
               label={isZh ? '每日蛋白目标' : 'Daily protein target'}
               value={proteinValue}
-              onChangeValue={setProteinValue}
+              onChangeValue={(next) => {
+                setSelectedGoal(null);
+                setProteinValue(next);
+              }}
               step={5}
               min={PROTEIN_MIN}
               max={PROTEIN_MAX}
@@ -268,7 +364,10 @@ export function NutritionTargetSheet({
             <NumberField
               label={isZh ? '每日热量目标' : 'Daily calorie target'}
               value={calorieValue}
-              onChangeValue={setCalorieValue}
+              onChangeValue={(next) => {
+                setSelectedGoal(null);
+                setCalorieValue(next);
+              }}
               step={50}
               min={CALORIE_MIN}
               max={CALORIE_MAX}
@@ -277,6 +376,30 @@ export function NutritionTargetSheet({
             />
           </View>
         )}
+
+        <View style={styles.macroPreviewCard}>
+          <View style={styles.macroPreviewItem}>
+            <Text style={styles.macroPreviewLabel} numberOfLines={1}>
+              {t('nutrition.fatFloorLabel', {
+                defaultValue: isZh ? '脂肪生理底线' : 'Fat Floor',
+              })}
+            </Text>
+            <Text style={styles.macroPreviewValue}>
+              {`≥ ${macroPreview.fatFloorGrams}g`}
+            </Text>
+          </View>
+          <View style={styles.macroPreviewDivider} />
+          <View style={styles.macroPreviewItem}>
+            <Text style={styles.macroPreviewLabel} numberOfLines={1}>
+              {t('nutrition.carbTargetLabel', {
+                defaultValue: isZh ? '建议训练碳水' : 'Training Carbs',
+              })}
+            </Text>
+            <Text style={styles.macroPreviewValue}>
+              {`${macroPreview.carbTargetGrams}g`}
+            </Text>
+          </View>
+        </View>
 
         {error !== null && (
           <View
@@ -334,7 +457,7 @@ const createStyles = (colors: ColorPalette) =>
     segmentRow: {
       flexDirection: 'row',
       backgroundColor: colors.surfaceMuted,
-      borderRadius: radius.full,
+      borderRadius: radius.md,
       padding: 4,
       borderWidth: 1,
       borderColor: colors.borderLight,
@@ -343,7 +466,7 @@ const createStyles = (colors: ColorPalette) =>
     segment: {
       flex: 1,
       minHeight: 44,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
       paddingHorizontal: spacing.md,
@@ -366,7 +489,7 @@ const createStyles = (colors: ColorPalette) =>
     },
     infoCard: {
       backgroundColor: colors.surfaceSecondary,
-      borderRadius: radius.well,
+      borderRadius: radius.md,
       borderWidth: 1,
       borderColor: colors.borderLight,
       padding: spacing.lg,
@@ -404,5 +527,66 @@ const createStyles = (colors: ColorPalette) =>
       ...typography.footnote,
       color: colors.danger,
       fontWeight: '600',
+    },
+    goalRow: {
+      flexDirection: 'row',
+      gap: spacing.xs + 2,
+      marginBottom: spacing.md,
+    },
+    goalPill: {
+      flex: 1,
+      minHeight: 34,
+      borderRadius: radius.sm,
+      borderWidth: 1,
+      borderColor: colors.borderLight,
+      backgroundColor: colors.surfaceMuted,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: spacing.xs,
+    },
+    goalPillActive: {
+      backgroundColor: colors.primarySoft,
+      borderColor: colors.primaryBorder,
+    },
+    goalPillText: {
+      ...typography.caption,
+      fontWeight: '700',
+      color: colors.textSecondary,
+    },
+    goalPillTextActive: {
+      color: colors.primary,
+    },
+    macroPreviewCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: colors.surfaceSecondary,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: colors.borderLight,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm + 2,
+      marginBottom: spacing.lg,
+    },
+    macroPreviewItem: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    macroPreviewDivider: {
+      width: StyleSheet.hairlineWidth,
+      height: 28,
+      backgroundColor: colors.divider,
+      marginHorizontal: spacing.md,
+    },
+    macroPreviewLabel: {
+      ...typography.caption,
+      color: colors.textSecondary,
+      fontWeight: '600',
+    },
+    macroPreviewValue: {
+      ...typography.subhead,
+      color: colors.textPrimary,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
     },
   });

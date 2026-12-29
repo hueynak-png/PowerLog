@@ -3,6 +3,11 @@
 import { describe, expect, it } from '@jest/globals';
 
 import app, { type Env } from '../../backend/src/index';
+import {
+  parseAllowedEmails,
+  verifyCloudflareAccessRequest,
+} from '../../backend/src/lib/cloudflareAccess';
+import { createGeminiProvider } from '../../backend/src/services/gemini';
 import type { PlannedSet } from '../../src/domain/types';
 import { calculateE1rmBrzycki } from '../../src/lib/e1rm';
 import {
@@ -140,5 +145,202 @@ describe('fatigue adjustment hardening', () => {
 
     expect(summary).toContain('0.0%');
     expect(summary).not.toContain('+0.0%');
+  });
+});
+
+describe('P1-8 /api/* CSRF protection middleware', () => {
+  it('blocks POST /api/auth/logout with Sec-Fetch-Site: cross-site', async () => {
+    const response = await app.request(
+      '/api/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          'Sec-Fetch-Site': 'cross-site',
+          'Content-Type': 'application/json',
+        },
+      },
+      envWithToken(TEST_TOKEN),
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  it('blocks POST /api/auth/logout in production from a non-allowlisted Origin', async () => {
+    const response = await app.request(
+      '/api/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          Origin: 'https://evil.example',
+          'Content-Type': 'application/json',
+        },
+      },
+      envWithToken(TEST_TOKEN, {
+        ENVIRONMENT: 'production',
+        ALLOWED_ORIGIN: 'https://ironbase.app',
+      }),
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  it('blocks POST /api/auth/logout with cross-site simple form text/plain', async () => {
+    const response = await app.request(
+      '/api/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain',
+        },
+      },
+      envWithToken(TEST_TOKEN),
+    );
+
+    expect(response.status).toBe(415);
+  });
+
+  it('allows same-origin JSON POST /api/auth/logout with same-origin fetch metadata', async () => {
+    const response = await app.request(
+      '/api/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          Origin: 'http://localhost',
+          'Content-Type': 'application/json',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+      },
+      envWithToken(TEST_TOKEN, {
+        ENVIRONMENT: 'production',
+        ALLOWED_ORIGIN: 'https://ironbase.app',
+      }),
+    );
+
+    expect(response.status).not.toBe(403);
+    expect(response.status).not.toBe(415);
+  });
+});
+
+describe('P0-4 backend security and AI fallback hardening', () => {
+  it('fails closed when CF_ACCESS_ALLOWED_EMAIL is unset', async () => {
+    expect(parseAllowedEmails(undefined)).toEqual([]);
+    expect(parseAllowedEmails('   ')).toEqual([]);
+
+    const result = await verifyCloudflareAccessRequest(
+      new Request('https://ironbase.rackhex.com/api/auth/session'),
+      {
+        ENVIRONMENT: 'production',
+        CF_ACCESS_TEAM_DOMAIN: 'https://example.cloudflareaccess.com',
+        CF_ACCESS_AUD: 'aud-123',
+        CF_ACCESS_ALLOWED_EMAIL: undefined,
+      },
+    );
+
+    expect(result).toEqual({ authenticated: false, reason: 'not_configured' });
+  });
+
+  it('adds Cache-Control: no-store and X-Content-Type-Options: nosniff on legacy /ai/* routes', async () => {
+    const response = await requestAi(`Bearer ${TEST_TOKEN}`, TEST_TOKEN, '{bad-json');
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  });
+
+  it('falls back to secondary Gemini model when primary model throws AbortError or 504', async () => {
+    const originalFetch = global.fetch;
+    let callCount = 0;
+
+    global.fetch = (async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (callCount === 2) {
+        return new Response('Gateway Timeout', { status: 504 });
+      }
+      return new Response(
+        JSON.stringify({
+          modelVersion: 'gemini-fallback-ok',
+          candidates: [{ content: { parts: [{ text: '{"ok":true}' }] }, finishReason: 'STOP' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const provider = createGeminiProvider('test-key', {
+        model: 'primary-model',
+        fallbackModels: ['secondary-model', 'tertiary-model'],
+        timeoutMs: 5_000,
+        totalTimeoutMs: 20_000,
+      });
+
+      const result = await provider.chat([{ role: 'user', content: 'hi' }]);
+      expect(callCount).toBe(3);
+      expect(result.model).toBe('gemini-fallback-ok');
+      expect(result.content).toBe('{"ok":true}');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('streams SSE chunks and final parsed result when ?stream=1 is requested on /ai/*', async () => {
+    const originalFetch = global.fetch;
+    const encoder = new TextEncoder();
+
+    global.fetch = (async () => {
+      const sseBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              'data: {"modelVersion":"gemini-stream-test","candidates":[{"content":{"parts":[{"text":"{\\"headline\\":\\"Great"}]}}]}\n\n',
+            ),
+          );
+          controller.enqueue(
+            encoder.encode(
+              'data: {"modelVersion":"gemini-stream-test","candidates":[{"content":{"parts":[{"text":" session\\",\\"highlights\\":[\\"Solid\\"],\\"observations\\":[],\\"nextSessionTip\\":\\"Rest\\"}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":12,"totalTokenCount":22}}\n\n',
+            ),
+          );
+          controller.close();
+        },
+      });
+      return new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const response = await app.request(
+        '/ai/session-summary?stream=1',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+            Authorization: `Bearer ${TEST_TOKEN}`,
+          },
+          body: JSON.stringify({
+            exercises: [],
+            durationSeconds: 1800,
+            totalVolume: 5000,
+            completionRate: 100,
+          }),
+        },
+        envWithToken(TEST_TOKEN, { GEMINI_API_KEY: 'test-gemini-key' }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      const text = await response.text();
+      expect(text).toContain('event: status');
+      expect(text).toContain('event: chunk');
+      expect(text).toContain('event: result');
+      expect(text).toContain('Great session');
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

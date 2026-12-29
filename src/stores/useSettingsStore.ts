@@ -2,7 +2,7 @@ import type { PowerLogDatabase as SQLiteDatabase } from '@/src/db/types';
 import { create } from 'zustand';
 
 import type { LiftType, Max, Profile } from '@/src/domain/types';
-import { createDefaultProfile, getMaxes, getProfile, updateProfile as saveProfile, upsertMax } from '@/src/repositories';
+import { createDefaultProfile, deleteMaxByLiftType, getMaxes, getProfile, updateProfile as saveProfile, upsertMax } from '@/src/repositories';
 
 interface SettingsState {
   profile: Profile | null;
@@ -10,6 +10,7 @@ interface SettingsState {
   isLoaded: boolean;
   loadSettings: (db: SQLiteDatabase) => Promise<void>;
   updateMax: (db: SQLiteDatabase, liftType: LiftType, oneRm: number) => Promise<void>;
+  clearMax: (db: SQLiteDatabase, liftType: LiftType) => Promise<void>;
   updateProfile: (db: SQLiteDatabase, updates: Partial<Profile>) => Promise<Profile>;
   getMaxForLift: (liftType: LiftType) => Max | null;
 }
@@ -40,6 +41,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
     set((state) => ({
       maxes: [savedMax, ...state.maxes.filter((max) => max.id !== savedMax.id)],
+    }));
+  },
+
+  clearMax: async (db, liftType) => {
+    await deleteMaxByLiftType(db, liftType);
+    set((state) => ({
+      maxes: state.maxes.filter((max) => max.liftType !== liftType),
     }));
   },
 

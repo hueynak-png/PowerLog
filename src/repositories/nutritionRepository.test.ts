@@ -201,7 +201,7 @@ describe('nutritionRepository v15 -> v16 migration', () => {
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
     expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(17);
+    expect(CURRENT_SCHEMA_VERSION).toBe(19);
 
     const legacy = await getNutritionByDate(db, '2026-01-05');
     expect(legacy).not.toBeNull();
@@ -550,5 +550,136 @@ describe('nutritionRepository presets', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('nutritionRepository P1-7 regressions', () => {
+  it('keeps exactly one row per date when upsertNutritionByDate is called 3 times concurrently and persists the last write', async () => {
+    const db = await createFreshDatabase();
+    const date = '2026-05-01';
+
+    const results = await Promise.all([
+      upsertNutritionByDate(db, {
+        date,
+        statusTags: ['first'],
+        notes: 'first concurrent write',
+        foodItems: [makeCatalogFood(1)],
+        updatedAt: '2026-05-01T08:00:00.000Z',
+      }),
+      upsertNutritionByDate(db, {
+        date,
+        statusTags: ['second'],
+        notes: 'second concurrent write',
+        foodItems: [makeCatalogFood(2)],
+        updatedAt: '2026-05-01T09:00:00.000Z',
+      }),
+      upsertNutritionByDate(db, {
+        date,
+        statusTags: ['third'],
+        notes: 'third concurrent write',
+        foodItems: [customWrap],
+        updatedAt: '2026-05-01T10:00:00.000Z',
+      }),
+    ]);
+
+    expect(results).toHaveLength(3);
+
+    const rows = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM nutrition_entries WHERE date = ?',
+      [date],
+    );
+    expect(rows).toHaveLength(1);
+
+    const countRow = await db.getFirstAsync<{ count: number }>(
+      'SELECT COUNT(*) AS count FROM nutrition_entries WHERE date = ?',
+      [date],
+    );
+    expect(countRow?.count).toBe(1);
+
+    // Every serialized writer converged on the same single row.
+    expect(results.every((entry) => entry.id === rows[0].id)).toBe(true);
+
+    const finalEntry = await getNutritionByDate(db, date);
+    expect(finalEntry?.id).toBe(results[2].id);
+    expect(finalEntry?.id).toBe(rows[0].id);
+    expect(finalEntry?.date).toBe(date);
+    expect(finalEntry?.statusTags).toEqual(['third']);
+    expect(finalEntry?.notes).toBe('third concurrent write');
+    expect(finalEntry?.foodItems).toEqual([customWrap]);
+    expect(finalEntry?.totalCalories).toBe(420);
+    expect(finalEntry?.totalProtein).toBe(28);
+    expect(finalEntry?.totalCarbs).toBe(38);
+    expect(finalEntry?.totalFat).toBe(14);
+    expect(finalEntry?.updatedAt).toBe('2026-05-01T10:00:00.000Z');
+  });
+
+  it('returns a single latest entry per date from getRecentNutrition when legacy duplicate rows exist, and cleans them up on the next upsert', async () => {
+    const db = await createFreshDatabase();
+    const date = '2026-05-02';
+
+    const older = await addNutritionEntry(db, {
+      date,
+      statusTags: ['older'],
+      notes: 'legacy older duplicate',
+      foodItems: [makeCatalogFood(1)],
+      updatedAt: '2026-05-02T08:00:00.000Z',
+    });
+
+    const newer = await addNutritionEntry(db, {
+      date,
+      statusTags: ['newer'],
+      notes: 'legacy newer duplicate',
+      foodItems: [makeCatalogFood(2)],
+      updatedAt: '2026-05-02T09:00:00.000Z',
+    });
+
+    const duplicateCountBefore = await db.getFirstAsync<{ count: number }>(
+      'SELECT COUNT(*) AS count FROM nutrition_entries WHERE date = ?',
+      [date],
+    );
+    expect(duplicateCountBefore?.count).toBe(2);
+
+    const recent = await getRecentNutrition(db, 10);
+    expect(recent).toHaveLength(1);
+    expect(recent[0].id).toBe(newer.id);
+    expect(recent[0].id).not.toBe(older.id);
+    expect(recent[0].date).toBe(date);
+    expect(recent[0].statusTags).toEqual(['newer']);
+    expect(recent[0].notes).toBe('legacy newer duplicate');
+    expect(recent[0].totalCalories).toBe(300);
+
+    const cleaned = await upsertNutritionByDate(db, {
+      date,
+      statusTags: ['cleaned'],
+      notes: 'cleanup write',
+      foodItems: [makeCatalogFood(1)],
+      updatedAt: '2026-05-02T10:00:00.000Z',
+    });
+
+    expect(cleaned.id).toBe(newer.id);
+
+    const duplicateCountAfter = await db.getFirstAsync<{ count: number }>(
+      'SELECT COUNT(*) AS count FROM nutrition_entries WHERE date = ?',
+      [date],
+    );
+    expect(duplicateCountAfter?.count).toBe(1);
+
+    const rows = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM nutrition_entries WHERE date = ?',
+      [date],
+    );
+    expect(rows).toEqual([{ id: newer.id }]);
+    expect(rows.some((row) => row.id === older.id)).toBe(false);
+
+    const finalEntry = await getNutritionByDate(db, date);
+    expect(finalEntry?.id).toBe(newer.id);
+    expect(finalEntry?.statusTags).toEqual(['cleaned']);
+    expect(finalEntry?.notes).toBe('cleanup write');
+    expect(finalEntry?.foodItems).toEqual([makeCatalogFood(1)]);
+    expect(finalEntry?.totalCalories).toBe(150);
+    expect(finalEntry?.totalProtein).toBe(5);
+    expect(finalEntry?.totalCarbs).toBe(27);
+    expect(finalEntry?.totalFat).toBe(3);
+    expect(finalEntry?.updatedAt).toBe('2026-05-02T10:00:00.000Z');
   });
 });

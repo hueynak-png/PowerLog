@@ -6,7 +6,7 @@ import { seedPrograms } from './seedPrograms';
 import { formatLocalDate, getWeekStart, parseLocalDate } from '@/src/lib/date';
 import { scheduleProgramFromDate, setRestDay } from '@/src/repositories/programRepository';
 
-export const CURRENT_SCHEMA_VERSION = 17;
+export const CURRENT_SCHEMA_VERSION = 19;
 
 const ensureColumn = async (db: PowerLogDatabase, tableName: string, columnName: string, alterSql: string): Promise<void> => {
   const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${tableName})`);
@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS schema_version (
   //    the bump only happens after every migration step below succeeds.
   // ---------------------------------------------------------------------------
   await createTables(db);
+  // v18→v19: adds the `set_form_analyses` table (DDL created via createTables).
 
   await ensureColumn(db, 'profile', 'last_settings_saved_at', 'ALTER TABLE profile ADD COLUMN last_settings_saved_at TEXT');
   await ensureColumn(db, 'workout_sessions', 'ai_summary_json', 'ALTER TABLE workout_sessions ADD COLUMN ai_summary_json TEXT');
@@ -431,6 +432,25 @@ CREATE TABLE IF NOT EXISTS schema_version (
         );
       }
     }
+  }
+
+  // v17→v18: Update seed-program-brad-full-cycle metadata to 'Adam Powerlifting'
+  // and re-run seeders so all upgraded & new built-in programs are automatically
+  // seeded for existing users without deleting active V2 cycle or custom programs.
+  if (fromVersion > 0 && fromVersion < 18) {
+    await db.runAsync(
+      `UPDATE programs
+       SET name = 'Adam Powerlifting',
+           goal = '33 周中高级力量举/增肌大周期（Block A–H），包含竞赛顶组与退阶组、定期块末减载与赛前冲峰。',
+           description = 'Adam Powerlifting 33 周大周期模板（已修正 Block C/D 周次顺序、补齐定期减载标记、削减减载/冲峰周冗余辅助容量并清理零值百分比）。',
+           template_key = 'brad_33_week_full_cycle',
+           instantiation_strategy = 'preserve_structure_recalculate_loads',
+           requires_instantiation = 1
+       WHERE id = 'seed-program-brad-full-cycle'`,
+    );
+    await seedExercises(db);
+    await seedProgramSummaries(db);
+    await seedPrograms(db);
   }
 
   // ---------------------------------------------------------------------------

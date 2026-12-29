@@ -4,6 +4,7 @@
     "workout": "Workout",
     "calendar": "Calendar",
     "program": "Program",
+    "formCheck": "VBT",
     "analytics": "Analytics",
     "settings": "Settings"
   },
@@ -90,6 +91,17 @@
     "restDay": "Rest Day",
     "restDayConfirm": "Recovery is part of progression. Hit your protein and step targets and resume this day next session."
   },
+  "nutrition": {
+    "goalCut": "Cut",
+    "goalRecomp": "Recomp",
+    "goalMaintain": "Maintain",
+    "goalBulk": "Bulk",
+    "fatFloorLabel": "Fat Floor",
+    "carbTargetLabel": "Training Carbs",
+    "loggingCoverage": "Logging Coverage",
+    "lowCoverageHint": "Only {{logged}}/{{total}} days logged — adherence may not reflect full week",
+    "fatFloorWarning": "Fat fell below physiological floor ({{floor}}g) on {{days}} day(s)"
+  },
   "workout": {
     "trainingDeck": "Training deck",
     "readyToLift": "Ready to lift?",
@@ -134,7 +146,23 @@
     "skip": "Skip",
     "unsavedWorkout": "Leave Workout",
     "leaveConfirm": "You still have incomplete sets. Your progress is saved locally and you can resume from Today anytime.",
-    "discardWorkout": "Leave"
+    "discardWorkout": "Leave",
+    "flagPain": "Flag Pain",
+    "painFlagged": "Pain Flagged",
+    "blacklistBadge": "Banned",
+    "blacklistWarning": "SSOT blacklisted exercise (rule: {{rule}})",
+    "blacklistWhitelistHint": "Whitelist alternatives: {{alternatives}}",
+    "blacklistConfirmTitle": "Blacklisted Exercise Warning",
+    "blacklistConfirmMessage": "\"{{name}}\" matches your injury blacklist ({{rule}}). Whitelist alternatives: {{alternatives}}. Add anyway?",
+    "abandonSession": "Abandon Workout",
+    "abandonSessionConfirm": "Delete this unfinished workout session? All logged sets in this session will be removed.",
+    "completionSummary": "{{percent}}% completed · {{volume}} kg volume",
+    "removeSet": "Remove Set",
+    "programDayPreview": {
+      "close": "Close",
+      "reschedule": "Reschedule",
+      "start": "Start Workout"
+    }
   },
   "calendar": {
     "trainingHistory": "Training history",
@@ -184,7 +212,15 @@
     "bodyweightContext": "Bodyweight context for performance changes.",
     "squat": "Squat",
     "bench": "Bench",
-    "deadlift": "Deadlift"
+    "deadlift": "Deadlift",
+    "recoveryRpe": "Recovery (<6)",
+    "weeklyHardSets": "Weekly Muscle Hard Sets",
+    "weeklyHardSetsSub": "Non-warmup effective sets in last 7d (primary 1.0 / synergist 0.5), target {{min}}–{{max}} sets",
+    "volumeLow": "Low",
+    "volumeOptimal": "Optimal",
+    "volumeHigh": "High",
+    "bw7dTrend": "7-Day Avg Bodyweight",
+    "bw7dDelta": "7d avg {{recent}} kg ({{delta}} kg / {{pct}}% vs prior 7d)"
   },
   "program": {
     "programBuilder": "Program builder",
@@ -231,7 +267,12 @@
     "saveToLibrary": "Save to Library",
     "importFailed": "Import Failed",
     "importSuccess": "Plan imported and saved to library.",
-    "importNoText": "Please paste a plan first."
+    "importNoText": "Please paste a plan first.",
+    "plateIncrement": "Plate Rounding Increment",
+    "plateIncrementStandard": "Standard 2.5 kg",
+    "plateIncrementFineBench": "Fine Bench 1.25 kg",
+    "blacklistPlanWarningTitle": "SSOT Blacklisted Exercises Detected",
+    "blacklistPlanWarningBody": "Plan contains {{count}} blacklisted exercise(s): {{names}}. Consider replacing with: {{alternatives}}"
   },
   "review": {
     "weeklyReview": "Weekly Review",
@@ -259,7 +300,15 @@
     "viewReport": "View",
     "backToLatest": "← Back to Latest",
     "selectFromCalendar": "Select from Calendar",
-    "generateReviewForPeriod": "Generate Review for {{start}} → {{end}}"
+    "generateReviewForPeriod": "Generate Review for {{start}} → {{end}}",
+    "noReviewYetTitle": "No Weekly Review Yet",
+    "generateReview": "Generate Weekly Review",
+    "volumeAndMuscleCheck": "Volume & Muscle Budget",
+    "bodyCompAndNutrition": "Body Comp & Nutrition",
+    "deloadLevelNone": "No Deload Needed",
+    "deloadLevelLocal": "Local Volume Cut",
+    "deloadLevelReactive": "Reactive Deload",
+    "deloadPrescription": "Deload Prescription"
   },
   "settings": {
     "controlRoom": "Control room",
@@ -296,7 +345,47 @@
     "updateReady": "Update ready",
     "appUpToDate": "App is up to date",
     "lastSaved": "Last saved: {{date}}",
-    "saveFailed": "Save failed"
+    "saveFailed": "Save failed",
+    "push": {
+      "title": "Push Notifications",
+      "badgeUnconfigured": "Server not configured",
+      "badgeAddToHome": "Add to Home Screen",
+      "badgeBlocked": "Notifications blocked",
+      "badgeActive": "Active ({{count}})",
+      "badgeOtherDevices": "Other devices ({{count}})",
+      "badgeOff": "Off",
+      "serverUnconfiguredSummary": "Push server is not configured.",
+      "iosInstallSummary": "Install to Home Screen to enable push.",
+      "deniedSummary": "Notifications are blocked in browser settings.",
+      "activeSummary": "{{count}} reminders active.",
+      "disabledSummary": "Push notifications are off on this device.",
+      "iosInstallGuide": "To enable push on iOS, add IronBase to your Home Screen first.",
+      "deniedGuide": "Notifications are blocked. Allow them in your browser or system settings and reload.",
+      "serverUnconfiguredGuide": "The push server is not configured. Add VAPID keys and a server URL to enable push.",
+      "enableDevice": "Enable on This Device",
+      "disableDevice": "Disable on This Device",
+      "sendTest": "Send Test",
+      "deviceEnabled": "Push notifications enabled on this device.",
+      "deviceDisabled": "Push notifications disabled on this device.",
+      "actionFailed": "Action failed: {{message}}",
+      "testSent": "Test notification sent to {{count}} device(s).",
+      "saved": "Push preferences saved.",
+      "masterToggle": "Enable Push Notifications",
+      "nutritionGroup": "Nutrition Reminders",
+      "nutritionMorning": "Morning",
+      "nutritionNoon": "Noon",
+      "nutritionEvening": "Evening",
+      "nutritionBedtime": "Bedtime",
+      "workoutGroup": "Workout Reminders",
+      "workoutReminder": "Workout Reminder",
+      "onlyWhenPlanned": "Only on Planned Days",
+      "restGroup": "Rest Timer",
+      "restTimerReminder": "Rest Timer Reminder",
+      "restTimerHint": "Notify when the rest timer finishes.",
+      "timezoneLabel": "Timezone: {{tz}}",
+      "savePreferences": "Save Preferences",
+      "androidTip": "On Android, install IronBase to your Home Screen for reliable notifications."
+    }
   },
   "guidance": {
     "stopAddingLoad": "Stop adding load",
@@ -313,7 +402,18 @@
     "overshotRpe": "Set {{setNumber}} overshot planned RPE by {{deviation}}. Consider reducing weight 2.5-5%.",
     "undershotRpe": "Set {{setNumber}} undershot planned RPE by {{deviation}}. Consider a small weight increase.",
     "consecutiveOvershoot": "Two consecutive completed sets overshot the planned RPE. Stop adding load or reduce weight.",
-    "mainLiftCompletionLow": "Main lift completion rate is {{rate}}%, below the 80% target."
+    "mainLiftCompletionLow": "Main lift completion rate is {{rate}}%, below the 80% target.",
+    "painStopTitle": "Joint discomfort flagged — stop adding",
+    "painStopMessage": "Pain or joint discomfort is flagged. Stop adding load, cut weight/sets, or switch to a pain-free whitelist alternative.",
+    "deloadHoldTitle": "Keep deload conservative",
+    "deloadHoldMessage": "You are in a deload phase. Hold conservative loads even when sets feel light to prioritize recovery.",
+    "addAccessoryMessage": "Last set felt light. For accessories, add reps first (double progression) before increasing weight.",
+    "missedMultipleReps": "{{exercise}}: Missed 2 or more planned reps. Stop adding load and reduce weight by 7.5% or end the exercise.",
+    "missedSingleRep": "{{exercise}}: Missed 1 planned rep. Reduce weight by 5% on the next set.",
+    "painAlertMessage": "Pain or joint discomfort is flagged. Stop adding load, reduce weight/sets, or switch to a pain-free alternative.",
+    "addAccessoryLoadMessage": "The last set was easier than target. Use rep-first double progression before adding 2.5% load if technique felt solid.",
+    "overshotRpeSummary": "{{count}} sets overshot planned RPE by {{deviation}} on average. Consider reducing load 2.5–5%.",
+    "undershotRpeSummary": "Average RPE was {{deviation}} below plan ({{count}} light sets). Consider a small load increase next session."
   },
   "errors": {
     "cloudSyncNotConfigured": "Cloud Sync is not configured.",
@@ -469,34 +569,59 @@
   },
   "seedPrograms": {
     "seed-program-brad-full-cycle": {
-      "name": "Brad's Excel Large Cycle",
-      "goal": "Imported Brad-style powerlifting/powerbuilding cycle",
-      "description": "Deterministic import from 33 non-PR training week sheets."
-    },
-    "seed-program-brad-powerbuilding-8": {
-      "name": "Brad-Style Powerbuilding 8 Week",
-      "goal": "Top-set/back-off powerbuilding block",
-      "description": "Four-day Brad-style template with competition pairings and accessories."
+      "name": "Adam Powerlifting",
+      "goal": "33-week intermediate/advanced powerlifting & powerbuilding macrocycle (Blocks A–H) with competition top sets, back-offs, block-end deloads, and peaking.",
+      "description": "Adam Powerlifting 33-week macrocycle template with ordered Blocks C/D, regular block-end deloads, trimmed deload/peak accessory volume, and clean target percentages."
     },
     "seed-program-powerlifting-strength-12": {
       "name": "Powerlifting Strength 12 Week",
-      "goal": "Build SBD strength through volume and intensification",
-      "description": "12-week powerlifting template with planned deloads and test week."
+      "goal": "Push squat, bench, and deadlift max strength through accumulation, intensification, deloads, taper, and a clean SBD test week.",
+      "description": "12-week 4-day powerlifting template with distributed lower-back fatigue, RTS top-set + back-off main lifts, W4/W8/W11 deloads, and W12 SBD-only testing."
     },
     "seed-program-hypertrophy-upper-lower-8": {
       "name": "Hypertrophy Upper/Lower 8 Week",
-      "goal": "Quality upper/lower volume with stable RPE",
-      "description": "8-week upper/lower hypertrophy block with controlled tempo."
+      "goal": "Accumulate high-quality hypertrophy volume across a balanced 4-day Push/Quad/Pull-Shoulder/Posterior split with double progression.",
+      "description": "8-week 4-day balanced upper/lower hypertrophy template separating quads and posterior chain, structured main lifts with accessory rep ranges, and a Week 8 deload."
     },
     "seed-program-dup-strength-hypertrophy-10": {
-      "name": "DUP Strength + Hypertrophy 10 Week",
-      "goal": "Rotate volume, strength, and intensity",
-      "description": "10-week undulating template with accessories and taper."
+      "name": "RTS True DUP Powerbuilding 10 Week",
+      "goal": "Undulate hypertrophy, strength, power, and heavy single stimuli across 4 weekly sessions for simultaneous size and SBD strength.",
+      "description": "10-week RTS True DUP template: D1 hypertrophy (4x7/4x8), D2 upper strength (1x4+3x4), D3 deadlift (1x3+3x3), D4 top singles (1x1+3x3), with W5/W10 deloads."
     },
     "seed-program-deload-peak-test-12": {
-      "name": "Deload Peak Test 12 Week",
-      "goal": "Low-fatigue peaking and test-week execution",
-      "description": "12-week peak/test template with planned deload checkpoints."
+      "name": "Meet Prep Peak & Test 12 Week",
+      "goal": "Transition smoothly from base strength accumulation into meet peaking with progressive accessory tapering and test-week execution.",
+      "description": "12-week meet-prep peaking template: W4/W8 deloads, W9-10 progressive accessory taper (3→2→1 sets), W11 opener taper, and W12 clean SBD-only testing."
+    },
+    "seed-program-spine-sparing-powerbuilding-8": {
+      "name": "Spine-Sparing Powerbuilding 8 Week",
+      "goal": "Build strength and muscle (10-12 sets/wk) with zero blacklisted exercises using Safety Bar Squat, Belt Squat, RPE-capped SLDL, and Chest Supported Row.",
+      "description": "8-week 3-day spine-sparing template (65-75 min): 100% compliant with injury blacklist, top-set + back-off main lifts, and W4/W8 deloads."
+    },
+    "seed-program-minimalist-cut-strength-8": {
+      "name": "Minimalist Cut Strength 8 Week (3-Day)",
+      "goal": "Preserve top-end strength and neural drive during a caloric deficit with 60-70 min low-volume, high-intensity sessions.",
+      "description": "8-week 3-day minimalist cutting template: heavy 1x3-5 top sets (RPE 7.5-8.5) + 2 back-offs, 8-12 weekly sets per muscle, and W4/W8 reactive deloads."
+    },
+    "seed-program-bench-specialization-8": {
+      "name": "Bench Specialization 8 Week (3x/wk)",
+      "goal": "Break through bench plateaus via 3x/week bench frequency (paused intensity, incline hypertrophy, close-grip speed) balanced with high horizontal pulling.",
+      "description": "8-week 4-day bench specialization template: 3x/wk benching, >=1:1 horizontal/face-pull ratio for shoulder health, spine-friendly lower work, and W4/W8 deloads."
+    },
+    "seed-program-531-fsl-12": {
+      "name": "Classic 5/3/1 FSL 12 Week",
+      "goal": "Steadily progress Squat, Bench, Deadlift, and OHP across three 4-week waves (5s / 3s / 531+ / Deload) paired with 5x5 First Set Last volume.",
+      "description": "12-week authentic 5/3/1 FSL template (90% Training Max recommended): 65/75/85%+, 70/80/90%+, 75/85/95%+ ramps + 5x5 FSL back-offs + push/pull/single-leg-core assistance."
+    },
+    "seed-program-ulppl-hypertrophy-8": {
+      "name": "ULPPL Modern Science Hypertrophy 8 Week (5-Day)",
+      "goal": "Maximize hypertrophy across a 5-day Upper/Lower/Push/Pull/Legs split delivering 12-16 effective weekly sets per major muscle group.",
+      "description": "8-week 5-day evidence-based hypertrophy template (65-75 min): stretch-biased exercise selection, double-progression rep ranges, and a Week 8 deload."
+    },
+    "seed-program-beginner-linear-strength-8": {
+      "name": "Beginner Linear Strength 8 Week (3-Day A/B)",
+      "goal": "Build foundational technique and strength across Squat, Bench, Deadlift, and OHP via 3x/week alternating A/B full-body sessions and RPE 6.5→8.0 progression.",
+      "description": "8-week 3-day alternating A/B full-body linear template (~60 min): Day A Squat/Bench/Row, Day B High Bar/OHP/Deadlift, and Week 8 deload."
     }
   },
   "chart": {
@@ -567,7 +692,26 @@
     "sessionDuration": "Session duration",
     "programWeeks": "Program weeks",
     "anchorPercentages": "Used to anchor percentages and loading targets.",
+    "unknownMaxes": "Don't know Big-3 1RMs (auto-calibrate as I train)",
+    "unknownMaxesHint": "Skip 1RMs — each exercise auto-progresses from your logged sets and RPE.",
+    "skipBigThree": "Skip barbell Big-3 (machines / dumbbells / bodyweight)",
+    "skipBigThreeHint": "Avoid barbell squat, bench, and deadlift; use dumbbells, cables, and machines instead.",
     "generatingHint": "This may take up to 2 minutes…",
+    "percentageDisabledHint": "Percentage loading is disabled when 1RMs are unknown or Big-3 lifts are skipped; auto-calibration will be used instead.",
+    "maxesAutoFilledHint": "Auto-filled baselines: {{sources}}",
+    "maxSourceManual": "Manual 1RM",
+    "maxSourceAnalytics": "Estimated e1RM",
+    "generatingConnecting": "Connecting to AI coach and analyzing your profile…",
+    "generatingWriting": "AI coach is building your training cycle…",
+    "generatingStats": "Elapsed {{seconds}}s · Received {{chars}} chars",
+    "generatingElapsedOnly": "Elapsed {{seconds}}s",
+    "cancelGenerate": "Cancel Generation",
+    "generatedPreviewTitle": "Generated Plan Preview",
+    "backToForm": "Adjust Settings",
+    "regeneratePlan": "Regenerate",
+    "saveOnly": "Save Only",
+    "saveAndActivate": "Save & Activate",
+    "savingPlan": "Saving…",
     "programCreated": "Program \"{{name}}\" created!",
     "programStartConfirm": "Start \"{{name}}\" as your current cycle?",
     "programDeleteConfirm": "Delete \"{{name}}\"? This cannot be undone.",
@@ -613,7 +757,10 @@
     "exercisesSubtitle": "Log each working set with fast kg/reps/RPE inputs.",
     "emptyStateHint": "Add your first lift, then record weight, reps, and RPE as you train.",
     "deleteExercise": "Delete {{name}}",
-    "deleteSet": "Delete set {{number}}"
+    "deleteSet": "Delete set {{number}}",
+    "title": "Workout Recording",
+    "confirmRemoveExercise": "Remove this exercise and all of its logged sets from this workout?",
+    "confirmRemoveSet": "Remove this set from the workout?"
   },
   "workoutSummary": {
     "strongWork": "Strong work.",
@@ -637,7 +784,21 @@
     "structuredSummary": "Structured Summary",
     "goal": "Goal",
     "effectiveSets": "Effective Sets",
-    "nextFocus": "Next Focus"
+    "warmupExcludedNote": "Warm-ups excluded",
+    "nextFocus": "Next Focus",
+    "scoreExecution": "Execution",
+    "scoreStimulus": "Stimulus",
+    "scoreSafety": "Safety",
+    "readinessOnTrack": "On Track",
+    "readinessConservative": "Conservative",
+    "readinessFatigueWarning": "Fatigue Alert",
+    "readinessDeloadExecuted": "Deload Done",
+    "liftHighlights": "Key Lift Review",
+    "trainingQuality": "Training Quality & Load",
+    "actionIncrease": "Add Load",
+    "actionHold": "Hold",
+    "actionReduce": "Reduce",
+    "actionSwap": "Swap"
   },
   "reviewExtras": {
     "noWorkoutsToReview": "No workouts in the last 7 days to review.",
@@ -646,7 +807,8 @@
     "aiPoweredAnalysis": "AI-powered analysis of your training week",
     "savedReview": "Saved review:",
     "fatigueSigns": "Fatigue Signs",
-    "noWorkoutsInRange": "No workouts in the selected date range."
+    "noWorkoutsInRange": "No workouts in the selected date range.",
+    "noReviewGeneratedYet": "Generate your AI weekly review to inspect training trends, fatigue signals, and next-week adjustments."
   },
   "settingsExtras": {
     "cloudSnapshotFound": "Cloud snapshot found from",
@@ -728,5 +890,188 @@
   "backupRecovery": {
     "noCompletedWorkouts": "Cannot upload: no completed workouts in local database.",
     "cloudSnapshotSize": "Cloud snapshot size"
+  },
+  "onboarding": {
+    "skip": "Skip",
+    "close": "Close",
+    "back": "Back",
+    "next": "Next",
+    "getStarted": "Get Started",
+    "finish": "Done",
+    "stepBadge": "{{current}} / {{total}}",
+    "chapterLabel": "Step {{index}}",
+    "settingsCardTitle": "Guide & Tutorial",
+    "settingsCardSummary": "Replay walkthrough, jump to chapters & RPE / RIR cheat sheet",
+    "settingsCardBadge": "6 steps",
+    "replayWalkthrough": "Replay Full Walkthrough",
+    "quickJumpTitle": "Quick Jump by Topic",
+    "rpeGuideTitle": "RPE / RIR Quick Reference",
+    "rpeGuideSubtitle": "Main lifts require RPE so PowerLog can track e1RM and autoregulate next sets.",
+    "rpeRows": {
+      "rpe10": {
+        "rpe": "RPE 10",
+        "rir": "0 RIR",
+        "zone": "Max Effort",
+        "desc": "Absolute limit with zero reps left; reserve for test weeks or peak singles."
+      },
+      "rpe89": {
+        "rpe": "RPE 8–9",
+        "rir": "1–2 RIR",
+        "zone": "Primary Strength / Growth",
+        "desc": "Optimal stimulus-to-fatigue sweet spot for top sets and heavy back-off work."
+      },
+      "rpe7": {
+        "rpe": "RPE 7",
+        "rir": "3 RIR",
+        "zone": "Speed & Accumulation",
+        "desc": "Crisp bar speed and clean technique; ideal for volume work and dynamic effort."
+      },
+      "rpe6": {
+        "rpe": "RPE ≤ 6",
+        "rir": "4+ RIR",
+        "zone": "Warm-up / Deload",
+        "desc": "Warm-up sets (excluded from hard sets) or recovery/deload sessions."
+      }
+    },
+    "steps": {
+      "welcome": {
+        "chipLabel": "Core Loop",
+        "title": "Welcome to PowerLog",
+        "subtitle": "Your evidence-based strength command center for structured cycles, RPE autoregulation, and clean recovery.",
+        "highlights": [
+          {
+            "title": "3-Step Training Loop",
+            "description": "Pick or import a program → Log weight, reps & RPE with live autoregulation → Review insights & sync."
+          },
+          {
+            "title": "Offline-First Local SQLite",
+            "description": "Log sets instantly even in zero-signal gyms; workouts, cycles, and nutrition stay safely stored on-device."
+          },
+          {
+            "title": "Installable PWA Experience",
+            "description": "Add PowerLog to your Home Screen from your browser for a full-screen app shell and rest timer push alerts."
+          }
+        ]
+      },
+      "profile": {
+        "chipLabel": "1RM & SSOT",
+        "title": "1RM, Bodyweight & Athlete SSOT",
+        "subtitle": "Set your baseline numbers and injury rules to unlock smart plate math and safety guardrails.",
+        "cta": "Go to Settings",
+        "highlights": [
+          {
+            "title": "Auto-Load & Plate Rounding",
+            "description": "Setting Squat, Bench, and Deadlift 1RMs plus bodyweight unlocks auto-calculated weights (including 1.25 kg fine bench rounding) and macro targets."
+          },
+          {
+            "title": "SSOT Injury & Blacklist Guardrails",
+            "description": "Your Athlete SSOT profile injects injury limits and whitelist swaps into AI coaching AND triggers local safety warnings."
+          },
+          {
+            "title": "Themes & Bilingual Support",
+            "description": "Switch effortlessly between Light Aurora, Dark Starfield, or System theme and English / 中文 anytime in Settings."
+          }
+        ]
+      },
+      "programs": {
+        "chipLabel": "Programs",
+        "title": "Programs & Smart Calendar",
+        "subtitle": "Choose from 11 built-in science templates, parse external AI plans, and reschedule days cleanly.",
+        "cta": "Browse Programs",
+        "highlights": [
+          {
+            "title": "11 Science-Backed Templates",
+            "description": "Includes Spine-Sparing 3d, Cut 3d, Bench Spec, 5/3/1 FSL, True DUP, ULPPL, and Adam Powerlifting 33W with Training Max instantiation."
+          },
+          {
+            "title": "External AI Plan Parser",
+            "description": "Paste free-text plans from Gemini or spreadsheets and convert them straight into structured weeks, days, and RPE targets."
+          },
+          {
+            "title": "Rest-Day & Cascade Scheduling",
+            "description": "Mark today as a rest day or shift a missed session—calendar cascade rescheduling keeps your whole block aligned."
+          }
+        ]
+      },
+      "recording": {
+        "chipLabel": "Live RPE",
+        "title": "Live Recording, RPE & Pain Flag",
+        "subtitle": "RTS RPE autoregulation paired with instant joint protection keeps every working set productive.",
+        "highlights": [
+          {
+            "title": "RTS RPE Autoregulation",
+            "description": "Excludes warm-ups, holds conservative loads on deload weeks, and guides accessories with double-progression rep targets."
+          },
+          {
+            "title": "Joint Discomfort [PAIN] Flag",
+            "description": "Toggle the per-exercise [PAIN] flag anytime to immediately override add-load advice and suggest safe whitelist swaps."
+          },
+          {
+            "title": "Auto Rest Timer & Plate Visuals",
+            "description": "Completing a set starts your rest countdown automatically, and tapping load opens a visual per-side plate breakdown."
+          }
+        ]
+      },
+      "analytics": {
+        "chipLabel": "Analytics",
+        "title": "Nutrition & Training Intelligence",
+        "subtitle": "Track fueling guardrails alongside strength curves, muscle volume, and rolling bodyweight trends.",
+        "cta": "View Analytics",
+        "highlights": [
+          {
+            "title": "Today's Nutrition & Presets",
+            "description": "Log via food DB or AI meal parsing across Cut, Recomp, Maintain, or Bulk presets with physiological fat floor and training-day carb alerts."
+          },
+          {
+            "title": "RTS e1RM & Weekly Hard Sets",
+            "description": "Monitor Big 3 RTS e1RM curves, non-warmup Weekly Muscle Hard Sets (1.0 primary / 0.5 synergist), and continuous RPE bands."
+          },
+          {
+            "title": "7-Day Rolling Bodyweight Trend",
+            "description": "Smooth daily water fluctuations with a 7-day rolling average to evaluate cut pace or lean gain momentum."
+          }
+        ]
+      },
+      "aiCloud": {
+        "chipLabel": "AI & Sync",
+        "title": "AI Coach & Cloud Time Machine",
+        "subtitle": "Offline coaching rules, SSOT-aware AI reviews, and silent multi-snapshot cloud backups.",
+        "cta": "Configure AI & Sync",
+        "highlights": [
+          {
+            "title": "Offline Rules + AI Daily & Weekly Reviews",
+            "description": "Get instant local coaching rules offline, plus deep post-session and weekly AI reviews that strictly honor your SSOT profile."
+          },
+          {
+            "title": "Cloudflare Sync & R2 Time Machine",
+            "description": "Enable silent cloud sync with your Recovery Key and roll back anytime across 10 versioned R2 cloud snapshots."
+          },
+          {
+            "title": "Google Sheets & Pre-Restore Safety",
+            "description": "Auto-export logs to Google Sheets, while every restore or file import automatically saves a local safety snapshot first."
+          }
+        ]
+      }
+    }
+  },
+  "pushNotifications": {
+    "loadFailed": "Unable to load push notification settings. Please try again later."
+  },
+  "formCheck": {
+    "entryTitle": "Form Check & VBT",
+    "entrySubtitle": "Analyze squat, bench, and deadlift depth, bar path, and velocity loss via video or camera",
+    "entryButton": "Open Form Check",
+    "menuAction": "Form Check",
+    "title": "Form Check",
+    "webOnlyTitle": "Web Only",
+    "webOnlyDesc": "Pose estimation and bar-path analysis are currently available in the web PWA.",
+    "backToWorkout": "Back",
+    "calibratePlate": "Calibrate",
+    "calibrated": "Calibrated",
+    "videoMode": "Video Analysis",
+    "cameraMode": "Live Camera",
+    "saveToCloud": "Save to Cloud Trends",
+    "backfillSet": "Apply to Set {{setNumber}}",
+    "savedToast": "Form analysis saved and queued for cloud sync"
   }
 }

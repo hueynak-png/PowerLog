@@ -23,6 +23,14 @@ interface ButtonProps {
 
 const heights: Record<ButtonSize, number> = { sm: 40, md: 44, lg: 52 };
 
+const sizeRadii: Record<ButtonSize, number> = { sm: radius.sm, md: radius.md, lg: radius.md };
+
+const sizePaddings: Record<ButtonSize, number> = {
+  sm: spacing.md,
+  md: spacing.lg,
+  lg: spacing.lg,
+};
+
 export function Button({ title, onPress, variant = 'primary', disabled, loading, size = 'lg', style, fullWidth, testID }: ButtonProps) {
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
@@ -30,40 +38,34 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
   const isDisabled = disabled || loading;
   const showDisabledStyle = isDisabled && !loading;
 
-  const primaryBg = isDark ? '#F8FAFC' : '#0F172A';
-  const primaryTextColor = isDark ? '#080A0F' : '#FFFFFF';
+  const primaryBg = isDark ? '#2563EB' : '#0F172A';
+  const primaryTextColor = '#FFFFFF';
 
   const variantStyles: Record<ButtonVariant, ViewStyle> = {
     primary: {
       backgroundColor: primaryBg,
-      borderRadius: radius.full,
       borderWidth: 0,
     },
     secondary: {
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.border,
-      borderRadius: radius.full,
     },
     ghost: {
       backgroundColor: 'transparent',
-      borderRadius: radius.full,
     },
     accent: {
       backgroundColor: theme.accent,
-      borderRadius: radius.full,
       borderWidth: 0,
     },
     danger: {
       backgroundColor: theme.danger,
-      borderRadius: radius.full,
       borderWidth: 0,
     },
     dangerSoft: {
       backgroundColor: theme.dangerSoft,
       borderWidth: 1,
       borderColor: theme.dangerBorder,
-      borderRadius: radius.full,
     },
   };
 
@@ -79,8 +81,8 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
     variant === 'primary' && isWeb && !showDisabledStyle
       ? ({
           boxShadow: isDark
-            ? '0 6px 18px rgba(0, 0, 0, 0.36)'
-            : '0 6px 18px rgba(15, 23, 42, 0.16)',
+            ? '0 2px 10px rgba(37, 99, 235, 0.28)'
+            : '0 2px 8px rgba(15, 23, 42, 0.10)',
         } as unknown as ViewStyle)
       : undefined;
 
@@ -125,9 +127,7 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
       accessibilityState={{ disabled: Boolean(disabled || loading), busy: Boolean(loading) }}
       style={({ pressed }) => [
         styles.base,
-        { minHeight: heights[size] },
-        size === 'sm' && { paddingHorizontal: spacing.md },
-        size === 'md' && { paddingHorizontal: 14 },
+        { minHeight: heights[size], borderRadius: sizeRadii[size], paddingHorizontal: sizePaddings[size] },
         variantStyles[variant],
         webMotionStyle,
         primaryWebStyle,
@@ -155,10 +155,9 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
 
 const styles = StyleSheet.create({
   base: {
-    borderRadius: radius.full,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: spacing.xl,
+    paddingHorizontal: spacing.lg,
   },
   fullWidth: { width: '100%' },
   text: { ...typography.headline, textAlign: 'center' },
@@ -166,7 +165,7 @@ const styles = StyleSheet.create({
 });
 
 const textSizeStyles: Record<ButtonSize, TextStyle> = {
-  sm: { ...typography.footnote, fontWeight: '700' },
-  md: { ...typography.subhead, fontWeight: '700' },
-  lg: { ...typography.headline },
+  sm: { ...typography.footnote, fontWeight: '600' },
+  md: { ...typography.subhead, fontWeight: '600' },
+  lg: { ...typography.headline, fontWeight: '600' },
 };

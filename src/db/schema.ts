@@ -224,5 +224,37 @@ CREATE TABLE IF NOT EXISTS program_day_reschedules (
   affected_count INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
+
+    CREATE TABLE IF NOT EXISTS set_form_analyses (
+      id TEXT PRIMARY KEY NOT NULL,
+      workout_set_id TEXT,
+      workout_session_id TEXT,
+      exercise_id TEXT,
+      exercise_name_en TEXT NOT NULL DEFAULT '',
+      exercise_name_zh TEXT NOT NULL DEFAULT '',
+      lift_family TEXT NOT NULL DEFAULT 'generic',
+      analyzed_at TEXT NOT NULL,
+      analyzed_date TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'video',
+      weight_kg REAL,
+      rep_count INTEGER NOT NULL DEFAULT 0,
+      velocity_loss_pct REAL,
+      calibrated INTEGER NOT NULL DEFAULT 0,
+      first_rep_mcv_ms REAL,
+      last_rep_mcv_ms REAL,
+      suggested_rpe REAL,
+      actual_rpe_at_save REAL,
+      depth_pass_rate REAL,
+      avg_torso_lean_deg REAL,
+      max_bar_drift_norm REAL,
+      flag_summary_json TEXT NOT NULL DEFAULT '{}',
+      reps_json TEXT NOT NULL DEFAULT '[]',
+      ai_feedback_json TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sfa_set ON set_form_analyses(workout_set_id);
+    CREATE INDEX IF NOT EXISTS idx_sfa_session ON set_form_analyses(workout_session_id);
+    CREATE INDEX IF NOT EXISTS idx_sfa_date ON set_form_analyses(analyzed_date);
+    CREATE INDEX IF NOT EXISTS idx_sfa_lift_date ON set_form_analyses(lift_family, analyzed_date);
 `);
 };

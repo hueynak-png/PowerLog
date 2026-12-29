@@ -11,154 +11,19 @@ import {
 } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { useColorScheme } from '@/components/useColorScheme';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { useThemeColors } from '@/src/theme/colors';
 import { MOTION_DURATION, MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
 import { ActiveWorkoutMiniBar } from './ActiveWorkoutMiniBar';
+import { NavIcon } from './NavIcons';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
+import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 
 interface TabBarProps {
   state: { index: number; routes: ReadonlyArray<{ key: string; name: string }> };
   descriptors: Record<string, { options: { title?: string; href?: string | null } }>;
   navigation: { emit: (...args: any[]) => any; navigate: (name: string) => void };
-}
-
-const GEAR_OUTLINE_PATH =
-  'M9.6 4.7 9.85 2.75 Q11 2.45 12.15 2.75 L12.4 4.7 14.1 5.4 15.9 4.4 Q16.95 5.05 17.6 6.1 L16.6 7.9 17.3 9.6 19.25 9.85 Q19.55 11 19.25 12.15 L17.3 12.4 16.6 14.1 17.6 15.9 Q16.95 16.95 15.9 17.6 L14.1 16.6 12.4 17.3 12.15 19.25 Q11 19.55 9.85 19.25 L9.6 17.3 7.9 16.6 6.1 17.6 Q5.05 16.95 4.4 15.9 L5.4 14.1 4.7 12.4 2.75 12.15 Q2.45 11 2.75 9.85 L4.7 9.6 5.4 7.9 4.4 6.1 Q5.05 5.05 6.1 4.4 L7.9 5.4 Z';
-
-const GEAR_FILLED_PATH = `${GEAR_OUTLINE_PATH} M11 7.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 1 0 0-6.4Z`;
-
-/**
- * Apple HIG dual-state 22x22 vector icons:
- * - Unfocused: crisp 1.85px stroke outline
- * - Focused: solid filled silhouette with clean negative-space cutouts
- */
-function TabIcon({
-  name,
-  color,
-  focused,
-}: {
-  name: string;
-  color: string;
-  focused: boolean;
-}) {
-  const outline = {
-    stroke: color,
-    strokeWidth: 1.85,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    fill: 'none',
-  };
-
-  switch (name) {
-    case 'index':
-      // Today / Home — house outline vs solid filled house with doorway cutout
-      return focused ? (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Path
-            d="M10.35 3.1a1 1 0 0 1 1.3 0l7.5 6.45a.95.95 0 0 1-.62 1.67h-.83v6.68a1.6 1.6 0 0 1-1.6 1.6h-2.8v-5.3a1.3 1.3 0 0 0-1.3-1.3h-2a1.3 1.3 0 0 0-1.3 1.3v5.3H5.9a1.6 1.6 0 0 1-1.6-1.6v-6.68h-.83a.95.95 0 0 1-.62-1.67l7.5-6.45Z"
-            fill={color}
-          />
-        </Svg>
-      ) : (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Path
-            d="M3.2 10.2 11 3.4l7.8 6.8v7.6a1.6 1.6 0 0 1-1.6 1.6H4.8a1.6 1.6 0 0 1-1.6-1.6v-7.6Z"
-            {...outline}
-          />
-          <Path d="M8.6 19.4v-5.2a1.4 1.4 0 0 1 1.4-1.4h2a1.4 1.4 0 0 1 1.4 1.4v5.2" {...outline} />
-        </Svg>
-      );
-
-    case 'program':
-      // Program — structured training clipboard outline vs solid filled with negative-space rows
-      return focused ? (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Rect x={7.5} y={2.0} width={7} height={2.5} rx={1.25} fill={color} />
-          <Path
-            d="M5.9 5.1h10.2a2.3 2.3 0 0 1 2.3 2.3v10a2.3 2.3 0 0 1-2.3 2.3H5.9a2.3 2.3 0 0 1-2.3-2.3v-10a2.3 2.3 0 0 1 2.3-2.3ZM7.8 8.9a.8.8 0 1 0 0 1.6h6.4a.8.8 0 1 0 0-1.6H7.8Zm0 3.2a.8.8 0 1 0 0 1.6h6.4a.8.8 0 1 0 0-1.6H7.8Zm0 3.2a.8.8 0 1 0 0 1.6h3.9a.8.8 0 1 0 0-1.6H7.8Z"
-            fill={color}
-            fillRule="evenodd"
-          />
-        </Svg>
-      ) : (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Path
-            d="M7.7 4.2H5.8a2 2 0 0 0-2 2v11.2a2 2 0 0 0 2 2h10.4a2 2 0 0 0 2-2V6.2a2 2 0 0 0-2-2h-1.9"
-            {...outline}
-          />
-          <Rect x={7.7} y={2.4} width={6.6} height={3.2} rx={1.4} {...outline} />
-          <Line x1={7.3} y1={9.6} x2={14.7} y2={9.6} {...outline} />
-          <Line x1={7.3} y1={12.8} x2={14.7} y2={12.8} {...outline} />
-          <Line x1={7.3} y1={16.0} x2={12.1} y2={16.0} {...outline} />
-        </Svg>
-      );
-
-    case 'calendar':
-      // Calendar — grid outline vs solid filled calendar with header slot & date badge cutouts
-      return focused ? (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Rect x={6.4} y={2.2} width={1.9} height={3.5} rx={0.95} fill={color} />
-          <Rect x={13.7} y={2.2} width={1.9} height={3.5} rx={0.95} fill={color} />
-          <Path
-            d="M5.7 4.6h10.6a2.8 2.8 0 0 1 2.8 2.8v9.2a2.8 2.8 0 0 1-2.8 2.8H5.7a2.8 2.8 0 0 1-2.8-2.8V7.4a2.8 2.8 0 0 1 2.8-2.8Zm-.25 3.8a.65.65 0 1 0 0 1.3h11.1a.65.65 0 1 0 0-1.3H5.45Zm4.45 3.2a1.2 1.2 0 0 0-1.2 1.2v2.2a1.2 1.2 0 0 0 1.2 1.2h2.2a1.2 1.2 0 0 0 1.2-1.2v-2.2a1.2 1.2 0 0 0-1.2-1.2H9.9Z"
-            fill={color}
-            fillRule="evenodd"
-          />
-        </Svg>
-      ) : (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Rect x={3.1} y={4.7} width={15.8} height={14.4} rx={2.6} {...outline} />
-          <Line x1={3.1} y1={9.0} x2={18.9} y2={9.0} {...outline} />
-          <Line x1={7.3} y1={2.7} x2={7.3} y2={5.9} {...outline} />
-          <Line x1={14.7} y1={2.7} x2={14.7} y2={5.9} {...outline} />
-          <Rect x={8.8} y={11.7} width={4.4} height={4.4} rx={1.1} {...outline} />
-        </Svg>
-      );
-
-    case 'analytics':
-      // Analytics — 3-bar ascending strength chart outline vs solid filled bars
-      return focused ? (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Rect x={2.8} y={11.8} width={4.6} height={7.6} rx={1.6} fill={color} />
-          <Rect x={8.7} y={7.6} width={4.6} height={11.8} rx={1.6} fill={color} />
-          <Rect x={14.6} y={2.8} width={4.6} height={16.6} rx={1.6} fill={color} />
-        </Svg>
-      ) : (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Rect x={3.2} y={12.4} width={4.1} height={6.8} rx={1.4} {...outline} />
-          <Rect x={8.95} y={8.2} width={4.1} height={11.0} rx={1.4} {...outline} />
-          <Rect x={14.7} y={3.2} width={4.1} height={16.0} rx={1.4} {...outline} />
-        </Svg>
-      );
-
-    case 'settings':
-      // Settings — Apple HIG gear outline vs solid filled gear with circular center cutout
-      return focused ? (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Path d={GEAR_FILLED_PATH} fill={color} fillRule="evenodd" />
-        </Svg>
-      ) : (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Path d={GEAR_OUTLINE_PATH} {...outline} />
-          <Circle cx={11} cy={11} r={2.8} {...outline} />
-        </Svg>
-      );
-
-    default:
-      // Fallback — crisp circle outline vs filled circle
-      return focused ? (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Circle cx={11} cy={11} r={7.6} fill={color} />
-        </Svg>
-      ) : (
-        <Svg width={22} height={22} viewBox="0 0 22 22">
-          <Circle cx={11} cy={11} r={7.4} {...outline} />
-        </Svg>
-      );
-  }
 }
 
 /**
@@ -180,11 +45,16 @@ export const GlassTabBar = React.memo(function GlassTabBar({
   const theme = useThemeColors();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
+  const { isTablet } = useResponsiveLayout();
   const isDark = colorScheme === 'dark';
   const isWeb = Platform.OS === 'web';
   const hasActiveWorkout = useActiveWorkoutStore((s) =>
     Boolean(s.isActive && s.session && !s.session.endedAt),
   );
+
+  const currentRouteName = state.routes[state.index]?.name ?? '';
+  const hideMiniBarOnRoute = currentRouteName === 'index' || currentRouteName === 'workout';
+  const showMiniBar = hasActiveWorkout && !hideMiniBarOnRoute;
 
   const [reduceTransparency, setReduceTransparency] = React.useState(false);
   const [keyboardFocusKey, setKeyboardFocusKey] = React.useState<string | null>(null);
@@ -259,7 +129,7 @@ export const GlassTabBar = React.memo(function GlassTabBar({
     if (options?.href === null) {
       return false;
     }
-    if (route.name === 'workout') {
+    if (route.name === 'workout' || route.name === 'settings') {
       return false;
     }
     return true;
@@ -269,6 +139,8 @@ export const GlassTabBar = React.memo(function GlassTabBar({
   const tabCount = Math.max(visibleRoutes.length, 1);
   const foundActiveIndex = visibleRoutes.findIndex((route) => route.key === focusedKey);
   const activeIndex = foundActiveIndex >= 0 ? foundActiveIndex : 0;
+  const hasVisibleActiveTab =
+    dragHoverIndex !== null || optimisticIndex !== null || foundActiveIndex >= 0;
 
   // Keep latest navigation/routes in refs so window drag listeners stay stable while
   // switching tabs live mid-drag.
@@ -560,13 +432,24 @@ export const GlassTabBar = React.memo(function GlassTabBar({
 
   const glassSurfaceBg = reduceTransparency ? theme.surface : theme.tabBar;
 
+  // Only apply native shadow props off-web so RN Web never leaks a huge dark shadow.
+  const nativeShadowStyle = !isWeb
+    ? {
+        shadowColor: isDark ? '#000000' : '#0B1020',
+        shadowOpacity: isDark ? 0.42 : 0.14,
+        shadowOffset: { width: 0, height: 8 },
+        shadowRadius: 18,
+        elevation: 6,
+      }
+    : null;
+
   // Crisp Liquid Glass shell (border + shadow stay on the container; blur/background
   // live on a dedicated backdrop layer so the sliding pill never re-rasterizes blur).
   const webCapsuleStyle = isWeb
     ? ({
         boxShadow: isDark
-          ? '0 14px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
-          : '0 12px 34px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+          ? '0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+          : '0 6px 20px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
       } as any)
     : null;
 
@@ -598,6 +481,11 @@ export const GlassTabBar = React.memo(function GlassTabBar({
 
   const webGlassIsolationStyle = isWeb ? ({ isolation: 'isolate' } as any) : null;
 
+  // Tablet (834px) must not stretch the dock pill across ~800px — cap & center it.
+  const tabletDockConstraintStyle = isTablet
+    ? ({ width: '100%', maxWidth: 480, alignSelf: 'center' } as any)
+    : null;
+
   const tabSlotWidth = tabRowWidth > 0 ? tabRowWidth / tabCount : 0;
 
   const webTabRowInteractionStyle = isWeb
@@ -620,7 +508,7 @@ export const GlassTabBar = React.memo(function GlassTabBar({
       style={[
         styles.root,
         webRootStyle,
-        { height: bottomOffset + (hasActiveWorkout ? 138 : 78) },
+        { height: bottomOffset + (showMiniBar ? 138 : 78) },
       ]}
     >
       {/* Bottom scroll-edge fade so content dissolves under the floating pill */}
@@ -633,27 +521,27 @@ export const GlassTabBar = React.memo(function GlassTabBar({
         ]}
       />
 
-      <ActiveWorkoutMiniBar
-        bottomOffset={bottomOffset + 74}
-        reduceTransparency={reduceTransparency}
-      />
+      {showMiniBar ? (
+        <ActiveWorkoutMiniBar
+          bottomOffset={bottomOffset + 74}
+          reduceTransparency={reduceTransparency}
+        />
+      ) : null}
 
       <View
         pointerEvents="box-none"
         style={[
           styles.shadowWrapper,
           webShadowWrapperStyle,
-          {
-            bottom: bottomOffset,
-            shadowColor: isDark ? '#000000' : '#0B1020',
-            shadowOpacity: isDark ? 0.42 : 0.14,
-          },
+          { bottom: bottomOffset },
+          nativeShadowStyle,
         ]}
       >
         <View
           style={[
             styles.glass,
             webGlassIsolationStyle,
+            tabletDockConstraintStyle,
             {
               borderColor: theme.tabBarBorder,
             },
@@ -696,6 +584,7 @@ export const GlassTabBar = React.memo(function GlassTabBar({
                 style={[
                   styles.activePill,
                   {
+                    opacity: hasVisibleActiveTab ? 1 : 0,
                     backgroundColor: isLensElevated
                       ? isDark
                         ? 'rgba(147, 197, 253, 0.24)'
@@ -731,6 +620,7 @@ export const GlassTabBar = React.memo(function GlassTabBar({
                 style={[
                   styles.activePill,
                   {
+                    opacity: hasVisibleActiveTab ? 1 : 0,
                     backgroundColor: activeBackground,
                     width: tabSlotWidth,
                     transform: [
@@ -856,10 +746,22 @@ export const GlassTabBar = React.memo(function GlassTabBar({
                           : null,
                     ]}
                   >
-                    <TabIcon name={route.name} color={color} focused={isVisualFocused} />
+                    <NavIcon
+                      name={route.name}
+                      color={color}
+                      size={20}
+                      focused={isVisualFocused}
+                      strokeWidth={1.75}
+                    />
                   </View>
                   {options.title ? (
-                    <Text style={[styles.label, { color }]} numberOfLines={1}>
+                    <Text
+                      style={[
+                        styles.label,
+                        { color, fontWeight: isVisualFocused ? '600' : '500' },
+                      ]}
+                      numberOfLines={1}
+                    >
                       {options.title}
                     </Text>
                   ) : null}
@@ -891,9 +793,6 @@ const styles = StyleSheet.create({
     left: 16,
     right: 16,
     borderRadius: 999,
-    shadowOffset: { width: 0, height: 8 },
-    shadowRadius: 18,
-    elevation: 6,
   },
   glass: {
     borderRadius: 999,
@@ -940,7 +839,6 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 12,
     lineHeight: 14,
-    fontWeight: '700',
-    marginTop: 3,
+    marginTop: 2,
   },
 });

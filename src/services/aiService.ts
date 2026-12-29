@@ -6,10 +6,26 @@
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  getCachedAiResponse,
+  hashAiCacheKey,
+  setCachedAiResponse,
+} from './aiResponseCache';
+import {
   buildAthleteCoachContextPrompt,
   getAthleteCoachProfile,
   parseBlacklistArray,
 } from './athleteCoachContextService';
+import type {
+  NormalizedDailyAnalysis,
+  NormalizedDailyAnalysisV2,
+  NormalizedDailyAnalysisLegacy,
+  NormalizedWeeklyReview,
+} from '@/src/lib/aiReportNormalizer';
+import type {
+  FormAiFeedback,
+  FormLiftFamily,
+  PeriodicFormLiftTrend,
+} from '@/src/domain/types';
 
 const STORAGE_KEY = 'powerlog-ai-config';
 const WEB_AI_BASE_URL = '/api/ai';
@@ -19,24 +35,57 @@ interface AIConfig {
   authToken: string;
 }
 
+const isAbortError = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+
+export class AICancelledError extends Error {
+  constructor(message = 'AI request cancelled') {
+    super(message);
+    this.name = 'AICancelledError';
+  }
+}
+
+export const isAICancelledError = (error: unknown): boolean =>
+  error instanceof AICancelledError ||
+  (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AICancelledError');
+
 const fetchWithTimeout = async (
   url: string,
   options: RequestInit,
   timeoutMs: number,
   timeoutMessage: string,
+  externalSignal?: AbortSignal,
 ): Promise<Response> => {
+  if (externalSignal?.aborted) {
+    throw new AICancelledError();
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let cancelledByUser = false;
+
+  const onExternalAbort = () => {
+    cancelledByUser = true;
+    controller.abort();
+  };
+
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error(timeoutMessage);
+    if (cancelledByUser || externalSignal?.aborted) {
+      throw new AICancelledError();
+    }
+    if (isAbortError(error)) {
+      const timeoutError = new Error(timeoutMessage);
+      timeoutError.name = 'AbortError';
+      throw timeoutError;
     }
     throw error;
   } finally {
     clearTimeout(timeout);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 };
 
@@ -199,8 +248,17 @@ const rawAIRequest = (
   });
 };
 
+export interface AIStreamProgress {
+  chars: number;
+  model?: string;
+  delta?: string;
+}
+
 interface AIRequestOptions {
   timeout?: number;
+  stream?: boolean;
+  onStreamProgress?: (progress: AIStreamProgress) => void;
+  signal?: AbortSignal;
 }
 
 const COACHING_CONTEXT_ENDPOINTS = new Set([
@@ -208,6 +266,16 @@ const COACHING_CONTEXT_ENDPOINTS = new Set([
   '/weekly-review',
   '/daily-strength-analysis',
   '/workout-suggestion',
+  '/fatigue-adjustment',
+  '/form-analysis',
+]);
+
+// High-cost, long-running generation endpoints must not be blindly retried on
+// timeout, otherwise a single user action can trigger duplicate billed requests.
+const NO_TIMEOUT_RETRY_ENDPOINTS = new Set([
+  '/generate-plan',
+  '/weekly-review',
+  '/form-analysis',
 ]);
 
 const enrichWithAthleteContext = (endpoint: string, body: unknown): unknown => {
@@ -244,6 +312,148 @@ const enrichWithAthleteContext = (endpoint: string, body: unknown): unknown => {
   return enriched;
 };
 
+const buildStreamTimeoutError = (): Error => {
+  const err = new Error('AI request timed out. Please try again.');
+  err.name = 'AbortError';
+  return err;
+};
+
+const consumeSseResponse = async <T>(
+  resp: Response,
+  onStreamProgress?: (progress: AIStreamProgress) => void,
+  externalSignal?: AbortSignal,
+  timeoutMs?: number,
+): Promise<T> => {
+  if (externalSignal?.aborted) {
+    throw new AICancelledError();
+  }
+
+  const reader = resp.body?.getReader?.();
+  if (!reader) {
+    return (await resp.json()) as T;
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalResult: T | null = null;
+  let streamError: Error | null = null;
+  let timedOut = false;
+
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      void reader.cancel().catch(() => undefined);
+    }, timeoutMs);
+  }
+
+  const handleFrame = (rawFrame: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of rawFrame.split(/\r?\n/)) {
+      const line = rawLine.trimEnd();
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join('\n').trim();
+    if (!rawData) return;
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+
+    if (eventName === 'chunk') {
+      onStreamProgress?.({
+        chars: typeof parsed.chars === 'number' ? parsed.chars : 0,
+        model: typeof parsed.model === 'string' ? parsed.model : undefined,
+        delta: typeof parsed.delta === 'string' ? parsed.delta : undefined,
+      });
+    } else if (eventName === 'result') {
+      finalResult = parsed as T;
+    } else if (eventName === 'error') {
+      streamError = new Error(
+        (typeof parsed.message === 'string' && parsed.message) ||
+          (typeof parsed.error === 'string' && parsed.error) ||
+          'AI streaming request failed',
+      );
+      streamError.name = 'AIServerError';
+    }
+  };
+
+  const onExternalAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  externalSignal?.addEventListener('abort', onExternalAbort);
+
+  try {
+    while (true) {
+      if (timedOut) {
+        throw buildStreamTimeoutError();
+      }
+      if (externalSignal?.aborted) {
+        throw new AICancelledError();
+      }
+
+      let readResult: ReadableStreamReadResult<Uint8Array>;
+      try {
+        readResult = await reader.read();
+      } catch (error) {
+        if (timedOut) {
+          throw buildStreamTimeoutError();
+        }
+        if (externalSignal?.aborted) {
+          throw new AICancelledError();
+        }
+        throw error;
+      }
+
+      if (timedOut) {
+        throw buildStreamTimeoutError();
+      }
+      if (externalSignal?.aborted) {
+        throw new AICancelledError();
+      }
+
+      const { done, value } = readResult;
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done });
+      }
+      if (done) {
+        buffer += decoder.decode();
+      }
+
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        handleFrame(frame);
+      }
+
+      if (done) {
+        if (buffer.trim().length > 0) {
+          handleFrame(buffer);
+        }
+        break;
+      }
+    }
+  } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  if (streamError) throw streamError;
+  if (finalResult !== null) return finalResult;
+  throw new Error('AI stream ended without a final result');
+};
+
 const aiRequest = async <T>(
   endpoint: string,
   body: unknown,
@@ -253,9 +463,11 @@ const aiRequest = async <T>(
     throw new Error('AI service not configured');
   }
 
-  const url = Platform.OS === 'web'
+  const wantsStream = Platform.OS === 'web' && Boolean(options.stream || options.onStreamProgress);
+  const baseEndpointUrl = Platform.OS === 'web'
     ? `${config.baseUrl}${endpoint}`
     : `${config.baseUrl}/ai${endpoint}`;
+  const url = wantsStream ? `${baseEndpointUrl}?stream=1` : baseEndpointUrl;
   const timeoutMs = options.timeout ?? 30000;
   const payload = JSON.stringify(enrichWithAthleteContext(endpoint, body));
 
@@ -263,13 +475,33 @@ const aiRequest = async <T>(
   // Keep fetch on web where it's natively supported.
   if (Platform.OS !== 'web') {
     return new Promise<T>((resolve, reject) => {
+      if (options.signal?.aborted) {
+        reject(new AICancelledError());
+        return;
+      }
+
       const xhr = new XMLHttpRequest();
       xhr.open('POST', url, true);
       xhr.setRequestHeader('Content-Type', 'application/json');
       xhr.setRequestHeader('Authorization', `Bearer ${config.authToken}`);
       xhr.timeout = timeoutMs;
 
+      const cleanup = () => {
+        options.signal?.removeEventListener('abort', onAbort);
+      };
+
+      const onAbort = () => {
+        cleanup();
+        try {
+          xhr.abort();
+        } catch { /* ignore */ }
+        reject(new AICancelledError());
+      };
+
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+
       xhr.onload = () => {
+        cleanup();
         if (xhr.status >= 200 && xhr.status < 300) {
           try {
             resolve(JSON.parse(xhr.responseText) as T);
@@ -286,8 +518,18 @@ const aiRequest = async <T>(
         }
       };
 
-      xhr.onerror = () => reject(new Error(`Network error: could not reach ${config.baseUrl}. Check your connection and AI backend URL.`));
-      xhr.ontimeout = () => reject(new Error('AI request timed out. Please try again.'));
+      xhr.onerror = () => {
+        cleanup();
+        reject(new Error(`Network error: could not reach ${config.baseUrl}. Check your connection and AI backend URL.`));
+      };
+      xhr.ontimeout = () => {
+        cleanup();
+        reject(new Error('AI request timed out. Please try again.'));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        reject(new AICancelledError());
+      };
       xhr.send(payload);
     });
   }
@@ -296,18 +538,20 @@ const aiRequest = async <T>(
   for (let attempt = 0; attempt < 2; attempt++) {
     let isRateLimited = false;
     try {
+      const headers: Record<string, string> = wantsStream
+        ? { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
+        : { 'Content-Type': 'application/json' };
       const resp = await fetchWithTimeout(
         url,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers,
           body: payload,
           credentials: 'include',
         },
         timeoutMs,
         'AI request timed out. Please try again.',
+        options.signal,
       );
 
       if (!resp.ok) {
@@ -330,13 +574,32 @@ const aiRequest = async <T>(
         throw new Error((err as any).message ?? (err as any).error ?? `HTTP ${resp.status}`);
       }
 
+      const contentType = resp.headers?.get?.('content-type')?.toLowerCase() ?? '';
+      if (wantsStream && contentType.includes('text/event-stream')) {
+        return await consumeSseResponse<T>(
+          resp,
+          options.onStreamProgress,
+          options.signal,
+          timeoutMs,
+        );
+      }
+
       return await resp.json() as T;
     } catch (error: any) {
+      if (isAICancelledError(error)) {
+        throw error;
+      }
+      if (error?.name === 'AIServerError') {
+        throw error;
+      }
       if (isRateLimited) {
         throw error;
       }
       const msg = error?.message?.toLowerCase() ?? '';
-      if (attempt === 0 && (msg.includes('network') || msg.includes('fetch') || msg.includes('timeout'))) {
+      const isNetworkError = msg.includes('network') || msg.includes('fetch');
+      const isTimeoutError = isAbortError(error) || msg.includes('timed out') || msg.includes('timeout');
+      const canRetry = isNetworkError || (isTimeoutError && !NO_TIMEOUT_RETRY_ENDPOINTS.has(endpoint));
+      if (attempt === 0 && canRetry) {
         await new Promise(r => setTimeout(r, 1000));
         continue;
       }
@@ -360,32 +623,13 @@ export interface SessionSummaryResponse {
   };
 }
 
+type DailyStrengthAnalysisDataV2OrLegacy =
+  | NormalizedDailyAnalysisV2
+  | NormalizedDailyAnalysisLegacy;
+
 export interface DailyStrengthAnalysisResponse {
   success: boolean;
-  data: {
-    oneLineConclusion: string;
-    completionAnalysis: string;
-    stimulusAnalysis: string;
-    intensityAnalysis: string;
-    fatigueAndRiskAnalysis: string;
-    goalMatchAnalysis: string;
-    nextSessionAdjustments: Array<{ exercise: string; recommendation: string; reason: string }>;
-    scores: {
-      completion: number;
-      stimulusEffectiveness: number;
-      intensityRationality: number;
-      fatigueControl: number;
-      exerciseStructure: number;
-    };
-    structuredSummary: {
-      identifiedGoal: 'hypertrophy' | 'strength' | 'powerbuilding' | 'fat_loss_maintenance' | 'technique' | 'recovery' | 'unknown';
-      effectiveSets: number;
-      mainStimulus: string[];
-      keyRisks: string[];
-      nextFocus: string;
-      libraryNote: string;
-    };
-  };
+  data: NormalizedDailyAnalysis | DailyStrengthAnalysisDataV2OrLegacy;
 }
 
 export interface WorkoutSuggestionResponse {
@@ -426,14 +670,14 @@ export interface NutritionParseResponse {
 
 export interface WeeklyReviewResponse {
   success: boolean;
-  data: {
-    weekSummary: string;
-    liftAnalysis: Array<{ lift: string; assessment: string; trend: 'up' | 'stable' | 'down' }>;
-    volumeTrend: 'increasing' | 'stable' | 'decreasing';
-    fatigueSigns: string[];
-    suggestions: Array<{ type: string; content: string }>;
-    deloadRecommendation: { needed: boolean; reasoning: string };
-    nextWeekFocus: string;
+  data: Omit<NormalizedWeeklyReview, 'schemaVersion' | 'deloadRecommendation'> & {
+    schemaVersion?: 1 | 2;
+    deloadRecommendation: {
+      needed: boolean;
+      level?: 'none' | 'local_reduce' | 'reactive_deload';
+      reasoning: string;
+      prescription?: string;
+    };
   };
 }
 
@@ -446,6 +690,7 @@ const summaryCache = new Map<string, SessionSummaryResponse>();
 /**
  * Generate AI summary for a completed workout session.
  * Results are cached in-memory by sessionId to avoid redundant API calls.
+ * @deprecated Kept for backward compatibility. Prefer the v2 daily strength analysis flow.
  */
 export const requestSessionSummary = async (
   data: {
@@ -469,64 +714,104 @@ export const requestSessionSummary = async (
   },
   sessionId?: string,
 ): Promise<SessionSummaryResponse> => {
-  if (sessionId && summaryCache.has(sessionId)) {
-    return summaryCache.get(sessionId)!;
+  if (sessionId) {
+    if (summaryCache.has(sessionId)) {
+      return summaryCache.get(sessionId)!;
+    }
+    const persisted = getCachedAiResponse<SessionSummaryResponse>(`session-summary:${sessionId}`);
+    if (persisted) {
+      summaryCache.set(sessionId, persisted);
+      return persisted;
+    }
   }
-  const result = await aiRequest<SessionSummaryResponse>('/session-summary', data);
+  const result = await aiRequest<SessionSummaryResponse>('/session-summary', data, { timeout: 60_000 });
   if (sessionId) {
     summaryCache.set(sessionId, result);
+    setCachedAiResponse(`session-summary:${sessionId}`, result);
   }
   return result;
 };
 
-export const requestDailyStrengthAnalysis = (data: {
-  session: {
-    durationSeconds: number;
-    totalVolume: number;
-    completionRate: number;
-    perceivedGoal?: 'hypertrophy' | 'strength' | 'powerbuilding' | 'fat_loss_maintenance' | 'technique' | 'recovery' | 'unknown';
-    notes?: string;
-  };
-  exercises: Array<{
-    nameEn: string;
-    nameZh: string;
-    category?: string;
-    liftFamily?: string;
-    role: string;
-    muscleGroups?: string[];
-    sets: Array<{
-      setNumber: number;
-      plannedWeight?: number;
-      actualWeight?: number;
-      plannedReps?: number;
-      actualReps?: number;
-      plannedRpe?: number;
-      actualRpe?: number;
-      rir?: number;
-      completed: boolean;
-      isWarmup?: boolean;
+export const requestDailyStrengthAnalysis = async (
+  data: {
+    session: {
+      durationSeconds: number;
+      totalVolume: number;
+      completionRate: number;
+      perceivedGoal?: 'hypertrophy' | 'strength' | 'powerbuilding' | 'fat_loss_maintenance' | 'technique' | 'recovery' | 'unknown';
+      notes?: string;
+      currentPhase?: string;
+      weekNumber?: number;
+    };
+    exercises: Array<{
+      nameEn: string;
+      nameZh: string;
+      category?: string;
+      liftFamily?: string;
+      role: string;
+      muscleGroups?: string[];
+      sets: Array<{
+        setNumber: number;
+        plannedWeight?: number;
+        actualWeight?: number;
+        plannedReps?: number;
+        actualReps?: number;
+        plannedRpe?: number;
+        actualRpe?: number;
+        rir?: number;
+        completed: boolean;
+        isWarmup?: boolean;
+        notes?: string;
+      }>;
+    }>;
+    history?: Array<{
+      date: string;
+      exerciseNameEn: string;
+      exerciseNameZh: string;
+      topWeight?: number;
+      topReps?: number;
+      avgRpe?: number;
+      setsCompleted?: number;
+      setsTotal?: number;
       notes?: string;
     }>;
-  }>;
-  history?: Array<{
-    date: string;
-    exerciseNameEn: string;
-    exerciseNameZh: string;
-    topWeight?: number;
-    topReps?: number;
-    avgRpe?: number;
-    setsCompleted?: number;
-    setsTotal?: number;
-    notes?: string;
-  }>;
-  recovery?: {
-    sleepQuality?: string;
-    soreness?: string;
-    stress?: string;
-    painNotes?: string;
-  };
-}): Promise<DailyStrengthAnalysisResponse> =>
-  aiRequest('/daily-strength-analysis', data, { timeout: 120000 });
+    recovery?: {
+      sleepQuality?: string;
+      soreness?: string;
+      stress?: string;
+      painNotes?: string;
+    };
+    formAnalyses?: Array<{
+      exerciseNameEn: string;
+      exerciseNameZh: string;
+      liftFamily: string;
+      setNumber?: number | null;
+      weightKg?: number | null;
+      repCount: number;
+      velocityLossPct?: number | null;
+      firstRepMcvMs?: number | null;
+      lastRepMcvMs?: number | null;
+      suggestedRpe?: number | null;
+      actualRpeAtSave?: number | null;
+      depthPassRate?: number | null;
+      avgTorsoLeanDeg?: number | null;
+      flagSummary?: Record<string, number>;
+    }>;
+  },
+  options?: { bypassCache?: boolean; onStreamProgress?: (progress: AIStreamProgress) => void },
+): Promise<DailyStrengthAnalysisResponse> => {
+  const cacheKey = hashAiCacheKey('daily-strength-analysis:v2', data);
+  if (!options?.bypassCache) {
+    const cached = getCachedAiResponse<DailyStrengthAnalysisResponse>(cacheKey);
+    if (cached) return cached;
+  }
+  const result = await aiRequest<DailyStrengthAnalysisResponse>('/daily-strength-analysis', data, {
+    timeout: 95_000,
+    onStreamProgress: options?.onStreamProgress,
+  });
+  setCachedAiResponse(cacheKey, result);
+  return result;
+};
 
 /**
  * Get AI suggestion for next set during workout.
@@ -559,48 +844,61 @@ export const requestNutritionTags = (data: {
   aiRequest('/nutrition-tags', data, { timeout: 10000 });
 
 export const requestNutritionParse = (data: {
-  text: string;
+  text?: string;
+  imageBase64?: string;
+  imageMimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
   locale?: 'zh' | 'en';
   bodyweight?: number;
   proteinTarget?: number;
   calorieTarget?: number;
 }): Promise<NutritionParseResponse> =>
-  aiRequest('/nutrition-parse', data, { timeout: 15000 });
+  aiRequest('/nutrition-parse', data, { timeout: data.imageBase64 ? 45_000 : 25_000 });
 
 /**
  * Generate weekly training review.
  */
-export const requestWeeklyReview = (data: {
-  sessions: Array<{
-    date: string;
-    durationSeconds: number;
-    totalVolume: number;
-    completionRate: number;
-    mainLifts: Array<{
-      nameEn: string;
-      nameZh: string;
-      topWeight: number;
-      topReps: number;
-      avgRpe: number;
+export const requestWeeklyReview = (
+  data: {
+    sessions: Array<{
+      date: string;
+      durationSeconds: number;
+      totalVolume: number;
+      completionRate: number;
+      mainLifts: Array<{
+        nameEn: string;
+        nameZh: string;
+        topWeight: number;
+        topReps: number;
+        avgRpe: number;
+        role?: string;
+        workingSets?: number;
+        plannedRpe?: number;
+      }>;
     }>;
-  }>;
-  bodyweightEntries: Array<{ date: string; bodyweight: number }>;
-  nutritionEntries?: Array<{
-    date: string;
-    totalCalories?: number;
-    totalProtein?: number;
-    totalCarbs?: number;
-    totalFat?: number;
-    statusTags?: string[];
-  }>;
-  nutritionTargets?: {
-    proteinTarget?: number;
-    calorieTarget?: number;
-  };
-  currentPhase?: string;
-  weekNumber?: number;
-}): Promise<WeeklyReviewResponse> =>
-  aiRequest('/weekly-review', data, { timeout: 60000 });
+    bodyweightEntries: Array<{ date: string; bodyweight: number }>;
+    nutritionEntries?: Array<{
+      date: string;
+      totalCalories?: number;
+      totalProtein?: number;
+      totalCarbs?: number;
+      totalFat?: number;
+      statusTags?: string[];
+    }>;
+    nutritionTargets?: {
+      proteinTarget?: number;
+      calorieTarget?: number;
+    };
+    currentPhase?: string;
+    weekNumber?: number;
+    muscleGroupSets?: Array<{ muscle: string; sets: number }>;
+    formAnalysisSummary?: PeriodicFormLiftTrend[];
+  },
+  options?: { onStreamProgress?: (progress: AIStreamProgress) => void },
+): Promise<WeeklyReviewResponse> =>
+  aiRequest('/weekly-review', data, {
+    timeout: 95_000,
+    onStreamProgress: options?.onStreamProgress,
+  });
 
 // --- Plan Generation ---
 
@@ -621,10 +919,16 @@ export interface PlanGenerationResponse {
         estimatedDuration: number;
         exercises: Array<{
           exerciseNameEn: string;
+          exerciseNameZh?: string;
+          category?: string;
+          liftFamily?: string;
+          equipment?: string;
+          muscleGroups?: string[];
           role: string;
           variation?: string;
           targetSets: number;
           targetReps: number;
+          targetRepRange?: string | null;
           targetRpe: number | null;
           targetPercent: number | null;
           targetLoad?: number | null;
@@ -634,6 +938,7 @@ export interface PlanGenerationResponse {
             setNumber?: number;
             setLabel?: string;
             targetReps?: number;
+            targetRepRange?: string | null;
             targetLoad?: number;
             targetRpe?: number;
             targetPercent?: number;
@@ -649,27 +954,37 @@ export interface PlanGenerationResponse {
 /**
  * Generate a complete training program via AI.
  */
-export const requestPlanGeneration = (data: {
-  goalType: 'hypertrophy' | 'strength' | 'maintenance' | 'powerbuilding';
-  experienceLevel?: 'beginner' | 'intermediate' | 'advanced';
-  trainingDaysPerWeek: number;
-  maxSessionDuration: number;
-  durationWeeks: number;
-  includesDeload: boolean;
-  squatMax: number;
-  benchMax: number;
-  deadliftMax: number;
-  weakPoints?: string[];
-  availableEquipment?: string[];
-  limitations?: string[];
-  volumeTolerance?: 'low' | 'medium' | 'high';
-  intensityPreference?: 'conservative' | 'moderate' | 'aggressive';
-  progressionStyle?: 'rpe' | 'percentage' | 'double_progression';
-  currentBodyweight?: number;
-  avoidExercises?: string[];
-  includeExercises?: string[];
-}): Promise<PlanGenerationResponse> =>
-  aiRequest('/generate-plan', data, { timeout: 120000 });
+export const requestPlanGeneration = (
+  data: {
+    goalType: 'hypertrophy' | 'strength' | 'maintenance' | 'powerbuilding';
+    experienceLevel?: 'beginner' | 'intermediate' | 'advanced';
+    trainingDaysPerWeek: number;
+    maxSessionDuration: number;
+    durationWeeks: number;
+    includesDeload: boolean;
+    squatMax?: number | null;
+    benchMax?: number | null;
+    deadliftMax?: number | null;
+    unknownMaxes?: boolean;
+    skipBigThree?: boolean;
+    weakPoints?: string[];
+    availableEquipment?: string[];
+    limitations?: string[];
+    volumeTolerance?: 'low' | 'medium' | 'high';
+    intensityPreference?: 'conservative' | 'moderate' | 'aggressive';
+    progressionStyle?: 'rpe' | 'percentage' | 'double_progression';
+    currentBodyweight?: number;
+    avoidExercises?: string[];
+    includeExercises?: string[];
+    locale?: 'zh-CN' | 'en';
+  },
+  options?: { onStreamProgress?: (progress: AIStreamProgress) => void; signal?: AbortSignal },
+): Promise<PlanGenerationResponse> =>
+  aiRequest('/generate-plan', data, {
+    timeout: 125_000,
+    onStreamProgress: options?.onStreamProgress,
+    signal: options?.signal,
+  });
 
 export interface FatigueAdjustmentRequest {
   programId: string;
@@ -677,9 +992,17 @@ export interface FatigueAdjustmentRequest {
   strategy: string;
   adjustmentWindow: { startDate: string; endDate: string; startWeek: number; weeksToAdjust: number };
   userMaxes: { squat?: number; bench?: number; deadlift?: number };
+  fatigueSignals?: {
+    recentCompletionRate?: number;
+    recentRpeDeviation?: number;
+    lastDeloadWeeksAgo?: number;
+    avgRpe?: number;
+    painNotes?: string;
+  };
   plannedSetsPreview: Array<{
     plannedSetId: string;
     weekNumber: number;
+    weekPhase?: string;
     dayNumber: number;
     scheduledDate: string;
     exerciseName: string;
@@ -697,10 +1020,11 @@ export interface FatigueAdjustmentRequest {
 export interface FatigueAdjustmentResponse {
   adjustments: Array<{
     plannedSetId: string;
-    action: 'adjust_load' | 'adjust_rpe' | 'no_change';
+    action: 'adjust_load' | 'adjust_rpe' | 'reduce_sets' | 'no_change';
     loadMultiplier?: number;
     newTargetLoad?: number;
     rpeDelta?: number;
+    removeSet?: boolean;
     reason: string;
   }>;
   summary: {
@@ -711,10 +1035,19 @@ export interface FatigueAdjustmentResponse {
   };
 }
 
-export const requestFatigueAdjustment = (
+export const requestFatigueAdjustment = async (
   data: FatigueAdjustmentRequest,
-): Promise<FatigueAdjustmentResponse> =>
-  aiRequest('/fatigue-adjustment', data, { timeout: 60000 });
+): Promise<FatigueAdjustmentResponse> => {
+  const response = await aiRequest<FatigueAdjustmentResponse | { success: boolean; data: FatigueAdjustmentResponse }>(
+    '/fatigue-adjustment',
+    data,
+    { timeout: 65_000 },
+  );
+  if (response && typeof response === 'object' && 'data' in response && response.data && 'adjustments' in response.data) {
+    return response.data;
+  }
+  return response as FatigueAdjustmentResponse;
+};
 
 /**
  * Parse a free-text training plan (pasted from external AI) into
@@ -723,4 +1056,60 @@ export const requestFatigueAdjustment = (
 export const requestPlanParse = (data: {
   planText: string;
 }): Promise<PlanGenerationResponse> =>
-  aiRequest('/parse-plan', data, { timeout: 120000 });
+  aiRequest('/parse-plan', data, { timeout: 95_000 });
+
+// --- Form Analysis (Vision) ---
+
+export interface FormAnalysisKeyframePayload {
+  tag: 'setup' | 'bottom' | 'sticking_point' | 'lockout';
+  timestampMs: number;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  imageBase64: string;
+}
+
+export interface FormAnalysisRequest {
+  exercise: {
+    nameEn: string;
+    nameZh: string;
+    liftFamily: FormLiftFamily;
+    weightKg?: number;
+    plannedReps?: number;
+    plannedRpe?: number;
+  };
+  report: {
+    activeSide: 'left' | 'right';
+    durationMs: number;
+    fps: number;
+    repCount: number;
+    velocityLossPct: number | null;
+    suggestedRpe: number | null;
+    firstRepMcvMs: number | null;
+    lastRepMcvMs: number | null;
+    depthPassRate: number | null;
+    avgTorsoLeanDeg: number | null;
+    maxBarDriftNorm: number | null;
+    flagSummary: Record<string, number>;
+    avgConfidence: number;
+    calibrated: boolean;
+    reps: Array<Record<string, unknown>>;
+    warnings: string[];
+  };
+  keyframes?: FormAnalysisKeyframePayload[];
+  userNotes?: string;
+  locale?: 'zh' | 'en';
+}
+
+export interface FormAnalysisResponse {
+  success: boolean;
+  data: FormAiFeedback;
+  model?: string;
+}
+
+export const requestFormAnalysis = async (
+  data: FormAnalysisRequest,
+  options?: { onStreamProgress?: (progress: AIStreamProgress) => void },
+): Promise<FormAnalysisResponse> =>
+  aiRequest<FormAnalysisResponse>('/form-analysis', data, {
+    timeout: 95_000,
+    onStreamProgress: options?.onStreamProgress,
+  });

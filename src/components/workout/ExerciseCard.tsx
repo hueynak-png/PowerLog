@@ -591,7 +591,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       color: theme.textPrimary,
       fontWeight: '700',
       backgroundColor: theme.surfaceMuted,
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       paddingHorizontal: 8,
       paddingVertical: 2,
       overflow: 'hidden',
@@ -602,7 +602,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       color: theme.textSecondary,
       fontWeight: '600',
       backgroundColor: theme.surfaceMuted,
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       paddingHorizontal: 8,
       paddingVertical: 2,
       overflow: 'hidden',
@@ -610,7 +610,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     namePrimary: {
       fontSize: 20,
       lineHeight: 26,
-      fontWeight: '800',
+      fontWeight: '700',
       letterSpacing: -0.3,
       color: theme.textPrimary,
       flexShrink: 1,
@@ -643,7 +643,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       alignItems: 'center',
       gap: 4,
       backgroundColor: theme.primarySoft,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       paddingHorizontal: 10,
       height: 32,
       justifyContent: 'center',
@@ -654,7 +654,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     progressText: {
       ...typography.footnote,
       color: theme.primary,
-      fontWeight: '800',
+      fontWeight: '700',
       fontVariant: ['tabular-nums'],
     },
     progressTextDone: {
@@ -676,7 +676,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     moreButton: {
       width: 34,
       height: 34,
-      borderRadius: 17,
+      borderRadius: radius.full,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: theme.surface,
@@ -695,7 +695,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     moreButtonText: {
       fontSize: 18,
       lineHeight: 20,
-      fontWeight: '800',
+      fontWeight: '600',
       color: theme.textPrimary,
       letterSpacing: 1,
     },
@@ -708,7 +708,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     popoverMenu: {
       position: 'absolute',
       width: POPOVER_WIDTH,
-      borderRadius: radius.well,
+      borderRadius: radius.md,
       backgroundColor: theme.surface,
       borderWidth: 1,
       borderColor: isDark ? theme.border : theme.borderLight,

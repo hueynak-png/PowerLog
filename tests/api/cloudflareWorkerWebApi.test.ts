@@ -1030,4 +1030,121 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
     expect(badRequestResp.status).toBe(502);
     expect(geminiCalls).toHaveLength(1);
   });
+
+  it('supports multimodal photo input on /api/ai/nutrition-parse and rejects empty payloads', async () => {
+    const db = createMemoryD1();
+    const { bucket } = createMemoryR2();
+    const env = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: ALLOWED_EMAIL,
+    });
+
+    const ownerJwt = await signAccessJwt({ email: ALLOWED_EMAIL });
+
+    let capturedBody: Record<string, unknown> | undefined;
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        items: [
+                          {
+                            nameZh: '即食鸡胸肉',
+                            nameEn: 'Chicken breast',
+                            serving: '150g',
+                            quantity: 1,
+                            unitCalories: 200,
+                            unitProtein: 38,
+                            unitCarbs: 2,
+                            unitFat: 3,
+                          },
+                        ],
+                        suggestedTags: ['high_protein'],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            modelVersion: 'gemini-2.5-flash',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch in test: ${url}`);
+    }) as unknown as typeof fetch;
+
+    // Empty payload is rejected before touching Gemini
+    const emptyRes = await app.request(
+      '/api/ai/nutrition-parse',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': ownerJwt, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+      env,
+    );
+    expect(emptyRes.status).toBe(400);
+    expect(capturedBody).toBeUndefined();
+
+    // Multimodal photo + text payload
+    const multimodalRes = await app.request(
+      '/api/ai/nutrition-parse',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': ownerJwt, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+          imageMimeType: 'image/jpeg',
+          text: '吃了整袋',
+        }),
+      },
+      env,
+    );
+    expect(multimodalRes.status).toBe(200);
+
+    const multimodalJson = (await multimodalRes.json()) as {
+      data: {
+        items: Array<{ nameZh: string; nameEn: string }>;
+        suggestedTags: string[];
+      };
+    };
+    expect(multimodalJson.data.items[0].nameZh).toBe('即食鸡胸肉');
+    expect(multimodalJson.data.suggestedTags).toContain('high_protein');
+
+    expect(capturedBody).toBeDefined();
+    const body = capturedBody as {
+      contents: Array<{ parts: Array<Record<string, unknown>> }>;
+    };
+    const parts = body.contents[0].parts;
+
+    expect(parts).toContainEqual({
+      inlineData: { mimeType: 'image/jpeg', data: '/9j/4AAQSkZJRg==' },
+    });
+    expect(
+      parts.some((part) => typeof part.text === 'string' && part.text.includes('吃了整袋')),
+    ).toBe(true);
+    expect(
+      parts.some(
+        (part) =>
+          typeof part.text === 'string' && part.text.includes('data:image/jpeg;base64,'),
+      ),
+    ).toBe(false);
+  });
 });

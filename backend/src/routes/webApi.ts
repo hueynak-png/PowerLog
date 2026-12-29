@@ -23,13 +23,17 @@ import {
   DEFAULT_GEMINI_PRO_MODEL,
 } from '../services/gemini';
 import { aiRoutes } from './ai';
+import { pushRoutes } from './push';
 import {
   downloadLatestSnapshotForKey,
   downloadSnapshotByIdForKey,
   getLatestSnapshotMetaForKey,
   getSyncStatusForKey,
   listSnapshotsForKey,
+  MAX_DELTA_BODY_BYTES,
   MAX_SNAPSHOT_BYTES,
+  pullDeltaOpsForKey,
+  pushDeltaOpsForKey,
   uploadSnapshotForKey,
 } from './sync';
 
@@ -37,7 +41,7 @@ type AppEnv = { Bindings: Env };
 
 export const webApiRoutes = new Hono<AppEnv>();
 
-const MAX_AI_BODY_BYTES = 512 * 1024;
+const MAX_AI_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_SHEETS_BACKUP_BYTES = 2 * 1024 * 1024;
 
 const AI_ENDPOINTS: readonly string[] = [
@@ -49,6 +53,7 @@ const AI_ENDPOINTS: readonly string[] = [
   'weekly-review',
   'generate-plan',
   'parse-plan',
+  'form-analysis',
 ];
 
 const optionalExecutionCtx = (c: Context<AppEnv>): ExecutionContext | undefined => {
@@ -235,8 +240,9 @@ webApiRoutes.all('/ai/:endpoint', async (c) => {
     );
   }
 
+  const requestSearch = new URL(c.req.url).search;
   const upstream = await aiRoutes.fetch(
-    new Request(new URL(`/${endpoint}`, c.req.url), {
+    new Request(new URL(`/${endpoint}${requestSearch}`, c.req.url), {
       method: 'POST',
       headers: {
         Accept: c.req.header('accept') ?? 'application/json',
@@ -281,14 +287,20 @@ webApiRoutes.all('/sync/snapshot/latest', async (c) => {
     return jsonResponse({ error: 'Snapshot is too large' }, 413);
   }
 
-  return uploadSnapshotForKey(c.env, userOrResponse.syncKeyId, snapshot, {
-    schemaVersion: c.req.header('X-PowerLog-Schema-Version'),
-    sha256: c.req.header('X-PowerLog-Snapshot-Sha256'),
-    expectedSha256: c.req.header('X-PowerLog-Expected-Sha256'),
-    appVersion: c.req.header('X-PowerLog-App-Version'),
-    platform: c.req.header('X-PowerLog-Platform'),
-    clientId: c.req.header('X-PowerLog-Client-Id'),
-  });
+  return uploadSnapshotForKey(
+    c.env,
+    userOrResponse.syncKeyId,
+    snapshot,
+    {
+      schemaVersion: c.req.header('X-PowerLog-Schema-Version'),
+      sha256: c.req.header('X-PowerLog-Snapshot-Sha256'),
+      expectedSha256: c.req.header('X-PowerLog-Expected-Sha256'),
+      appVersion: c.req.header('X-PowerLog-App-Version'),
+      platform: c.req.header('X-PowerLog-Platform'),
+      clientId: c.req.header('X-PowerLog-Client-Id'),
+    },
+    optionalExecutionCtx(c),
+  );
 });
 
 webApiRoutes.all('/sync/snapshot/latest/meta', async (c) => {
@@ -301,6 +313,44 @@ webApiRoutes.all('/sync/snapshot/latest/download', async (c) => {
   const userOrResponse = await requireSyncUser(c, 'GET');
   if (userOrResponse instanceof Response) return userOrResponse;
   return downloadLatestSnapshotForKey(c.env, userOrResponse.syncKeyId);
+});
+
+webApiRoutes.all('/sync/delta/push', async (c) => {
+  const userOrResponse = await requireSyncUser(c, 'POST');
+  if (userOrResponse instanceof Response) return userOrResponse;
+
+  const rawBytes = await readBodyWithLimit(c.req.raw, MAX_DELTA_BODY_BYTES);
+  if (!rawBytes) {
+    return jsonResponse({ error: 'Delta payload is too large' }, 413);
+  }
+
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder().decode(rawBytes));
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  }
+
+  return pushDeltaOpsForKey(
+    c.env,
+    userOrResponse.syncKeyId,
+    body,
+    c.req.header('X-PowerLog-Client-Id'),
+    optionalExecutionCtx(c),
+  );
+});
+
+webApiRoutes.all('/sync/delta/pull', async (c) => {
+  const userOrResponse = await requireSyncUser(c, 'GET');
+  if (userOrResponse instanceof Response) return userOrResponse;
+
+  const url = new URL(c.req.url);
+  return pullDeltaOpsForKey(
+    c.env,
+    userOrResponse.syncKeyId,
+    url.searchParams.get('sinceSeq') ?? undefined,
+    url.searchParams.get('limit') ?? undefined,
+  );
 });
 
 webApiRoutes.all('/backup/sheets/status', async (c) => {
@@ -346,6 +396,16 @@ webApiRoutes.all('/backup/sheets', async (c) => {
       { error: 'Google Sheets backup webhook is not configured yet (set GOOGLE_SHEETS_WEBHOOK_URL)' },
       503,
     );
+  }
+
+  let parsedWebhookUrl: URL;
+  try {
+    parsedWebhookUrl = new URL(webhookUrl);
+  } catch {
+    return jsonResponse({ error: 'Google Sheets backup webhook URL is invalid' }, 500);
+  }
+  if (parsedWebhookUrl.protocol !== 'https:') {
+    return jsonResponse({ error: 'Google Sheets backup webhook must use HTTPS' }, 500);
   }
 
   const rawBytes = await readBodyWithLimit(c.req.raw, MAX_SHEETS_BACKUP_BYTES);
@@ -433,3 +493,5 @@ webApiRoutes.all('/backup/sheets', async (c) => {
     clearTimeout(timeoutId);
   }
 });
+
+webApiRoutes.route('/push', pushRoutes);

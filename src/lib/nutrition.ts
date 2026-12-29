@@ -214,6 +214,21 @@ export const clampFoodQuantity = (qty: number, min = 0.5, max = 20): number => {
 /* 3. Targets & protein / bodyweight conversions                              */
 /* -------------------------------------------------------------------------- */
 
+export type NutritionGoal = 'cut' | 'recomp' | 'maintain' | 'bulk';
+
+export const NUTRITION_GOAL_COEFFICIENTS: Record<
+  NutritionGoal,
+  { kcalPerKg: number; proteinPerKg: number }
+> = {
+  cut: { kcalPerKg: 25, proteinPerKg: 2.1 },
+  recomp: { kcalPerKg: 29, proteinPerKg: 2.0 },
+  maintain: { kcalPerKg: 30, proteinPerKg: 2.0 },
+  bulk: { kcalPerKg: 35, proteinPerKg: 1.8 },
+};
+
+export const MIN_FAT_GRAMS_PER_KG = 0.7;
+export const MIN_FAT_CALORIE_RATIO = 0.20;
+
 export interface ResolvedNutritionTargets {
   proteinTarget: number;
   calorieTarget: number;
@@ -221,10 +236,15 @@ export interface ResolvedNutritionTargets {
   isAutoCalories: boolean;
 }
 
+export interface FullMacroTargets extends ResolvedNutritionTargets {
+  goal: NutritionGoal;
+  fatFloorGrams: number;
+  carbTargetGrams: number;
+}
+
 const DEFAULT_PROTEIN_TARGET_GRAMS = 150;
 const DEFAULT_CALORIE_TARGET = 2400;
-const PROTEIN_PER_KG = 2.0;
-const CALORIES_PER_KG = 30;
+const DEFAULT_NUTRITION_GOAL: NutritionGoal = 'maintain';
 
 const isPositiveFinite = (value: number | null | undefined): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -232,8 +252,10 @@ const isPositiveFinite = (value: number | null | undefined): value is number =>
 export const resolveNutritionTargets = (
   profile: Pick<Profile, 'proteinTargetGrams' | 'calorieTarget'> | null | undefined,
   latestBodyweightKg?: number | null,
+  goal?: NutritionGoal,
 ): ResolvedNutritionTargets => {
   const bodyweight = isPositiveFinite(latestBodyweightKg) ? latestBodyweightKg : null;
+  const coefficients = NUTRITION_GOAL_COEFFICIENTS[goal ?? DEFAULT_NUTRITION_GOAL];
 
   const customProtein = profile ? profile.proteinTargetGrams : null;
   let proteinTarget: number;
@@ -243,7 +265,7 @@ export const resolveNutritionTargets = (
     proteinTarget = Math.round(customProtein);
     isAutoProtein = false;
   } else if (bodyweight !== null) {
-    proteinTarget = Math.round(bodyweight * PROTEIN_PER_KG);
+    proteinTarget = Math.round(bodyweight * coefficients.proteinPerKg);
     isAutoProtein = true;
   } else {
     proteinTarget = DEFAULT_PROTEIN_TARGET_GRAMS;
@@ -258,7 +280,7 @@ export const resolveNutritionTargets = (
     calorieTarget = Math.round(customCalories);
     isAutoCalories = false;
   } else if (bodyweight !== null) {
-    calorieTarget = Math.round((bodyweight * CALORIES_PER_KG) / 50) * 50;
+    calorieTarget = Math.round((bodyweight * coefficients.kcalPerKg) / 50) * 50;
     isAutoCalories = true;
   } else {
     calorieTarget = DEFAULT_CALORIE_TARGET;
@@ -266,6 +288,39 @@ export const resolveNutritionTargets = (
   }
 
   return { proteinTarget, calorieTarget, isAutoProtein, isAutoCalories };
+};
+
+/**
+ * Resolve the full macro plan: base protein / calorie targets plus the
+ * physiological fat floor and the carb target that fills the remaining budget.
+ */
+export const resolveFullMacroTargets = (
+  profile: Pick<Profile, 'proteinTargetGrams' | 'calorieTarget'> | null | undefined,
+  latestBodyweightKg?: number | null,
+  goal?: NutritionGoal,
+): FullMacroTargets => {
+  const baseTargets = resolveNutritionTargets(profile, latestBodyweightKg, goal);
+
+  const ratioFloor = Math.round(
+    (baseTargets.calorieTarget * MIN_FAT_CALORIE_RATIO) / 9,
+  );
+  const bodyweightFloor = isPositiveFinite(latestBodyweightKg)
+    ? Math.round(latestBodyweightKg * MIN_FAT_GRAMS_PER_KG)
+    : 0;
+  const fatFloorGrams = Math.max(ratioFloor, bodyweightFloor);
+
+  const remainingCalories =
+    baseTargets.calorieTarget -
+    baseTargets.proteinTarget * 4 -
+    fatFloorGrams * 9;
+  const carbTargetGrams = Math.max(0, Math.round(remainingCalories / 4));
+
+  return {
+    ...baseTargets,
+    goal: goal ?? DEFAULT_NUTRITION_GOAL,
+    fatFloorGrams,
+    carbTargetGrams,
+  };
 };
 
 /** Protein per kilogram of bodyweight, rounded to 1 decimal. */
@@ -854,5 +909,178 @@ export const summarizeNutritionPeriod = (
     avgFat: averageOver(fatSum),
     topStatusTags,
     dailySeries,
+  };
+};
+
+/* -------------------------------------------------------------------------- */
+/* 10. Period adherence details & bodyweight trend                            */
+/* -------------------------------------------------------------------------- */
+
+export interface NutritionAdherenceDetails {
+  loggingCoverageRate: number | null; // 0-100; null when no period days
+  overallProteinAdherenceRate: number | null; // 0-100; null when no period days
+  fatFloorViolationDays: number;
+  isLowCoverageWarning: boolean;
+}
+
+/**
+ * Coverage / adherence metrics layered on top of a period summary.
+ * NOTE: returns a fresh companion object; `summarizeNutritionPeriod` itself is
+ * untouched so existing `.toEqual` expectations stay valid.
+ */
+export const computeNutritionAdherenceDetails = (
+  summary: NutritionPeriodSummary,
+  fatFloorGrams?: number,
+  _entries?: readonly NutritionEntry[],
+): NutritionAdherenceDetails => {
+  const totalDays = summary.totalDays;
+
+  const loggingCoverageRate: number | null =
+    totalDays > 0
+      ? Math.min(100, Math.round((summary.macroLoggedDays / totalDays) * 100))
+      : null;
+
+  const overallProteinAdherenceRate: number | null =
+    totalDays > 0
+      ? Math.min(100, Math.round((summary.proteinGoalDays / totalDays) * 100))
+      : null;
+
+  const floor =
+    typeof fatFloorGrams === 'number' && Number.isFinite(fatFloorGrams) && fatFloorGrams > 0
+      ? fatFloorGrams
+      : 0;
+
+  let fatFloorViolationDays = 0;
+  if (floor > 0) {
+    for (const day of summary.dailySeries ?? []) {
+      if (day.fat < floor) fatFloorViolationDays += 1;
+    }
+  }
+
+  const isLowCoverageWarning =
+    totalDays >= 4 &&
+    summary.macroLoggedDays > 0 &&
+    summary.macroLoggedDays / totalDays < 0.5;
+
+  return {
+    loggingCoverageRate,
+    overallProteinAdherenceRate,
+    fatFloorViolationDays,
+    isLowCoverageWarning,
+  };
+};
+
+export type BodyweightTrend = 'losing' | 'gaining' | 'stable' | 'insufficient';
+
+export interface BodyweightTrendResult {
+  recent7dAvg: number | null;
+  prior7dAvg: number | null;
+  recentCount: number;
+  priorCount: number;
+  weeklyDeltaKg: number | null;
+  weeklyDeltaPercent: number | null;
+  trend: BodyweightTrend;
+}
+
+const roundTo = (value: number, decimals: number): number => {
+  if (!Number.isFinite(value)) return 0;
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+};
+
+/**
+ * 7-day rolling bodyweight trend: compares the recent 7-day window
+ * (anchor - 6d .. anchor) against the prior 7-day window
+ * (anchor - 13d .. anchor - 7d).
+ */
+export const computeBodyweightTrend = (
+  entries: readonly { date: string; bodyweight: number }[],
+  referenceDateStr?: string,
+): BodyweightTrendResult => {
+  const byDate = new Map<string, number>();
+
+  for (const entry of entries ?? []) {
+    if (!entry || typeof entry.date !== 'string' || entry.date.length === 0) continue;
+    if (!isPositiveFinite(entry.bodyweight)) continue;
+    if (byDate.has(entry.date)) continue;
+    byDate.set(entry.date, entry.bodyweight);
+  }
+
+  let anchor: string | null = null;
+  if (typeof referenceDateStr === 'string' && referenceDateStr.length > 0) {
+    anchor = referenceDateStr;
+  } else {
+    let latest: string | null = null;
+    for (const date of byDate.keys()) {
+      if (latest === null || date > latest) latest = date;
+    }
+    anchor = latest;
+  }
+
+  if (anchor === null) {
+    return {
+      recent7dAvg: null,
+      prior7dAvg: null,
+      recentCount: 0,
+      priorCount: 0,
+      weeklyDeltaKg: null,
+      weeklyDeltaPercent: null,
+      trend: 'insufficient',
+    };
+  }
+
+  const recentStart = shiftLocalDate(anchor, -6);
+  const priorStart = shiftLocalDate(anchor, -13);
+  const priorEnd = shiftLocalDate(anchor, -7);
+
+  let recentSum = 0;
+  let recentCount = 0;
+  let priorSum = 0;
+  let priorCount = 0;
+
+  for (const [date, weight] of byDate.entries()) {
+    if (date >= recentStart && date <= anchor) {
+      recentSum += weight;
+      recentCount += 1;
+    } else if (date >= priorStart && date <= priorEnd) {
+      priorSum += weight;
+      priorCount += 1;
+    }
+  }
+
+  const recent7dAvg = recentCount > 0 ? roundTo(recentSum / recentCount, 1) : null;
+  const prior7dAvg = priorCount > 0 ? roundTo(priorSum / priorCount, 1) : null;
+
+  let weeklyDeltaKg: number | null = null;
+  let weeklyDeltaPercent: number | null = null;
+
+  if (recent7dAvg !== null && prior7dAvg !== null) {
+    weeklyDeltaKg = roundTo(recent7dAvg - prior7dAvg, 1);
+    if (prior7dAvg > 0) {
+      weeklyDeltaPercent = roundTo(
+        ((recent7dAvg - prior7dAvg) / prior7dAvg) * 100,
+        2,
+      );
+    }
+  }
+
+  let trend: BodyweightTrend = 'insufficient';
+  if (recentCount >= 2 && priorCount >= 2 && weeklyDeltaPercent !== null) {
+    trend =
+      weeklyDeltaPercent <= -0.25
+        ? 'losing'
+        : weeklyDeltaPercent >= 0.25
+          ? 'gaining'
+          : 'stable';
+  }
+
+  return {
+    recent7dAvg,
+    prior7dAvg,
+    recentCount,
+    priorCount,
+    weeklyDeltaKg,
+    weeklyDeltaPercent,
+    trend,
   };
 };

@@ -10,6 +10,9 @@ const LEGACY_CONFIG_KEY = 'powerlog-sync-config';
 const STATUS_KEY = 'ironbase-web-backup-status-v1';
 const WEB_CLIENT_ID_KEY = 'ironbase-web-client-id-v1';
 const API_BASE = '/api/sync';
+const STATUS_TIMEOUT_MS = 12_000;
+const TRANSFER_TIMEOUT_MS = 25_000;
+const KEEPALIVE_MAX_BYTES = 60_000;
 
 export interface SyncConfig { baseUrl: string; recoveryKey: string; clientId: string }
 export interface RemoteSnapshotMeta {
@@ -19,6 +22,7 @@ export interface RemoteSnapshotMeta {
 export interface UploadSnapshotOptions {
   expectedSha256?: string | null;
   force?: boolean;
+  keepalive?: boolean;
 }
 export class SyncConflictError extends Error {
   readonly latestSnapshot: RemoteSnapshotMeta | null;
@@ -113,16 +117,14 @@ const generateWebClientId = (): string => {
   return fallback;
 };
 
-const getWebClientId = (): string => {
+export const getWebClientId = (): string => {
   if (cachedWebClientId) return cachedWebClientId;
 
   let existing: string | null = null;
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      existing = window.localStorage.getItem(WEB_CLIENT_ID_KEY);
-    } catch {
-      existing = null;
-    }
+  try {
+    if (typeof window !== 'undefined') existing = window.localStorage?.getItem(WEB_CLIENT_ID_KEY) ?? null;
+  } catch {
+    /* storage may be disabled */
   }
 
   if (existing && existing.trim()) {
@@ -133,12 +135,10 @@ const getWebClientId = (): string => {
   const generated = generateWebClientId();
   cachedWebClientId = generated;
 
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      window.localStorage.setItem(WEB_CLIENT_ID_KEY, generated);
-    } catch {
-      /* best effort */
-    }
+  try {
+    if (typeof window !== 'undefined') window.localStorage?.setItem(WEB_CLIENT_ID_KEY, generated);
+  } catch {
+    /* best effort */
   }
 
   return generated;
@@ -168,28 +168,70 @@ const readJsonResponse = async <T>(response: Response): Promise<T> => {
   return payload.data as T;
 };
 
-const syncRequest = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
-  const response = await fetch(`${API_BASE}${path}`, { ...init, credentials: 'same-origin' });
-  return readJsonResponse<T>(response);
+const withAbortTimeout = async <T>(
+  timeoutMs: number,
+  skipAbort: boolean,
+  run: (signal?: AbortSignal) => Promise<T>,
+): Promise<T> => {
+  if (skipAbort || typeof AbortController === 'undefined') {
+    return run(undefined);
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await run(controller.signal);
+  } finally {
+    clearTimeout(timeoutId);
+  }
 };
 
-export const getSyncStatus = async (): Promise<SyncStatusResponse> => syncRequest<SyncStatusResponse>('/status').then((status) => {
+const computeSha256Hex = async (bytes: Uint8Array): Promise<string | null> => {
+  const subtle =
+    typeof globalThis !== 'undefined'
+      ? (globalThis as { crypto?: { subtle?: { digest?: SubtleCrypto['digest'] } } }).crypto?.subtle
+      : undefined;
+  if (!subtle || typeof subtle.digest !== 'function') {
+    return null;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await subtle.digest('SHA-256', copy.buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+};
+
+const syncRequest = async <T>(path: string, init: RequestInit = {}, timeoutMs = STATUS_TIMEOUT_MS): Promise<T> =>
+  withAbortTimeout(timeoutMs, init.keepalive === true, async (signal) => {
+    const response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+    return readJsonResponse<T>(response);
+  });
+
+export const getSyncStatus = async (): Promise<SyncStatusResponse> => syncRequest<SyncStatusResponse>('/status', {}, STATUS_TIMEOUT_MS).then((status) => {
   setStatus({ lastCheckAt: new Date().toISOString(), latestSnapshot: status.latestSnapshot });
   return status;
 });
-export const getLatestSnapshotMeta = async (): Promise<RemoteSnapshotMeta | null> => {
-  const response = await fetch(`${API_BASE}/snapshot/latest/meta`, { credentials: 'same-origin' });
-  // Older Workers may use 404 to mean that this sync identity has no snapshot yet.
-  // Keep that compatibility at this narrow boundary; authentication and service errors
-  // must still reject so callers never mistake them for an empty cloud backup.
-  if (response.status === 404) {
-    setStatus({ lastCheckAt: new Date().toISOString(), latestSnapshot: null });
-    return null;
-  }
-  const meta = await readJsonResponse<RemoteSnapshotMeta | null>(response);
-  setStatus({ lastCheckAt: new Date().toISOString(), latestSnapshot: meta });
-  return meta;
-};
+export const getLatestSnapshotMeta = async (): Promise<RemoteSnapshotMeta | null> =>
+  withAbortTimeout(STATUS_TIMEOUT_MS, false, async (signal) => {
+    const response = await fetch(`${API_BASE}/snapshot/latest/meta`, {
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+    // Older Workers may use 404 to mean that this sync identity has no snapshot yet.
+    // Keep that compatibility at this narrow boundary; authentication and service errors
+    // must still reject so callers never mistake them for an empty cloud backup.
+    if (response.status === 404) {
+      setStatus({ lastCheckAt: new Date().toISOString(), latestSnapshot: null });
+      return null;
+    }
+    const meta = await readJsonResponse<RemoteSnapshotMeta | null>(response);
+    setStatus({ lastCheckAt: new Date().toISOString(), latestSnapshot: meta });
+    return meta;
+  });
 export const uploadSnapshot = async (
   bytes: Uint8Array,
   meta: { sha256: string; schemaVersion: number; appVersion?: string; platform?: string },
@@ -209,24 +251,33 @@ export const uploadSnapshot = async (
     headers['X-PowerLog-Expected-Sha256'] = expectedSha256;
   }
 
-  const response = await fetch(`${API_BASE}/snapshot/latest`, {
-    method: 'POST', credentials: 'same-origin', body: bytes,
-    headers,
+  const useKeepalive = options?.keepalive === true && bytes.byteLength < KEEPALIVE_MAX_BYTES;
+
+  const uploaded = await withAbortTimeout(TRANSFER_TIMEOUT_MS, useKeepalive, async (signal) => {
+    const response = await fetch(`${API_BASE}/snapshot/latest`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: bytes,
+      headers,
+      ...(useKeepalive ? { keepalive: true } : {}),
+      ...(signal ? { signal } : {}),
+    });
+
+    if (response.status === 409) {
+      const payload = await response.json().catch(() => null) as {
+        error?: string;
+        message?: string;
+        latestSnapshot?: RemoteSnapshotMeta | null;
+      } | null;
+      throw new SyncConflictError(
+        payload?.error ?? payload?.message ?? 'Remote snapshot has changed',
+        payload?.latestSnapshot ?? null
+      );
+    }
+
+    return readJsonResponse<RemoteSnapshotMeta>(response);
   });
 
-  if (response.status === 409) {
-    const payload = await response.json().catch(() => null) as {
-      error?: string;
-      message?: string;
-      latestSnapshot?: RemoteSnapshotMeta | null;
-    } | null;
-    throw new SyncConflictError(
-      payload?.error ?? payload?.message ?? 'Remote snapshot has changed',
-      payload?.latestSnapshot ?? null
-    );
-  }
-
-  const uploaded = await readJsonResponse<RemoteSnapshotMeta>(response);
   const now = new Date().toISOString();
   setStatus({ latestSnapshot: uploaded, lastSyncedSha256: uploaded.sha256.toLowerCase(), lastSyncedAt: now, pending: false, conflict: false, state: 'synced', ...(mode === 'auto' ? { lastAutoUploadAt: now } : { lastManualUploadAt: now }) });
   return uploaded;
@@ -241,21 +292,41 @@ const parseDownloadedSnapshot = async (response: Response): Promise<{ bytes: Uin
   const sha256 = response.headers.get('X-PowerLog-Snapshot-Sha256') ?? '';
   if (!Number.isSafeInteger(schemaVersion) || schemaVersion <= 0 || !/^[a-f0-9]{64}$/i.test(sha256)) throw new Error('Invalid cloud snapshot metadata');
   const bytes = new Uint8Array(await response.arrayBuffer());
+  if (/^[a-f0-9]{64}$/i.test(sha256)) {
+    const computedSha256 = await computeSha256Hex(bytes);
+    if (computedSha256 && computedSha256.toLowerCase() !== sha256.toLowerCase()) {
+      throw new Error('Downloaded cloud snapshot integrity mismatch');
+    }
+  }
   return { bytes, meta: { id: response.headers.get('X-PowerLog-Snapshot-Id') ?? '', createdAt: response.headers.get('X-PowerLog-Created-At') ?? '', sizeBytes: bytes.byteLength, sha256, schemaVersion } };
 };
-export const downloadLatestSnapshot = async (): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> => {
-  const response = await fetch(`${API_BASE}/snapshot/latest/download`, { credentials: 'same-origin' });
-  return parseDownloadedSnapshot(response);
+export const downloadLatestSnapshot = async (): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> =>
+  withAbortTimeout(TRANSFER_TIMEOUT_MS, false, async (signal) => {
+    const response = await fetch(`${API_BASE}/snapshot/latest/download`, {
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+    return parseDownloadedSnapshot(response);
+  });
+export const listCloudSnapshots = async (): Promise<RemoteSnapshotMeta[]> =>
+  withAbortTimeout(STATUS_TIMEOUT_MS, false, async (signal) => {
+    const response = await fetch(`${API_BASE}/snapshots`, {
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+    if (response.status === 404) return [];
+    const data = await readJsonResponse<RemoteSnapshotMeta[]>(response);
+    return Array.isArray(data) ? data : [];
+  });
+export const downloadSnapshotById = async (snapshotId: string): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> =>
+  withAbortTimeout(TRANSFER_TIMEOUT_MS, false, async (signal) => {
+    const response = await fetch(`${API_BASE}/snapshots/${encodeURIComponent(snapshotId)}/download`, {
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+    return parseDownloadedSnapshot(response);
+  });
+export const markSnapshotRestored = (meta: RemoteSnapshotMeta) => {
+  setStatus({ lastRestoreAt: new Date().toISOString(), latestSnapshot: meta, lastSyncedSha256: meta.sha256.toLowerCase(), lastSyncedAt: new Date().toISOString(), pending: false, conflict: false, state: 'synced' });
 };
-export const listCloudSnapshots = async (): Promise<RemoteSnapshotMeta[]> => {
-  const response = await fetch(`${API_BASE}/snapshots`, { credentials: 'same-origin' });
-  if (response.status === 404) return [];
-  const data = await readJsonResponse<RemoteSnapshotMeta[]>(response);
-  return Array.isArray(data) ? data : [];
-};
-export const downloadSnapshotById = async (snapshotId: string): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> => {
-  const response = await fetch(`${API_BASE}/snapshots/${encodeURIComponent(snapshotId)}/download`, { credentials: 'same-origin' });
-  return parseDownloadedSnapshot(response);
-};
-export const markSnapshotRestored = (meta: RemoteSnapshotMeta) => setStatus({ lastRestoreAt: new Date().toISOString(), latestSnapshot: meta, lastSyncedSha256: meta.sha256.toLowerCase(), lastSyncedAt: new Date().toISOString(), pending: false, conflict: false, state: 'synced' });
 export const updateCloudBackupStatus = (updates: Partial<SyncStatusMeta>) => setStatus(updates);

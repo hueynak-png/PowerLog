@@ -1,6 +1,15 @@
 import { create } from 'zustand';
 
+import type { RestTimerReminderMeta } from '@/src/lib/restReminderPayload';
 import { scopedStorageKey } from '@/src/lib/storageNamespace';
+import {
+  acquireRestWakeLock,
+  cancelServerRestTimerPush,
+  playRestFinishedChime,
+  primeRestAudioContext,
+  releaseRestWakeLock,
+  scheduleServerRestTimerPush,
+} from '@/src/services/webPushService';
 
 interface TimerState {
   elapsedSeconds: number;
@@ -12,6 +21,7 @@ interface TimerState {
   restEndAt: number | null;
   restRemainingSec: number | null;
   restFinishedNotified: boolean;
+  restMeta: RestTimerReminderMeta | null;
 
   start: () => void;
   startFrom: (startedAt: string) => void;
@@ -20,7 +30,7 @@ interface TimerState {
   reset: () => void;
   tick: () => void;
 
-  startRest: (targetSec: number) => void;
+  startRest: (targetSec: number, meta?: RestTimerReminderMeta | null) => void;
   adjustRest: (deltaSec: number) => void;
   clearRest: () => void;
   hydrateRest: () => void;
@@ -30,7 +40,46 @@ type StoreSet = (partial: Partial<TimerState>) => void;
 type StoreGet = () => TimerState;
 
 const REST_STORAGE_KEY = 'powerlog-rest-end-at';
+const REST_META_STORAGE_KEY = 'powerlog-rest-meta';
 const REST_TICK_INTERVAL_MS = 250;
+
+const FALLBACK_REST_PUSH_PAYLOAD = {
+  title: '休息结束',
+  body: '准备下一组训练',
+  url: '/workout',
+} as const;
+
+interface RestPushPayload {
+  title: string;
+  body: string;
+  url: string;
+  sessionId?: string;
+}
+
+const buildRestPushPayload = (meta: RestTimerReminderMeta | null): RestPushPayload => {
+  if (!meta) {
+    return { ...FALLBACK_REST_PUSH_PAYLOAD };
+  }
+
+  return {
+    title: meta.title,
+    body: meta.body,
+    url: meta.url,
+    sessionId: meta.sessionId,
+  };
+};
+
+const scheduleRestPush = (fireAtMs: number, meta: RestTimerReminderMeta | null): void => {
+  const payload = buildRestPushPayload(meta);
+
+  void scheduleServerRestTimerPush({
+    fireAtMs,
+    title: payload.title,
+    body: payload.body,
+    url: payload.url,
+    sessionId: payload.sessionId,
+  });
+};
 
 const clearTimerInterval = (intervalId: ReturnType<typeof setInterval> | null): void => {
   if (intervalId) {
@@ -78,6 +127,47 @@ const readRestEndAt = (): number | null => {
   }
 };
 
+const persistRestMeta = (value: RestTimerReminderMeta | null): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    if (!window.localStorage) {
+      return;
+    }
+    const storageKey = scopedStorageKey(REST_META_STORAGE_KEY);
+    if (value == null) {
+      window.localStorage.removeItem(storageKey);
+    } else {
+      window.localStorage.setItem(storageKey, JSON.stringify(value));
+    }
+  } catch {
+    /* storage unavailable / blocked */
+  }
+};
+
+const readRestMeta = (): RestTimerReminderMeta | null => {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    if (!window.localStorage) {
+      return null;
+    }
+    const raw = window.localStorage.getItem(scopedStorageKey(REST_META_STORAGE_KEY));
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      return parsed as RestTimerReminderMeta;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
 const triggerRestVibration = (): void => {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {
@@ -116,8 +206,14 @@ const runRestTick = (set: StoreSet, get: StoreGet): void => {
   if (remaining === 0 && !restFinishedNotified) {
     set({ restFinishedNotified: true });
     persistRestEndAt(null);
+    persistRestMeta(null);
     clearRestInterval();
+    void cancelServerRestTimerPush();
     triggerRestVibration();
+    void releaseRestWakeLock();
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      playRestFinishedChime();
+    }
   }
 };
 
@@ -224,6 +320,7 @@ export const useTimerStore = create<TimerState>((set, get) => ({
   restEndAt: null,
   restRemainingSec: null,
   restFinishedNotified: false,
+  restMeta: null,
 
   start: () => {
     clearTimerInterval(get().intervalId);
@@ -291,6 +388,9 @@ export const useTimerStore = create<TimerState>((set, get) => ({
     clearTimerInterval(get().intervalId);
     clearRestInterval();
     persistRestEndAt(null);
+    persistRestMeta(null);
+    void cancelServerRestTimerPush();
+    void releaseRestWakeLock();
     removeVisibilityListener();
 
     set({
@@ -301,6 +401,7 @@ export const useTimerStore = create<TimerState>((set, get) => ({
       restEndAt: null,
       restRemainingSec: null,
       restFinishedNotified: false,
+      restMeta: null,
     });
   },
 
@@ -314,16 +415,23 @@ export const useTimerStore = create<TimerState>((set, get) => ({
     set({ elapsedSeconds: Math.floor((Date.now() - startTime) / 1000) });
   },
 
-  startRest: (targetSec) => {
+  startRest: (targetSec, meta) => {
     const endAt = Date.now() + Math.max(0, targetSec) * 1000;
+    const restMeta = meta ?? null;
 
     persistRestEndAt(endAt);
+    persistRestMeta(restMeta);
 
     set({
       restEndAt: endAt,
       restRemainingSec: Math.max(0, Math.ceil(targetSec)),
       restFinishedNotified: false,
+      restMeta,
     });
+
+    primeRestAudioContext();
+    void acquireRestWakeLock();
+    scheduleRestPush(endAt, restMeta);
 
     ensureRestInterval(set, get);
     ensureVisibilityListener(set, get);
@@ -334,6 +442,7 @@ export const useTimerStore = create<TimerState>((set, get) => ({
     const base = get().restEndAt ?? now;
     const nextEndAt = Math.max(now, base + deltaSec * 1000);
     const remaining = Math.max(0, Math.ceil((nextEndAt - now) / 1000));
+    const currentMeta = get().restMeta;
 
     persistRestEndAt(nextEndAt);
 
@@ -343,6 +452,15 @@ export const useTimerStore = create<TimerState>((set, get) => ({
       restFinishedNotified: false,
     });
 
+    if (remaining > 0) {
+      scheduleRestPush(nextEndAt, currentMeta);
+      void acquireRestWakeLock();
+    } else {
+      persistRestMeta(null);
+      void cancelServerRestTimerPush();
+      void releaseRestWakeLock();
+    }
+
     ensureRestInterval(set, get);
     ensureVisibilityListener(set, get);
   },
@@ -350,11 +468,15 @@ export const useTimerStore = create<TimerState>((set, get) => ({
   clearRest: () => {
     clearRestInterval();
     persistRestEndAt(null);
+    persistRestMeta(null);
+    void cancelServerRestTimerPush();
+    void releaseRestWakeLock();
 
     set({
       restEndAt: null,
       restRemainingSec: null,
       restFinishedNotified: false,
+      restMeta: null,
     });
 
     syncVisibilityListener(set, get);
@@ -365,16 +487,22 @@ export const useTimerStore = create<TimerState>((set, get) => ({
     const now = Date.now();
 
     if (stored != null && Number.isFinite(stored) && stored > now) {
+      const storedMeta = readRestMeta();
+
       set({
         restEndAt: stored,
         restRemainingSec: Math.ceil((stored - now) / 1000),
         restFinishedNotified: false,
+        restMeta: storedMeta,
       });
 
+      void acquireRestWakeLock();
       ensureRestInterval(set, get);
       ensureVisibilityListener(set, get);
     } else {
       persistRestEndAt(null);
+      persistRestMeta(null);
+      set({ restMeta: null });
     }
   },
 }));

@@ -47,3 +47,10 @@ backend/.dev.vars
 /ios
 /android
 .vercel
+.wrangler/
+backend/.wrangler/
+
+# generated MediaPipe runtime assets (synced from node_modules at build time)
+public/mediapipe/wasm/
+public/mediapipe/vision_bundle.mjs
+public/mediapipe/loader.mjs

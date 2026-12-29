@@ -1,6 +1,9 @@
 import type { PowerLogDatabase as SQLiteDatabase } from '@/src/db/types';
 
+import { inferCustomExerciseMetadata, type CustomExerciseMetadata } from '@/src/services/exerciseMatcher';
 import type { Exercise, ExerciseCategory, ExerciseRole, LiftFamily } from '@/src/domain/types';
+
+export type { CustomExerciseMetadata };
 
 interface ExerciseRow {
   id: string;
@@ -85,26 +88,44 @@ export const insertCustomExercise = async (
   db: SQLiteDatabase,
   nameEn: string,
   role: ExerciseRole = 'accessory',
+  metadata?: CustomExerciseMetadata,
 ): Promise<Exercise> => {
   const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const nameZh = nameEn;
-  const category: ExerciseCategory = 'barbell';
-  const liftFamily: LiftFamily = role === 'competition' ? 'upper' : 'accessory';
+
+  const resolved = inferCustomExerciseMetadata({
+    nameEn,
+    role: metadata?.role ?? role,
+    nameZh: metadata?.nameZh,
+    category: metadata?.category,
+    liftFamily: metadata?.liftFamily,
+    equipment: metadata?.equipment,
+    muscleGroups: metadata?.muscleGroups,
+  });
 
   await db.runAsync(
-    `INSERT INTO exercises (id, name_en, name_zh, category, lift_family, role, muscle_groups, is_custom)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-    [id, nameEn, nameZh, category, liftFamily, role, JSON.stringify([])],
+    `INSERT INTO exercises (id, name_en, name_zh, category, lift_family, role, muscle_groups, equipment, is_custom)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+    [
+      id,
+      nameEn,
+      resolved.nameZh,
+      resolved.category,
+      resolved.liftFamily,
+      resolved.role,
+      JSON.stringify(resolved.muscleGroups),
+      resolved.equipment,
+    ],
   );
 
   return {
     id,
     nameEn,
-    nameZh,
-    category,
-    liftFamily,
-    role,
-    muscleGroups: [],
+    nameZh: resolved.nameZh,
+    category: resolved.category,
+    liftFamily: resolved.liftFamily,
+    role: resolved.role,
+    muscleGroups: resolved.muscleGroups,
+    equipment: resolved.equipment,
     isCustom: true,
   };
 };
