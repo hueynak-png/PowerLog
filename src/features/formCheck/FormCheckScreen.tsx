@@ -881,8 +881,8 @@ export default function FormCheckScreen({
         if (saved) {
           const msg =
             locale === 'en'
-              ? 'Analysis saved to cloud trend history.'
-              : '本次分析已写入云端趋势记录。';
+              ? 'Analysis saved to VBT history.'
+              : '本次分析已保存到测速记录。';
           setSaveBanner(msg);
           showAlert(locale === 'en' ? 'Saved' : '已保存', msg);
         }
@@ -1272,7 +1272,7 @@ export default function FormCheckScreen({
                 <Text style={[styles.title, { color: colors.textPrimary }]} numberOfLines={1}>
                   {embeddedInTab && !hasLinkedSet
                     ? (locale === 'en' ? 'VBT Form Check' : 'VBT 动作测速')
-                    : `${displayName} · ${locale === 'en' ? 'Form Check' : '动作分析'}`}
+                    : `${displayName} · ${locale === 'en' ? 'VBT Form Check' : '动作测速'}`}
                 </Text>
                 <Text style={[styles.subtitle, { color: colors.textSecondary }]} numberOfLines={1}>
                   {hasLinkedSet
@@ -1330,7 +1330,7 @@ export default function FormCheckScreen({
                         ? (locale === 'en'
                             ? `Save & Link to Set #${effectiveSetNumber ?? '?'}`
                             : `保存并关联到第 ${effectiveSetNumber ?? '?'} 组`)
-                        : (locale === 'en' ? 'Save to Cloud Trends' : '保存到云端趋势记录')
+                        : (locale === 'en' ? 'Save to VBT History' : '保存到测速记录')
                   }
                   disabled={!report || saving}
                   onPress={handlePrimaryAction}

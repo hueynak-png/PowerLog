@@ -1256,8 +1256,8 @@ export function WorkoutRecordingScreen() {
                         {t('workout.blacklistWarning', {
                           rule: blacklistMatch.matchedRule ?? '',
                           defaultValue: isZh
-                            ? `SSOT 黑名单动作（匹配：${blacklistMatch.matchedRule ?? ''}）`
-                            : `Blacklisted exercise (matched: ${blacklistMatch.matchedRule ?? ''})`,
+                            ? `禁用动作提醒（匹配：${blacklistMatch.matchedRule ?? ''}）`
+                            : `Restricted exercise (matched: ${blacklistMatch.matchedRule ?? ''})`,
                         })}
                       </Text>
                       {blacklistMatch.suggestedWhitelist.length > 0 ? (

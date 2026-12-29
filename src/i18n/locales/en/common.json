@@ -57,7 +57,7 @@
     "loadingAnalytics": "Loading analytics..."
   },
   "home": {
-    "trainingCommandCenter": "Training command center",
+    "trainingCommandCenter": "Today",
     "trackBodySignals": "Track today's body signals, launch your workout, and keep the big lifts moving.",
     "primaryAction": "Primary action",
     "startTodaysWorkout": "Start today's workout",
@@ -105,7 +105,7 @@
   "workout": {
     "trainingDeck": "Training deck",
     "readyToLift": "Ready to lift?",
-    "startFastResumeClean": "Start fast, resume cleanly, and keep every set logged with RPE context.",
+    "startFastResumeClean": "Start fast, resume cleanly, and log every set with RPE.",
     "sessionInProgress": "Session in progress",
     "pickUpWhereLeftOff": "Pick up where you left off",
     "unfinishedWorkout": "You have an unfinished workout waiting.",
@@ -118,7 +118,7 @@
     "recent": "Recent",
     "completedSessions": "Completed sessions beyond your latest workout.",
     "activeWorkout": "Active workout",
-    "trainingCockpit": "Training cockpit",
+    "trainingCockpit": "Workout",
     "exercises": "Exercises",
     "edit": "Edit",
     "addExercise": "Add exercise",
@@ -150,7 +150,7 @@
     "flagPain": "Flag Pain",
     "painFlagged": "Pain Flagged",
     "blacklistBadge": "Banned",
-    "blacklistWarning": "SSOT blacklisted exercise (rule: {{rule}})",
+    "blacklistWarning": "Restricted exercise (rule: {{rule}})",
     "blacklistWhitelistHint": "Whitelist alternatives: {{alternatives}}",
     "blacklistConfirmTitle": "Blacklisted Exercise Warning",
     "blacklistConfirmMessage": "\"{{name}}\" matches your injury blacklist ({{rule}}). Whitelist alternatives: {{alternatives}}. Add anyway?",
@@ -180,7 +180,7 @@
     "multiplePlansHint": "This date has {{count}} scheduled training days. Choose one to start:"
   },
   "analytics": {
-    "trainingIntelligence": "Training intelligence",
+    "trainingIntelligence": "Analytics",
     "strengthTrendsWorkload": "Strength trends, workload, fatigue signals, and recovery context in one dashboard.",
     "thisWeek": "This week",
     "bodyweight": "Bodyweight",
@@ -271,7 +271,7 @@
     "plateIncrement": "Plate Rounding Increment",
     "plateIncrementStandard": "Standard 2.5 kg",
     "plateIncrementFineBench": "Fine Bench 1.25 kg",
-    "blacklistPlanWarningTitle": "SSOT Blacklisted Exercises Detected",
+    "blacklistPlanWarningTitle": "Restricted Exercises in Plan",
     "blacklistPlanWarningBody": "Plan contains {{count}} blacklisted exercise(s): {{names}}. Consider replacing with: {{alternatives}}"
   },
   "review": {
@@ -311,7 +311,7 @@
     "deloadPrescription": "Deload Prescription"
   },
   "settings": {
-    "controlRoom": "Control room",
+    "controlRoom": "Preferences",
     "oneRMSettings": "1RM Settings",
     "trainingPreferences": "Training Preferences",
     "bodyweight": "Bodyweight",
@@ -361,7 +361,7 @@
       "disabledSummary": "Push notifications are off on this device.",
       "iosInstallGuide": "To enable push on iOS, add IronBase to your Home Screen first.",
       "deniedGuide": "Notifications are blocked. Allow them in your browser or system settings and reload.",
-      "serverUnconfiguredGuide": "The push server is not configured. Add VAPID keys and a server URL to enable push.",
+      "serverUnconfiguredGuide": "Push notifications are not configured yet. Ask your administrator to enable push service.",
       "enableDevice": "Enable on This Device",
       "disableDevice": "Disable on This Device",
       "sendTest": "Send Test",
@@ -571,7 +571,7 @@
     "seed-program-brad-full-cycle": {
       "name": "Adam Powerlifting",
       "goal": "33-week intermediate/advanced powerlifting & powerbuilding macrocycle (Blocks A–H) with competition top sets, back-offs, block-end deloads, and peaking.",
-      "description": "Adam Powerlifting 33-week macrocycle template with ordered Blocks C/D, regular block-end deloads, trimmed deload/peak accessory volume, and clean target percentages."
+      "description": "33-week intermediate/advanced powerlifting macrocycle (Blocks A–H) with competition top sets, backoff work, block-end deloads, and a pre-meet peak."
     },
     "seed-program-powerlifting-strength-12": {
       "name": "Powerlifting Strength 12 Week",
@@ -716,7 +716,7 @@
     "programStartConfirm": "Start \"{{name}}\" as your current cycle?",
     "programDeleteConfirm": "Delete \"{{name}}\"? This cannot be undone.",
     "cycleDeactivateConfirm": "Deactivate the current training cycle?",
-    "heroSubtitle": "Generate, store, and activate structured training cycles from one place.",
+    "heroSubtitle": "Create, manage, and activate your training cycles.",
     "activeBlockHint": "What IronBase should treat as your active training block.",
     "activeBlock": "Active block",
     "unknown": "Unknown",
@@ -843,7 +843,7 @@
     "cloudSyncFailed": "Cloud Sync failed",
     "dataBackupHint": "Export creates a local training database file. Import creates a local backup first, then replaces this device database.",
     "fileBackupWebOnly": "File backup is web-first in this version.",
-    "pwaUpdateStatus": "PWA update status for the installed web app.",
+    "pwaUpdateStatus": "Update status for the installed web app.",
     "current": "Current",
     "updateAvailableHint": "A newer web app version is available. Refresh to load it.",
     "upToDateHint": "The installed web app checks for new deployments when opened.",
@@ -855,7 +855,7 @@
     "backupFailed": "Backup failed",
     "trainingPrefsSubtitle": "Defaults used when creating future sessions.",
     "aiCoachSubtitle": "Connection used for weekly review and workout analysis.",
-    "cloudSyncSubtitle": "Manual Recovery Key backup and restore for Safari, PWA, and other browsers.",
+    "cloudSyncSubtitle": "Sync and restore your data across browsers and installed web apps with your Recovery Key.",
     "dataBackupSubtitle": "Download or import a local database backup file on web.",
     "kcal": "kcal",
     "powerLogVersion": "IronBase v{{version}}",
@@ -867,7 +867,7 @@
     "backupFailed": "Backup failed",
     "defaultsHint": "Defaults used when creating future sessions.",
     "aiConnectionHint": "Connection used for weekly review and workout analysis.",
-    "cloudSyncSubtitle": "Manual Recovery Key backup and restore for Safari, PWA, and other browsers.",
+    "cloudSyncSubtitle": "Sync and restore your data across browsers and installed web apps with your Recovery Key.",
     "dataBackupSubtitle": "Download or import a local database backup file on web.",
     "localBackupRecovery": "Local Backup Recovery",
     "localBackupRecoveryHint": "View and restore automatically saved local snapshots.",
@@ -888,7 +888,7 @@
     "emptyBackup": "Empty"
   },
   "backupRecovery": {
-    "noCompletedWorkouts": "Cannot upload: no completed workouts in local database.",
+    "noCompletedWorkouts": "Cannot upload: no completed workouts found on this device.",
     "cloudSnapshotSize": "Cloud snapshot size"
   },
   "onboarding": {
@@ -906,7 +906,7 @@
     "replayWalkthrough": "Replay Full Walkthrough",
     "quickJumpTitle": "Quick Jump by Topic",
     "rpeGuideTitle": "RPE / RIR Quick Reference",
-    "rpeGuideSubtitle": "Main lifts require RPE so PowerLog can track e1RM and autoregulate next sets.",
+    "rpeGuideSubtitle": "Main lifts require RPE so IronBase can track e1RM and autoregulate next sets.",
     "rpeRows": {
       "rpe10": {
         "rpe": "RPE 10",
@@ -936,26 +936,26 @@
     "steps": {
       "welcome": {
         "chipLabel": "Core Loop",
-        "title": "Welcome to PowerLog",
-        "subtitle": "Your evidence-based strength command center for structured cycles, RPE autoregulation, and clean recovery.",
+        "title": "Welcome to IronBase",
+        "subtitle": "Built for powerlifting and structured training: cycles, live RPE autoregulation, VBT form check, and nutrition reviews.",
         "highlights": [
           {
             "title": "3-Step Training Loop",
             "description": "Pick or import a program → Log weight, reps & RPE with live autoregulation → Review insights & sync."
           },
           {
-            "title": "Offline-First Local SQLite",
+            "title": "Offline-First On-Device Storage",
             "description": "Log sets instantly even in zero-signal gyms; workouts, cycles, and nutrition stay safely stored on-device."
           },
           {
-            "title": "Installable PWA Experience",
-            "description": "Add PowerLog to your Home Screen from your browser for a full-screen app shell and rest timer push alerts."
+            "title": "Add to Home Screen",
+            "description": "Add IronBase to your Home Screen from your browser for a full-screen app shell and rest timer push alerts."
           }
         ]
       },
       "profile": {
-        "chipLabel": "1RM & SSOT",
-        "title": "1RM, Bodyweight & Athlete SSOT",
+        "chipLabel": "1RM & Guardrails",
+        "title": "1RM, Bodyweight & Injury Guardrails",
         "subtitle": "Set your baseline numbers and injury rules to unlock smart plate math and safety guardrails.",
         "cta": "Go to Settings",
         "highlights": [
@@ -964,12 +964,12 @@
             "description": "Setting Squat, Bench, and Deadlift 1RMs plus bodyweight unlocks auto-calculated weights (including 1.25 kg fine bench rounding) and macro targets."
           },
           {
-            "title": "SSOT Injury & Blacklist Guardrails",
-            "description": "Your Athlete SSOT profile injects injury limits and whitelist swaps into AI coaching AND triggers local safety warnings."
+            "title": "Injury Guardrails & Blacklist",
+            "description": "Your injury guardrails apply banned exercises and safe alternatives to both AI coaching and local safety warnings."
           },
           {
             "title": "Themes & Bilingual Support",
-            "description": "Switch effortlessly between Light Aurora, Dark Starfield, or System theme and English / 中文 anytime in Settings."
+            "description": "Switch between Light, Dark, or System appearance and Chinese / English anytime in Settings."
           }
         ]
       },
@@ -1014,7 +1014,7 @@
       },
       "analytics": {
         "chipLabel": "Analytics",
-        "title": "Nutrition & Training Intelligence",
+        "title": "Nutrition & Analytics",
         "subtitle": "Track fueling guardrails alongside strength curves, muscle volume, and rolling bodyweight trends.",
         "cta": "View Analytics",
         "highlights": [
@@ -1034,20 +1034,20 @@
       },
       "aiCloud": {
         "chipLabel": "AI & Sync",
-        "title": "AI Coach & Cloud Time Machine",
-        "subtitle": "Offline coaching rules, SSOT-aware AI reviews, and silent multi-snapshot cloud backups.",
+        "title": "AI Reviews & Cloud Backup",
+        "subtitle": "Instant offline coaching rules, injury-aware AI reviews, and automatic cloud snapshots.",
         "cta": "Configure AI & Sync",
         "highlights": [
           {
             "title": "Offline Rules + AI Daily & Weekly Reviews",
-            "description": "Get instant local coaching rules offline, plus deep post-session and weekly AI reviews that strictly honor your SSOT profile."
+            "description": "Get instant local coaching rules offline, plus post-session and weekly AI reviews that strictly honor your injury guardrails."
           },
           {
-            "title": "Cloudflare Sync & R2 Time Machine",
-            "description": "Enable silent cloud sync with your Recovery Key and roll back anytime across 10 versioned R2 cloud snapshots."
+            "title": "Automatic Cloud Sync & Snapshots",
+            "description": "Automatically syncs with your Recovery Key and keeps the last 10 cloud snapshots for cross-device rollback."
           },
           {
-            "title": "Google Sheets & Pre-Restore Safety",
+            "title": "Google Sheets & Local Safety Backups",
             "description": "Auto-export logs to Google Sheets, while every restore or file import automatically saves a local safety snapshot first."
           }
         ]
@@ -1058,13 +1058,13 @@
     "loadFailed": "Unable to load push notification settings. Please try again later."
   },
   "formCheck": {
-    "entryTitle": "Form Check & VBT",
+    "entryTitle": "VBT Form Check",
     "entrySubtitle": "Analyze squat, bench, and deadlift depth, bar path, and velocity loss via video or camera",
-    "entryButton": "Open Form Check",
+    "entryButton": "Open VBT Form Check",
     "menuAction": "Form Check",
     "title": "Form Check",
     "webOnlyTitle": "Web Only",
-    "webOnlyDesc": "Pose estimation and bar-path analysis are currently available in the web PWA.",
+    "webOnlyDesc": "Pose tracking and bar-path velocity analysis are currently available on the web.",
     "backToWorkout": "Back",
     "calibratePlate": "Calibrate",
     "calibrated": "Calibrated",

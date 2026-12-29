@@ -338,8 +338,8 @@ export function ExercisePickerModal({
                               : t('workout.blacklistWarning', {
                                   rule: blacklistMatch.matchedRule ?? '',
                                   defaultValue: isZh
-                                    ? `SSOT 黑名单动作（匹配：${blacklistMatch.matchedRule ?? ''}）`
-                                    : `Blacklisted (${blacklistMatch.matchedRule ?? ''})`,
+                                    ? `禁用动作提醒（匹配：${blacklistMatch.matchedRule ?? ''}）`
+                                    : `Restricted (${blacklistMatch.matchedRule ?? ''})`,
                                 })}
                           </Text>
                         ) : null}

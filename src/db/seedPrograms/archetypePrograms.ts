@@ -524,7 +524,7 @@ const buildHypertrophyUpperLower8 = (): ProgramSeed => {
     source: 'manual',
     durationWeeks: 8,
     includesDeload: true,
-    description: '8 周 4 天均衡上下肢增肌模板：推拉与股四后链分离避免过度疲劳，主项结构化组次配辅助 targetRepRange，第 8 周减载。',
+    description: '8 周 4 天均衡上下肢增肌模板：推拉与股四后链分离避免过度疲劳，主项结构化组次配辅助目标次数区间，第 8 周减载。',
     createdAt: CREATED_AT,
     templateKey: id,
     instantiationStrategy: 'preserve_structure_recalculate_loads',

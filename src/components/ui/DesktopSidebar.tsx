@@ -47,8 +47,8 @@ const SECONDARY_LINKS: Array<{
   en: string;
   badge?: string;
 }> = [
-  { href: '/review', name: 'review', zh: 'AI 周报复盘', en: 'AI Review' },
-  { href: '/recovery', name: 'recovery', zh: '云快照恢复', en: 'Cloud Recovery' },
+  { href: '/review', name: 'review', zh: 'AI 周报', en: 'AI Review' },
+  { href: '/recovery', name: 'recovery', zh: '本地备份恢复', en: 'Local Backups' },
 ];
 
 const formatClock = (sec: number): string => {
@@ -68,7 +68,7 @@ export function DesktopSidebar({
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
   const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
-  const isZh = (i18n.language ?? '').toLowerCase().startsWith('zh');
+  const isZh = (i18n?.resolvedLanguage ?? i18n?.language ?? 'zh').toLowerCase().startsWith('zh');
 
   const [collapsed, setCollapsed] = useState(false);
 
@@ -104,14 +104,22 @@ export function DesktopSidebar({
           {!collapsed ? (
             <View style={{ flex: 1 }}>
               <Text style={styles.brandTitle}>IronBase</Text>
-              <Text style={styles.brandSub}>PowerLog Web</Text>
+              <Text style={styles.brandSub}>{isZh ? '力量训练工作台' : 'Strength Log'}</Text>
             </View>
           ) : null}
           <Pressable
             onPress={() => setCollapsed((v) => !v)}
             style={({ pressed }) => [styles.collapseBtn, pressed && styles.pressed]}
             accessibilityRole="button"
-            accessibilityLabel={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            accessibilityLabel={
+              collapsed
+                ? isZh
+                  ? '展开侧边栏'
+                  : 'Expand sidebar'
+                : isZh
+                  ? '收起侧边栏'
+                  : 'Collapse sidebar'
+            }
           >
             <NavIcon
               name={collapsed ? 'expand' : 'collapse'}

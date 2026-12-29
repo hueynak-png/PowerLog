@@ -7,6 +7,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 
 import { useAuthStore, type UserRole } from '@/src/stores/useAuthStore';
 
@@ -124,11 +125,15 @@ export function getReauthTargetUrl(loc?: LocationLike | null): string {
 }
 
 export function WebAccessGate({ children }: PropsWithChildren) {
+  const { i18n } = useTranslation();
+  const lang = i18n?.resolvedLanguage ?? i18n?.language;
+  const isZh = !lang || lang.toLowerCase().startsWith('zh');
+
   const [checkingSession, setCheckingSession] = useState(isWeb);
   const [authenticated, setAuthenticated] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
   const [reason, setReason] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [hasError, setHasError] = useState(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -150,7 +155,7 @@ export function WebAccessGate({ children }: PropsWithChildren) {
       setAuthenticated(true);
       setOfflineMode(true);
       setReason(null);
-      setError(null);
+      setHasError(false);
     }
     return true;
   }, []);
@@ -159,7 +164,7 @@ export function WebAccessGate({ children }: PropsWithChildren) {
     const silent = options?.silent === true;
     if (!silent && mountedRef.current) {
       setCheckingSession(true);
-      setError(null);
+      setHasError(false);
     }
 
     if (isBrowserOffline() && tryUnlockFromCache()) {
@@ -197,7 +202,7 @@ export function WebAccessGate({ children }: PropsWithChildren) {
           setAuthenticated(true);
           setOfflineMode(false);
           setReason(null);
-          setError(null);
+          setHasError(false);
         }
         return;
       }
@@ -214,7 +219,7 @@ export function WebAccessGate({ children }: PropsWithChildren) {
           setAuthenticated(false);
           setOfflineMode(false);
           setReason(body.reason ?? null);
-          setError(!response.ok ? '暂时无法验证 Cloudflare 登录状态，请稍后重试。' : null);
+          setHasError(!response.ok);
         }
         return;
       }
@@ -235,7 +240,7 @@ export function WebAccessGate({ children }: PropsWithChildren) {
         setOfflineMode(false);
         setReason(body.reason ?? null);
         if (!response.ok) {
-          setError('暂时无法验证 Cloudflare 登录状态，请稍后重试。');
+          setHasError(true);
         }
       }
     } catch {
@@ -252,7 +257,7 @@ export function WebAccessGate({ children }: PropsWithChildren) {
         setAuthenticated(false);
         setOfflineMode(false);
         setReason(null);
-        setError('暂时无法验证 Cloudflare 登录状态，请稍后重试。');
+        setHasError(true);
       }
     } finally {
       if (timeoutId !== undefined) {
@@ -289,7 +294,9 @@ export function WebAccessGate({ children }: PropsWithChildren) {
     return (
       <View style={styles.offlineContainer}>
         <View style={styles.offlineBanner} testID="offline-access-banner">
-          <Text style={styles.offlineBannerText}>离线模式 · 使用本地数据</Text>
+          <Text style={styles.offlineBannerText}>
+            {isZh ? '离线模式 · 使用本地数据' : 'Offline mode · Using local data'}
+          </Text>
           <Pressable
             accessibilityRole="button"
             disabled={checkingSession}
@@ -300,7 +307,9 @@ export function WebAccessGate({ children }: PropsWithChildren) {
               pressed && styles.offlineBannerButtonPressed,
             ]}
           >
-            <Text style={styles.offlineBannerButtonText}>重新验证</Text>
+            <Text style={styles.offlineBannerButtonText}>
+              {isZh ? '重新验证' : 'Verify Again'}
+            </Text>
           </Pressable>
         </View>
         <View style={styles.offlineContent}>{children}</View>
@@ -309,16 +318,34 @@ export function WebAccessGate({ children }: PropsWithChildren) {
   }
 
   const subtitle = checkingSession
-    ? '正在验证 Cloudflare 登录状态…'
+    ? isZh
+      ? '正在验证登录状态…'
+      : 'Checking sign-in status…'
     : reason === 'forbidden_email'
-      ? '当前登录账号暂无访问权限，请切换已授权账号或联系管理员开通。'
+      ? isZh
+        ? '当前登录账号暂无访问权限，请切换已授权账号或联系管理员开通。'
+        : 'This account does not have access. Switch to an authorized account or contact your administrator.'
       : reason === 'not_configured'
-        ? '服务端尚未配置 Cloudflare Access（CF_ACCESS_TEAM_DOMAIN / CF_ACCESS_AUD）。'
-        : '请使用已授权的邮箱通过 Cloudflare Access 登录。';
+        ? isZh
+          ? '服务端尚未完成登录保护配置，请联系管理员处理。'
+          : 'Sign-in protection is not configured on this server yet. Please contact your administrator.'
+        : isZh
+          ? '请使用已授权的邮箱通过 Cloudflare Access 登录。'
+          : 'Sign in with an authorized email via Cloudflare Access.';
 
   const primaryLabel = reason === 'forbidden_email'
-    ? '切换 Cloudflare 账号'
-    : '使用 Cloudflare 一键登录';
+    ? isZh
+      ? '切换 Cloudflare 账号'
+      : 'Switch Account'
+    : isZh
+      ? '使用 Cloudflare 一键登录'
+      : 'Sign In with Cloudflare';
+
+  const errorMessage = hasError
+    ? isZh
+      ? '暂时无法验证 Cloudflare 登录状态，请稍后重试。'
+      : 'Unable to verify sign-in status right now. Please try again shortly.'
+    : null;
 
   const handlePrimaryPress = () => {
     if (reason === 'forbidden_email') {
@@ -332,11 +359,11 @@ export function WebAccessGate({ children }: PropsWithChildren) {
   return (
     <View style={styles.page}>
       <View style={styles.card}>
-        <Text style={styles.eyebrow}>CLOUDFLARE ACCESS</Text>
+        <Text style={styles.eyebrow}>{isZh ? '账号安全验证' : 'ACCOUNT ACCESS'}</Text>
         <Text style={styles.title}>IronBase</Text>
         <Text style={styles.subtitle}>{subtitle}</Text>
         {checkingSession ? <ActivityIndicator color="#f4b860" style={styles.spinner} /> : null}
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+        {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
         <Pressable
           accessibilityRole="button"
           disabled={checkingSession}
@@ -359,7 +386,9 @@ export function WebAccessGate({ children }: PropsWithChildren) {
             pressed && styles.secondaryButtonPressed,
           ]}
         >
-          <Text style={styles.secondaryButtonText}>重新检查</Text>
+          <Text style={styles.secondaryButtonText}>
+            {isZh ? '重新检查' : 'Check Again'}
+          </Text>
         </Pressable>
       </View>
     </View>

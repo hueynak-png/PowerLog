@@ -34,7 +34,9 @@ import { useThemeColors } from '@/src/theme/colors';
 type BackupMeta = DatabaseSnapshotMeta & { createdAt: string };
 
 export function BackupRecoveryScreen() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n?.resolvedLanguage ?? i18n?.language;
+  const isZh = !lang || lang.toLowerCase().startsWith('zh');
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -93,12 +95,16 @@ export function BackupRecoveryScreen() {
       setBackups(entries);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : '加载备份数据失败。',
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? '加载备份数据失败。'
+            : 'Failed to load local backups.',
       );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isZh]);
 
   useEffect(() => {
     loadData();
@@ -107,8 +113,12 @@ export function BackupRecoveryScreen() {
   const handleRestore = useCallback(
     async (backupKey: string) => {
       const confirmMessage = isWorkoutInProgressForRestore()
-        ? '当前有进行中的训练，恢复将中止该训练并用所选备份替换全部当前数据，确定继续吗？'
-        : '这会用所选备份替换当前数据，确定继续吗？';
+        ? isZh
+          ? '当前有进行中的训练，恢复将中止该训练并用所选备份替换全部当前数据，确定继续吗？'
+          : 'A workout is in progress. Restoring will discard it and replace all current data. Continue?'
+        : isZh
+          ? '这会用所选备份替换当前数据，确定继续吗？'
+          : 'This will replace your current data with the selected backup. Continue?';
 
       const doRestore = async () => {
         setRestoringKey(backupKey);
@@ -118,12 +128,18 @@ export function BackupRecoveryScreen() {
           const result = await restoreFromBackup(backupKey);
           await resetClientRuntimeAfterRestore({ reloadWeb: true });
           setMessage(
-            `备份已恢复（ID：${result.preRestoreBackupId}）。请重新加载应用以查看恢复的数据。`,
+            isZh
+              ? `备份已恢复（ID：${result.preRestoreBackupId}）。请重新加载应用以查看恢复的数据。`
+              : `Backup restored (ID: ${result.preRestoreBackupId}). Reload the app to view restored data.`,
           );
           await loadData();
         } catch (err) {
           setError(
-            err instanceof Error ? err.message : '恢复备份失败。',
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? '恢复备份失败。'
+                : 'Failed to restore backup.',
           );
         } finally {
           setRestoringKey(null);
@@ -142,24 +158,24 @@ export function BackupRecoveryScreen() {
       }
 
       Alert.alert(
-        '恢复备份',
+        isZh ? '恢复备份' : 'Restore Backup',
         confirmMessage,
         [
-          { text: '取消', style: 'cancel' },
+          { text: isZh ? '取消' : 'Cancel', style: 'cancel' },
           {
-            text: '恢复',
+            text: isZh ? '恢复' : 'Restore',
             style: 'destructive',
             onPress: doRestore,
           },
         ],
       );
     },
-    [loadData],
+    [isZh, loadData],
   );
 
   const formatDate = (iso: string): string => {
     try {
-      return new Intl.DateTimeFormat(undefined, {
+      return new Intl.DateTimeFormat(isZh ? 'zh-CN' : 'en-US', {
         dateStyle: 'medium',
         timeStyle: 'short',
       }).format(new Date(iso));
@@ -184,14 +200,20 @@ export function BackupRecoveryScreen() {
             <Text style={styles.backupSize}>
               {formatSnapshotSize(meta.sizeBytes)}
             </Text>
-            <Text style={styles.backupDetail}>计划：{meta.programCount}</Text>
-            <Text style={styles.backupDetail}>训练记录：{meta.workoutSessionCount}</Text>
+            <Text style={styles.backupDetail}>
+              {isZh ? `计划：${meta.programCount}` : `Programs: ${meta.programCount}`}
+            </Text>
+            <Text style={styles.backupDetail}>
+              {isZh ? `训练记录：${meta.workoutSessionCount}` : `Workouts: ${meta.workoutSessionCount}`}
+            </Text>
             {meta.programCount === 0 && meta.workoutSessionCount === 0 ? (
-              <Text style={styles.emptyNotice}>暂无计划和训练记录</Text>
+              <Text style={styles.emptyNotice}>
+                {isZh ? '暂无计划和训练记录' : 'No programs or workouts'}
+              </Text>
             ) : null}
           </View>
           <Button
-            title="恢复"
+            title={isZh ? '恢复' : 'Restore'}
             onPress={() => handleRestore(key)}
             variant="danger"
             size="sm"
@@ -214,14 +236,22 @@ export function BackupRecoveryScreen() {
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={from === 'home' ? '返回今日' : '返回设置'}
+          accessibilityLabel={
+            from === 'home'
+              ? isZh
+                ? '返回今日'
+                : 'Back to Today'
+              : isZh
+                ? '返回设置'
+                : 'Back to Settings'
+          }
           onPress={handleBack}
           style={styles.backButton}
         >
-          <Text style={styles.backButtonText}>‹ 返回</Text>
+          <Text style={styles.backButtonText}>{isZh ? '‹ 返回' : '‹ Back'}</Text>
         </Pressable>
         <Text style={styles.topNavTitle} numberOfLines={1}>
-          本地备份恢复
+          {isZh ? '本地备份恢复' : 'Local Backups'}
         </Text>
         <View style={styles.topNavSpacer} />
       </View>
@@ -253,15 +283,21 @@ export function BackupRecoveryScreen() {
       >
         <View style={[styles.innerContent, isWideLayout && styles.contentWide]}>
           <View style={styles.hero}>
-            <Text style={styles.eyebrow}>数据管理</Text>
+            <Text style={styles.eyebrow}>{isZh ? '数据安全' : 'DATA SAFETY'}</Text>
             <Text style={styles.subtitle}>
-              直接在应用内查看和恢复保存的数据库快照，无需使用开发者工具。
+              {isZh
+                ? '随时查看并恢复本机自动留底的备份快照。'
+                : 'View and restore automatic local safety snapshots anytime.'}
             </Text>
           </View>
 
           <SectionHeader
-            title="当前数据库"
-            subtitle="此设备上正在使用的数据库。"
+            title={isZh ? '当前数据库' : 'Current Database'}
+            subtitle={
+              isZh
+                ? '此设备上正在使用的本地数据。'
+                : 'Active data currently stored on this device.'
+            }
           />
           <Card variant="outlined" style={styles.card}>
             {loading && !currentMeta ? (
@@ -270,19 +306,25 @@ export function BackupRecoveryScreen() {
               <View style={styles.metaContent}>
                 <View style={styles.metaRow}>
                   <View style={styles.metaItem}>
-                    <Text style={styles.metaLabel} numberOfLines={1}>数据库大小</Text>
+                    <Text style={styles.metaLabel} numberOfLines={1}>
+                      {isZh ? '数据库大小' : 'Database Size'}
+                    </Text>
                     <Text style={styles.metaValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
                       {formatSnapshotSize(currentMeta.sizeBytes)}
                     </Text>
                   </View>
                   <View style={styles.metaItem}>
-                    <Text style={styles.metaLabel} numberOfLines={1}>计划</Text>
+                    <Text style={styles.metaLabel} numberOfLines={1}>
+                      {isZh ? '计划' : 'Programs'}
+                    </Text>
                     <Text style={styles.metaValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
                       {currentMeta.programCount}
                     </Text>
                   </View>
                   <View style={styles.metaItem}>
-                    <Text style={styles.metaLabel} numberOfLines={1}>训练记录</Text>
+                    <Text style={styles.metaLabel} numberOfLines={1}>
+                      {isZh ? '训练记录' : 'Workouts'}
+                    </Text>
                     <Text style={styles.metaValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
                       {currentMeta.workoutSessionCount}
                     </Text>
@@ -290,17 +332,25 @@ export function BackupRecoveryScreen() {
                 </View>
                 {currentMeta.programCount === 0 &&
                 currentMeta.workoutSessionCount === 0 ? (
-                  <Text style={styles.emptyNotice}>暂无计划和训练记录</Text>
+                  <Text style={styles.emptyNotice}>
+                    {isZh ? '暂无计划和训练记录' : 'No programs or workouts'}
+                  </Text>
                 ) : null}
               </View>
             ) : (
-              <Text style={styles.emptyText}>未找到本地数据库。</Text>
+              <Text style={styles.emptyText}>
+                {isZh ? '未找到本地数据库。' : 'Local database not found.'}
+              </Text>
             )}
           </Card>
 
           <SectionHeader
-            title="已保存的本地备份"
-            subtitle="在云端恢复或文件导入前自动创建的本地快照。"
+            title={isZh ? '已保存的本地备份' : 'Saved Local Backups'}
+            subtitle={
+              isZh
+                ? '在云端恢复或文件导入前自动创建的本地快照。'
+                : 'Local snapshots saved automatically before cloud restores or file imports.'
+            }
           />
 
           {loading ? (
@@ -310,7 +360,9 @@ export function BackupRecoveryScreen() {
           ) : backups.length === 0 ? (
             <Card variant="elevated" style={styles.card}>
               <Text style={styles.emptyText}>
-                未找到本地备份。云端恢复或文件导入前会自动创建备份。
+                {isZh
+                  ? '未找到本地备份。云端恢复或文件导入前会自动创建备份。'
+                  : 'No local backups found. A snapshot is created automatically before cloud restores or file imports.'}
               </Text>
             </Card>
           ) : (
@@ -324,7 +376,7 @@ export function BackupRecoveryScreen() {
 
           <View style={[styles.buttonWrapper, isWideLayout && styles.buttonWrapperWide]}>
             <Button
-              title="刷新"
+              title={isZh ? '刷新' : 'Refresh'}
               onPress={loadData}
               variant="secondary"
               size="md"

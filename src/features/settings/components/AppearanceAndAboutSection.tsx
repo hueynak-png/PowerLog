@@ -13,11 +13,12 @@ import { useThemeStore } from '@/src/stores/useThemeStore';
 import { useThemeColors } from '@/src/theme/colors';
 import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
-const themeOptions = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' },
-] as const;
+const getThemeOptions = (isZh: boolean) =>
+  [
+    { value: 'system', label: isZh ? '跟随系统' : 'System' },
+    { value: 'light', label: isZh ? '浅色' : 'Light' },
+    { value: 'dark', label: isZh ? '深色' : 'Dark' },
+  ] as const;
 
 type NormalizedReleaseNote = {
   id: string;
@@ -84,16 +85,21 @@ function normalizeReleaseNotes(input: unknown): NormalizedReleaseNote[] {
 }
 
 export function AppearanceSection() {
+  const { i18n } = useTranslation();
+  const lang = i18n?.resolvedLanguage ?? i18n?.language;
+  const isZh = !lang || lang.toLowerCase().startsWith('zh');
   const mode = useThemeStore((state) => state.mode);
   const setMode = useThemeStore((state) => state.setMode);
   const theme = useThemeColors();
+  const themeOptions = useMemo(() => getThemeOptions(isZh), [isZh]);
   const currentLabel =
-    themeOptions.find((option) => option.value === mode)?.label ?? '跟随系统';
+    themeOptions.find((option) => option.value === mode)?.label ??
+    (isZh ? '跟随系统' : 'System');
 
   return (
     <CollapsibleSettingsCard
-      title="外观主题"
-      summary="浅色极光玻璃与深色星空双模切换"
+      title={isZh ? '外观主题' : 'Appearance'}
+      summary={isZh ? '浅色、深色或跟随系统' : 'Light, dark, or match system'}
       badge={currentLabel}
       badgeTone="primary"
     >
@@ -142,7 +148,9 @@ export function AppearanceSection() {
 }
 
 export function AboutAndVersionSection() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n?.resolvedLanguage ?? i18n?.language;
+  const isZh = !lang || lang.toLowerCase().startsWith('zh');
   const theme = useThemeColors();
   const [updateAvailable, setUpdateAvailable] = useState<boolean>(() =>
     hasPwaUpdateAvailable(),
@@ -176,15 +184,25 @@ export function AboutAndVersionSection() {
       title={t('settings.appVersion')}
       summary={
         updateAvailable
-          ? '发现新版本，展开即可刷新更新'
-          : '更新说明与 MoveKit 版权声明'
+          ? isZh
+            ? '发现新版本，展开即可刷新更新'
+            : 'New version available — expand to refresh'
+          : isZh
+            ? '更新说明与 MoveKit 版权声明'
+            : 'Release notes & MoveKit attribution'
       }
-      badge={updateAvailable ? `v${version} · 可更新` : `v${version}`}
+      badge={
+        updateAvailable
+          ? isZh
+            ? `v${version} · 可更新`
+            : `v${version} · Update available`
+          : `v${version}`
+      }
       badgeTone={updateAvailable ? 'primary' : 'default'}
     >
       {updateAvailable ? (
         <Button
-          title="立即刷新更新至最新版"
+          title={isZh ? '立即刷新更新至最新版' : 'Refresh to Update'}
           size="md"
           variant="primary"
           fullWidth
@@ -247,7 +265,9 @@ export function AboutAndVersionSection() {
       <Text
         style={[styles.attribution, { color: theme.textSecondary }]}
       >
-        动作元数据由 MoveKit (CC BY 4.0) 提供，3D 动作动画预览仅用于个人训练评估。
+        {isZh
+          ? '动作元数据由 MoveKit (CC BY 4.0) 提供，3D 动作动画预览仅用于个人训练评估。'
+          : 'Exercise metadata provided by MoveKit (CC BY 4.0). 3D form previews are for personal training reference only.'}
       </Text>
     </CollapsibleSettingsCard>
   );

@@ -651,8 +651,8 @@ export function HomeDashboard() {
         : '—';
       if (isZh) {
         return daysAgo === 0
-          ? `今日已完成训练，累计吨位 ${volumeText}，注意补水与恢复。`
-          : `距离上次训练已过 ${daysAgo} 天（上次吨位 ${volumeText}），状态正好适合开练。`;
+          ? `今日已完成训练，总训练量 ${volumeText}，注意补水与恢复。`
+          : `距离上次训练已过 ${daysAgo} 天（上次训练量 ${volumeText}），状态正好适合开练。`;
       }
       return daysAgo === 0
         ? `Logged ${volumeText} today — prioritize recovery and protein.`
@@ -1047,7 +1047,7 @@ export function HomeDashboard() {
       <View style={styles.heroStatDivider} />
       <View style={styles.heroStatCell}>
         <Text style={styles.heroStatLabel} numberOfLines={1}>
-          {isZh ? '最近吨位' : 'Last Volume'}
+          {isZh ? '最近训练量' : 'Last Volume'}
         </Text>
         <Text style={styles.heroStatValue} numberOfLines={1}>
           {lastWorkout?.totalVolume ? `${Math.round(lastWorkout.totalVolume)} kg` : '—'}
@@ -1320,7 +1320,7 @@ export function HomeDashboard() {
             {isZh ? 'AI 周报' : 'Weekly Review'}
           </Text>
           <Text style={styles.toolTileSubtitle} numberOfLines={1}>
-            {isZh ? '智能训练复盘' : 'AI training recap'}
+            {isZh ? '周期趋势与恢复建议' : 'Weekly trends & recovery'}
           </Text>
         </GeminiGlassCard>
       </Pressable>
@@ -1332,7 +1332,7 @@ export function HomeDashboard() {
         }}
         style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
         accessibilityRole="button"
-        accessibilityLabel={isZh ? '恢复与备份' : 'Recovery'}
+        accessibilityLabel={isZh ? '本地备份恢复' : 'Local Backups'}
       >
         <GeminiGlassCard
           padding={spacing.sm + 4}
@@ -1351,10 +1351,10 @@ export function HomeDashboard() {
             adjustsFontSizeToFit
             minimumFontScale={0.82}
           >
-            {isZh ? '恢复与备份' : 'Recovery'}
+            {isZh ? '本地备份恢复' : 'Local Backups'}
           </Text>
           <Text style={styles.toolTileSubtitle} numberOfLines={1}>
-            {isZh ? '云端快照保护' : 'Cloud snapshots'}
+            {isZh ? '恢复前自动留底' : 'Auto safety snapshots'}
           </Text>
         </GeminiGlassCard>
       </Pressable>
@@ -1562,7 +1562,7 @@ export function HomeDashboard() {
         <View style={styles.offsetRow}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={isZh ? '减少 2.5 公斤' : 'Decrease by 2.5 kg'}
+            accessibilityLabel={isZh ? '减少 2.5 kg' : 'Decrease by 2.5 kg'}
             onPress={() => handleAdjustWeightOffset(-2.5)}
             style={({ pressed }) => [styles.offsetButton, pressed && styles.pressed]}
           >
@@ -1593,7 +1593,7 @@ export function HomeDashboard() {
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={isZh ? '增加 2.5 公斤' : 'Increase by 2.5 kg'}
+            accessibilityLabel={isZh ? '增加 2.5 kg' : 'Increase by 2.5 kg'}
             onPress={() => handleAdjustWeightOffset(2.5)}
             style={({ pressed }) => [styles.offsetButton, pressed && styles.pressed]}
           >
@@ -1721,7 +1721,7 @@ export function HomeDashboard() {
             )}
           </ScrollView>
           {!isDesktop ? (
-            <ScrollCollapseHeader title={isZh ? '训练指挥中心' : 'Command Center'} scrollY={scrollY} />
+            <ScrollCollapseHeader title={isZh ? '今日训练' : 'Today'} scrollY={scrollY} />
           ) : null}
         </SafeAreaView>
       </ScreenTransition>

@@ -27,7 +27,7 @@ const PROGRAM_SUMMARIES: ProgramSummary[] = [
     source: 'imported_excel',
     durationWeeks: 33,
     includesDeload: true,
-    description: 'Adam Powerlifting 33 周大周期模板（已修正 Block C/D 周次顺序、补齐定期减载标记、削减减载/冲峰周冗余辅助容量并清理零值百分比）。',
+    description: '33 周中高级力量举大周期（Block A–H），含竞赛顶组与退阶、定期块末减载与赛前冲峰。',
     templateKey: 'brad_33_week_full_cycle',
     instantiationStrategy: 'preserve_structure_recalculate_loads',
     requiresInstantiation: true,

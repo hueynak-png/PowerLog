@@ -74,11 +74,11 @@ interface CloudAndSyncSectionProps {
   includeSystemCards?: boolean;
 }
 
-const formatTime = (value: string | null | undefined): string => {
+const formatTime = (value: string | null | undefined, isZh = true): string => {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(isZh ? 'zh-CN' : 'en-US', {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -86,7 +86,7 @@ const formatTime = (value: string | null | undefined): string => {
   });
 };
 
-const formatShortTime = (value: string): string => formatTime(value);
+const formatShortTime = (value: string, isZh = true): string => formatTime(value, isZh);
 
 const snapshotTimeValue = (value: string): number => {
   const time = new Date(value).getTime();
@@ -106,9 +106,11 @@ const showAlert = (title: string, message?: string): void => {
   }
 };
 
-const appendActiveWorkoutWarning = (message: string): string => {
+const appendActiveWorkoutWarning = (message: string, isZh: boolean): string => {
   if (isWorkoutInProgressForRestore()) {
-    return `${message}\n\n⚠️ 当前有进行中的训练，继续恢复/导入将中止该训练并替换全部本机数据。`;
+    return isZh
+      ? `${message}\n\n⚠️ 当前有进行中的训练，继续恢复/导入将中止该训练并替换全部本机数据。`
+      : `${message}\n\n⚠️ A workout is currently in progress. Continuing will discard it and replace all local data.`;
   }
   return message;
 };
@@ -164,6 +166,9 @@ const inspectMediaPipeCache = async (): Promise<MediaPipeCacheStats> => {
 };
 
 export function AccessSecurityCard() {
+  const { i18n } = useTranslation();
+  const lang = i18n?.resolvedLanguage ?? i18n?.language;
+  const isZh = !lang || lang.toLowerCase().startsWith('zh');
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const authEmail = useAuthStore((state) => state.email);
@@ -191,7 +196,7 @@ export function AccessSecurityCard() {
     try {
       await logoutWebAccess();
     } catch {
-      setWebLockError('无法退出登录，请稍后重试。');
+      setWebLockError(isZh ? '无法退出登录，请稍后重试。' : 'Unable to sign out right now. Please try again.');
       setWebLocking(false);
     }
   };
@@ -212,20 +217,36 @@ export function AccessSecurityCard() {
 
   const aiHeadline =
     aiStatus == null
-      ? 'Google AI Studio (Gemini) 代理'
+      ? isZh
+        ? '云端 AI 教练服务'
+        : 'Cloud AI Coach Service'
       : aiStatus.configured
-        ? `已连接 · ${aiModelDisplay}`
-        : '待配置 GEMINI_API_KEY';
+        ? isZh
+          ? `已连接 · ${aiModelDisplay}`
+          : `Connected · ${aiModelDisplay}`
+        : isZh
+          ? 'AI 服务未配置'
+          : 'AI Service Not Configured';
 
   return (
     <CollapsibleSettingsCard
-      title="AI 教练与访问安全"
+      title={isZh ? 'AI 服务与账号安全' : 'AI & Account Security'}
       summary={
         aiStatus?.configured
-          ? `${aiModelDisplay} · ${authEmail ?? 'Cloudflare Access'}`
-          : 'Google AI Studio · Cloudflare Access'
+          ? `${aiModelDisplay} · ${authEmail ?? (isZh ? '已登录保护' : 'Signed In')}`
+          : isZh
+            ? '云端 AI 服务与账号登录保护'
+            : 'Cloud AI service & account sign-in'
       }
-      badge={aiStatus?.configured ? '已连接' : '待配置'}
+      badge={
+        aiStatus?.configured
+          ? isZh
+            ? '已连接'
+            : 'Connected'
+          : isZh
+            ? '待配置'
+            : 'Setup Needed'
+      }
       badgeTone={aiStatus?.configured ? 'success' : 'warning'}
     >
       <View style={styles.statusRow}>
@@ -233,13 +254,14 @@ export function AccessSecurityCard() {
         <Text style={styles.statusHeadline}>{aiHeadline}</Text>
       </View>
       <Text style={styles.cardText}>
-        API Key 仅保存在 Cloudflare Access 后的服务端，浏览器不保存任何密钥。当前账号：
-        {authEmail ?? '已认证用户'}。
+        {isZh
+          ? `AI 服务密钥安全保存在服务端，本机浏览器不存储任何密钥。当前账号：${authEmail ?? '已认证用户'}。`
+          : `API credentials stay on the protected server and are never stored in your browser. Signed in as: ${authEmail ?? 'Verified user'}.`}
       </Text>
       {isWebAccessEnabled ? (
         <>
           <Button
-            title="退出 Cloudflare 登录"
+            title={isZh ? '退出当前账号' : 'Sign Out'}
             onPress={() => void handleLockWebApp()}
             loading={webLocking}
             variant="dangerSoft"
@@ -255,7 +277,8 @@ export function AccessSecurityCard() {
 
 export function MediaPipeCacheCard() {
   const { i18n } = useTranslation();
-  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? '').toLowerCase().startsWith('zh');
+  const lang = i18n?.resolvedLanguage ?? i18n?.language;
+  const isZh = !lang || lang.toLowerCase().startsWith('zh');
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
@@ -279,8 +302,8 @@ export function MediaPipeCacheCard() {
     if (!supportsMediaPipeCache || mediaPipeCacheBusy) return;
     const confirmed = confirmAction(
       isZh
-        ? '确认清理动作识别离线模型缓存？清理后下次使用动作分析时将重新下载模型文件。'
-        : 'Clear the offline Form Check model cache? Models will be re-downloaded on next use.',
+        ? '确认清理动作识别离线模型缓存？清理后下次使用动作测速时将重新下载模型文件。'
+        : 'Clear the offline form recognition model cache? Models will be re-downloaded on next use.',
     );
     if (!confirmed) return;
 
@@ -296,7 +319,7 @@ export function MediaPipeCacheCard() {
         isZh ? '缓存已清理' : 'Cache Cleared',
         isZh
           ? '动作识别离线模型缓存已清空。'
-          : 'Form Check offline model cache has been cleared.',
+          : 'Offline form recognition model cache has been cleared.',
       );
     } catch (error) {
       showAlert(
@@ -320,7 +343,7 @@ export function MediaPipeCacheCard() {
 
   return (
     <CollapsibleSettingsCard
-      title={isZh ? '动作识别离线模型缓存' : 'Form Check Offline Model Cache'}
+      title={isZh ? '动作识别离线模型' : 'Offline Form Models'}
       summary={
         mediaPipeCacheStats == null
           ? isZh
@@ -331,7 +354,7 @@ export function MediaPipeCacheCard() {
               ? `已缓存 ${mediaPipeCacheStats.fileCount} 个文件 · ${(mediaPipeCacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
               : `${mediaPipeCacheStats.fileCount} files · ${(mediaPipeCacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
             : isZh
-              ? '暂无缓存文件（打开动作分析后自动缓存）'
+              ? '暂无缓存文件（打开动作测速后自动缓存）'
               : 'No cached model files yet'
       }
       badge={
@@ -375,8 +398,8 @@ export function MediaPipeCacheCard() {
       {mediaPipeCacheStats && mediaPipeCacheStats.fileCount === 0 ? (
         <Text style={styles.metaText}>
           {isZh
-            ? '当前尚未缓存 MediaPipe 动作识别模型；进入「动作分析」页面后会自动下载并离线缓存。'
-            : 'No MediaPipe model files cached yet. Opening Form Check will automatically download and cache them for offline use.'}
+            ? '当前尚未缓存离线动作识别模型；进入「动作测速」页面后会自动下载并离线缓存。'
+            : 'No offline form recognition model cached yet. Opening VBT Form Check will automatically download and cache it for offline use.'}
         </Text>
       ) : null}
 
@@ -408,7 +431,9 @@ export function CloudAndSyncSection({
   db,
   includeSystemCards = true,
 }: CloudAndSyncSectionProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n?.resolvedLanguage ?? i18n?.language;
+  const isZh = !lang || lang.toLowerCase().startsWith('zh');
   const router = useRouter();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -538,7 +563,13 @@ export function CloudAndSyncSection({
       setHistorySnapshots(recent);
       if (recent[0]) setRemoteSnapshot(recent[0]);
     } catch (error) {
-      setSyncError(error instanceof Error ? error.message : '加载云端历史快照失败。');
+      setSyncError(
+        error instanceof Error
+          ? error.message
+          : isZh
+            ? '加载云端历史快照失败。'
+            : 'Failed to load cloud snapshot history.',
+      );
     } finally {
       setLoadingHistory(false);
     }
@@ -567,12 +598,26 @@ export function CloudAndSyncSection({
     setSheetsError(null);
     try {
       const result = await syncBackupToGoogleSheets(db);
-      const sheetLabel = result.spreadsheetName ? `「${result.spreadsheetName}」` : 'Google 表格';
+      const sheetLabel = result.spreadsheetName
+        ? isZh
+          ? `「${result.spreadsheetName}」`
+          : `"${result.spreadsheetName}"`
+        : isZh
+          ? 'Google 表格'
+          : 'Google Sheets';
       setSheetsMessage(
-        `已同步备份到 ${sheetLabel}（写入 ${result.rowsWritten ?? 0} 条训练组记录 · ${new Date(result.syncedAt).toLocaleTimeString()}）。`,
+        isZh
+          ? `已同步备份到 ${sheetLabel}（写入 ${result.rowsWritten ?? 0} 条训练组记录 · ${new Date(result.syncedAt).toLocaleTimeString()}）。`
+          : `Synced to ${sheetLabel} (${result.rowsWritten ?? 0} sets · ${new Date(result.syncedAt).toLocaleTimeString()}).`,
       );
     } catch (error) {
-      setSheetsError(error instanceof Error ? error.message : 'Google 表格备份失败。');
+      setSheetsError(
+        error instanceof Error
+          ? error.message
+          : isZh
+            ? 'Google 表格备份失败。'
+            : 'Google Sheets sync failed.',
+      );
     } finally {
       setSheetsPrefs(getSheetsBackupPrefs());
       setSheetsBusy(false);
@@ -598,9 +643,19 @@ export function CloudAndSyncSection({
         anchor.remove();
         URL.revokeObjectURL(url);
       }
-      setSheetsMessage(`已导出 CSV 备份（共 ${payload.workoutRows.length} 条训练组记录）。`);
+      setSheetsMessage(
+        isZh
+          ? `已导出 CSV 备份（共 ${payload.workoutRows.length} 条训练组记录）。`
+          : `Exported CSV backup (${payload.workoutRows.length} sets).`,
+      );
     } catch (error) {
-      setSheetsError(error instanceof Error ? error.message : '导出 CSV 失败。');
+      setSheetsError(
+        error instanceof Error
+          ? error.message
+          : isZh
+            ? '导出 CSV 失败。'
+            : 'CSV export failed.',
+      );
     } finally {
       setSheetsBusy(false);
     }
@@ -627,7 +682,28 @@ export function CloudAndSyncSection({
     runSyncAction(async () => {
       const status = await checkSyncState();
       setRemoteSnapshot(status.latestSnapshot ?? null);
-      return getCloudBackupCheckSuccessMessage(status);
+      if (isZh) {
+        return getCloudBackupCheckSuccessMessage(status);
+      }
+      if (status.state === 'error' || status.state === 'unavailable') {
+        throw new Error(status.lastError ?? 'Cloud backup check failed.');
+      }
+      switch (status.state) {
+        case 'synced':
+          return 'Cloud backup is up to date.';
+        case 'pending':
+          return 'No cloud backup yet — waiting to upload.';
+        case 'initial-backup-required':
+          return 'No cloud backup yet. Confirm your local data to create the first backup.';
+        case 'needs-choice':
+          return 'Choose between local and cloud data.';
+        case 'remote-update':
+          return 'A newer cloud backup is available.';
+        case 'conflict':
+          return 'Sync conflict detected — manual choice needed.';
+        default:
+          return 'Cloud backup status checked.';
+      }
     });
 
   const handleUploadSnapshot = () =>
@@ -635,30 +711,48 @@ export function CloudAndSyncSection({
       const checked = await checkSyncState();
       setRemoteSnapshot(checked.latestSnapshot ?? null);
       if (checked.state === 'initial-backup-required') {
-        if (!db) throw new Error('本机数据库尚未准备好。');
+        if (!db) {
+          throw new Error(isZh ? '本机数据库尚未准备好。' : 'Local database is not ready yet.');
+        }
         const [payload, completedWorkouts, programs] = await Promise.all([
           createSnapshotUploadPayload(),
           countCompletedWorkouts(),
           getPrograms(db),
         ]);
-        const confirmation = [
-          '确认使用当前本机数据创建第一份云端备份？',
-          '',
-          `本机计划：${programs.length}`,
-          `已完成训练：${completedWorkouts}`,
-          `快照大小：${formatSnapshotSize(payload.bytes.byteLength)}`,
-        ].join('\n');
+        const confirmation = (
+          isZh
+            ? [
+                '确认使用当前本机数据创建第一份云端备份？',
+                '',
+                `本机计划：${programs.length}`,
+                `已完成训练：${completedWorkouts}`,
+                `快照大小：${formatSnapshotSize(payload.bytes.byteLength)}`,
+              ]
+            : [
+                'Create your first cloud backup from this device?',
+                '',
+                `Local programs: ${programs.length}`,
+                `Completed workouts: ${completedWorkouts}`,
+                `Snapshot size: ${formatSnapshotSize(payload.bytes.byteLength)}`,
+              ]
+        ).join('\n');
         const uploaded = await createInitialCloudBackup(() => confirmAction(confirmation));
-        if (!uploaded) return '已取消创建第一份云端备份。';
+        if (!uploaded) {
+          return isZh ? '已取消创建第一份云端备份。' : 'Initial cloud backup canceled.';
+        }
         setRemoteSnapshot(uploaded);
-        return '已创建第一份云端备份。';
+        return isZh ? '已创建第一份云端备份。' : 'Initial cloud backup created.';
       }
       if (
         checked.state === 'needs-choice' ||
         checked.state === 'conflict' ||
         checked.state === 'remote-update'
       ) {
-        throw new Error('云端与本机数据需要手动选择，未自动覆盖。');
+        throw new Error(
+          isZh
+            ? '云端与本机数据需要手动选择，未自动覆盖。'
+            : 'Local and cloud data differ — choose which version to keep.',
+        );
       }
       const uploaded = await flushAutoSync();
       const status = getLocalSyncStatus();
@@ -668,9 +762,19 @@ export function CloudAndSyncSection({
         status.state === 'conflict' ||
         status.state === 'remote-update'
       ) {
-        throw new Error('云端与本机数据需要手动选择，未自动覆盖。');
+        throw new Error(
+          isZh
+            ? '云端与本机数据需要手动选择，未自动覆盖。'
+            : 'Local and cloud data differ — choose which version to keep.',
+        );
       }
-      return uploaded ? '云备份已上传。' : '云备份状态已是最新。';
+      return uploaded
+        ? isZh
+          ? '云备份已上传。'
+          : 'Cloud backup uploaded.'
+        : isZh
+          ? '云备份状态已是最新。'
+          : 'Cloud backup is already up to date.';
     });
 
   const handleRestoreSnapshot = () => {
@@ -678,7 +782,7 @@ export function CloudAndSyncSection({
       ? `\n\n${t('backupRecovery.cloudSnapshotSize')}: ${formatSnapshotSize(remoteSnapshot.sizeBytes)}`
       : '';
     if (
-      !confirmAction(appendActiveWorkoutWarning(t('settingsExtras.restoreConfirm') + sizeInfo))
+      !confirmAction(appendActiveWorkoutWarning(t('settingsExtras.restoreConfirm') + sizeInfo, isZh))
     ) {
       return;
     }
@@ -693,11 +797,14 @@ export function CloudAndSyncSection({
   };
 
   const handleOverwriteCloud = () => {
-    if (!confirmAction('确认使用本机数据覆盖云端备份？此操作不会删除本机数据。')) return;
+    const prompt = isZh
+      ? '确认使用本机数据覆盖云端备份？此操作不会删除本机数据。'
+      : 'Overwrite the cloud backup with data from this device? Your local data will stay untouched.';
+    if (!confirmAction(prompt)) return;
     void runSyncAction(async () => {
       const meta = await overwriteCloudWithLocal();
       setRemoteSnapshot(meta);
-      return '已使用本机数据更新云端备份。';
+      return isZh ? '已使用本机数据更新云端备份。' : 'Cloud backup updated with local data.';
     });
   };
 
@@ -706,7 +813,10 @@ export function CloudAndSyncSection({
 
     const confirmed = confirmAction(
       appendActiveWorkoutWarning(
-        `确认回滚到 ${formatTime(snapshot.createdAt)} 的云端快照？\n\n当前本机数据会先自动生成恢复点，然后替换为所选快照。`,
+        isZh
+          ? `确认恢复到 ${formatTime(snapshot.createdAt, isZh)} 的云端快照？\n\n当前本机数据会先自动生成本地备份，然后替换为所选快照。`
+          : `Restore cloud snapshot from ${formatTime(snapshot.createdAt, isZh)}?\n\nA local safety backup will be created first before replacing local data.`,
+        isZh,
       ),
     );
     if (!confirmed) return;
@@ -724,13 +834,20 @@ export function CloudAndSyncSection({
         setSyncStatusMeta(getLocalSyncStatus());
         await resetClientRuntimeAfterRestore({ reloadWeb: true });
         await refreshLocalDbMeta();
-        const successMessage = `已回滚到 ${formatTime(restored.meta.createdAt)} 的云端快照，恢复点：${restored.backupId}。`;
+        const successMessage = isZh
+          ? `已恢复到 ${formatTime(restored.meta.createdAt, isZh)} 的云端快照，本地备份：${restored.backupId}。`
+          : `Restored cloud snapshot from ${formatTime(restored.meta.createdAt, isZh)}. Local backup: ${restored.backupId}.`;
         setSyncMessage(successMessage);
-        showAlert('恢复成功', successMessage);
+        showAlert(isZh ? '恢复成功' : 'Restore Complete', successMessage);
       } catch (error) {
-        const message = error instanceof Error ? error.message : '云端历史快照恢复失败。';
+        const message =
+          error instanceof Error
+            ? error.message
+            : isZh
+              ? '云端历史快照恢复失败。'
+              : 'Failed to restore cloud snapshot.';
         setSyncError(message);
-        showAlert('恢复失败', message);
+        showAlert(isZh ? '恢复失败' : 'Restore Failed', message);
       } finally {
         setRestoringSnapshotId(null);
         syncBusyRef.current = false;
@@ -762,7 +879,10 @@ export function CloudAndSyncSection({
     runBackupAction(async () => {
       const confirmed = confirmAction(
         appendActiveWorkoutWarning(
-          '确认导入所选 .sqlite 备份文件？当前本机数据会先自动备份，然后被替换为导入文件内容。',
+          isZh
+            ? '确认导入所选 .sqlite 备份文件？当前本机数据会先自动备份，然后被替换为导入文件内容。'
+            : 'Import the selected .sqlite backup file? Your current local data will be backed up first before being replaced.',
+          isZh,
         ),
       );
       if (!confirmed) return '';
@@ -777,27 +897,27 @@ export function CloudAndSyncSection({
   const cloudStatusLabel = (() => {
     switch (cloudState) {
       case 'synced':
-        return '已同步';
+        return isZh ? '已同步' : 'Synced';
       case 'pending':
       case 'uploading':
-        return '待上传';
+        return isZh ? '待上传' : 'Pending';
       case 'remote-update':
-        return '云端有更新';
+        return isZh ? '云端有更新' : 'Cloud Update';
       case 'conflict':
       case 'needs-choice':
-        return '存在冲突';
+        return isZh ? '存在冲突' : 'Conflict';
       case 'initial-backup-required':
-        return '待首次备份';
+        return isZh ? '待首次备份' : 'Needs Backup';
       case 'checking':
-        return '检查中';
+        return isZh ? '检查中' : 'Checking';
       case 'offline':
-        return '离线';
+        return isZh ? '离线' : 'Offline';
       case 'error':
-        return '同步异常';
+        return isZh ? '同步异常' : 'Sync Error';
       case 'unavailable':
-        return '云端不可用';
+        return isZh ? '云端不可用' : 'Unavailable';
       default:
-        return getCloudBackupStatusLabel(cloudState) || '待上传';
+        return isZh ? getCloudBackupStatusLabel(cloudState) || '待上传' : 'Pending';
     }
   })();
 
@@ -835,23 +955,41 @@ export function CloudAndSyncSection({
     null;
 
   const cloudTileMeta = lastCloudSyncAt
-    ? formatTime(lastCloudSyncAt)
+    ? formatTime(lastCloudSyncAt, isZh)
     : remoteSnapshot
       ? formatSnapshotSize(remoteSnapshot.sizeBytes)
-      : '暂无同步记录';
+      : isZh
+        ? '暂无同步记录'
+        : 'Not synced yet';
 
   const sheetsStatusLabel =
-    sheetsConfigured == null ? '检查中…' : sheetsConfigured ? '已连接' : '未配置';
+    sheetsConfigured == null
+      ? isZh
+        ? '检查中…'
+        : 'Checking…'
+      : sheetsConfigured
+        ? isZh
+          ? '已连接'
+          : 'Connected'
+        : isZh
+          ? '未配置'
+          : 'Not Set';
 
   const sheetsTileTimeLabel = sheetsPrefs.lastSyncedAt
-    ? formatShortTime(sheetsPrefs.lastSyncedAt)
+    ? formatShortTime(sheetsPrefs.lastSyncedAt, isZh)
     : sheetsPrefs.autoSyncOnWorkoutComplete
-      ? '练完自动推送'
-      : '手动同步';
+      ? isZh
+        ? '练完自动推送'
+        : 'Auto after workout'
+      : isZh
+        ? '手动同步'
+        : 'Manual sync';
 
   const sheetsTileMeta =
     sheetsPrefs.lastRowsWritten != null
-      ? `${sheetsTileTimeLabel} · ${sheetsPrefs.lastRowsWritten} 行`
+      ? isZh
+        ? `${sheetsTileTimeLabel} · ${sheetsPrefs.lastRowsWritten} 行`
+        : `${sheetsTileTimeLabel} · ${sheetsPrefs.lastRowsWritten} rows`
       : sheetsTileTimeLabel;
 
   const sheetsTone =
@@ -867,24 +1005,40 @@ export function CloudAndSyncSection({
   const latestSnapshot = syncStatusMeta.latestSnapshot ?? remoteSnapshot;
 
   const localDbSummary = localDbMeta
-    ? `${localDbMeta.workoutSessionCount} 次训练 · ${formatSnapshotSize(localDbMeta.sizeBytes)}`
-    : '本地 SQLite';
+    ? isZh
+      ? `${localDbMeta.workoutSessionCount} 次训练 · ${formatSnapshotSize(localDbMeta.sizeBytes)}`
+      : `${localDbMeta.workoutSessionCount} workouts · ${formatSnapshotSize(localDbMeta.sizeBytes)}`
+    : isZh
+      ? '本地数据库'
+      : 'Local database';
 
   const cloudLatestSummary = latestSnapshot
-    ? `${formatTime(latestSnapshot.createdAt)} · ${formatSnapshotSize(latestSnapshot.sizeBytes)}`
-    : '暂无';
+    ? `${formatTime(latestSnapshot.createdAt, isZh)} · ${formatSnapshotSize(latestSnapshot.sizeBytes)}`
+    : isZh
+      ? '暂无'
+      : 'None';
 
   const cloudLatestSha = latestSnapshot?.sha256.slice(0, 8) ?? '—';
 
   const syncSummary = isOwner
-    ? `Cloudflare 云快照 · Google 表格${
-        sheetsConfigured
-          ? sheetsPrefs.autoSyncOnWorkoutComplete
-            ? '自动同步'
-            : '已连接'
-          : '未配置'
-      }`
-    : 'Cloudflare 云快照';
+    ? isZh
+      ? `云端快照 · Google 表格${
+          sheetsConfigured
+            ? sheetsPrefs.autoSyncOnWorkoutComplete
+              ? '自动同步'
+              : '已连接'
+            : '未配置'
+        }`
+      : `Cloud Snapshots · Google Sheets ${
+          sheetsConfigured
+            ? sheetsPrefs.autoSyncOnWorkoutComplete
+              ? 'Auto'
+              : 'Connected'
+            : 'Not Set'
+        }`
+    : isZh
+      ? '云端自动快照'
+      : 'Cloud Snapshots';
 
   const chevronRotate = chevronProgress.interpolate({
     inputRange: [0, 1],
@@ -939,7 +1093,7 @@ export function CloudAndSyncSection({
 
   const cloudSyncCard = (
     <CollapsibleSettingsCard
-      title="数据同步与多重备份"
+      title={isZh ? '云同步与备份' : 'Cloud Sync & Backup'}
       summary={syncSummary}
       badge={cloudStatusLabel}
       badgeTone={cloudBadgeTone}
@@ -947,7 +1101,7 @@ export function CloudAndSyncSection({
       <View style={styles.statusTilesRow}>
           <View style={styles.statusTile}>
             <Text style={styles.tileLabel} numberOfLines={1}>
-              Cloudflare 云快照
+              {isZh ? '云端快照' : 'Cloud Snapshot'}
             </Text>
             <View style={styles.tileValueRow}>
               <View style={[styles.tileDot, { backgroundColor: cloudStateTone }]} />
@@ -967,7 +1121,7 @@ export function CloudAndSyncSection({
           {isOwner ? (
             <View style={styles.statusTile}>
               <Text style={styles.tileLabel} numberOfLines={1}>
-                Google 表格镜像
+                {isZh ? 'Google 表格镜像' : 'Google Sheets Mirror'}
               </Text>
               <View style={styles.tileValueRow}>
                 <View style={[styles.tileDot, { backgroundColor: sheetsTone }]} />
@@ -990,8 +1144,14 @@ export function CloudAndSyncSection({
         {isOwner ? (
           <View style={styles.toggleRow}>
             <View style={styles.toggleTextWrap}>
-              <Text style={styles.toggleLabel}>练完自动同步 Google 表格</Text>
-              <Text style={styles.toggleSubtitle}>完成训练后静默备份，不阻塞记录</Text>
+              <Text style={styles.toggleLabel}>
+                {isZh ? '练完自动同步 Google 表格' : 'Auto-sync to Google Sheets'}
+              </Text>
+              <Text style={styles.toggleSubtitle}>
+                {isZh
+                  ? '完成训练后静默备份，不阻塞记录'
+                  : 'Silently backs up after each finished workout'}
+              </Text>
             </View>
             <Switch
               value={sheetsPrefs.autoSyncOnWorkoutComplete}
@@ -1002,7 +1162,7 @@ export function CloudAndSyncSection({
 
         <View style={styles.buttonRow}>
           <Button
-            title="立即备份云端"
+            title={isZh ? '立即备份云端' : 'Back Up Now'}
             onPress={handleUploadSnapshot}
             loading={syncBusy}
             disabled={syncBusy}
@@ -1011,7 +1171,7 @@ export function CloudAndSyncSection({
           />
           {isOwner ? (
             <Button
-              title="立即同步表格"
+              title={isZh ? '立即同步表格' : 'Sync Sheets'}
               onPress={() => void handleSyncToGoogleSheets()}
               loading={sheetsBusy}
               disabled={!db || sheetsBusy}
@@ -1023,21 +1183,27 @@ export function CloudAndSyncSection({
         </View>
 
         {syncStatusMeta.state === 'error' && syncStatusMeta.lastError ? (
-          <Text style={styles.errorText}>检查失败：{syncStatusMeta.lastError}</Text>
+          <Text style={styles.errorText}>
+            {isZh ? `检查失败：${syncStatusMeta.lastError}` : `Check failed: ${syncStatusMeta.lastError}`}
+          </Text>
         ) : null}
         {syncStatusMeta.state === 'initial-backup-required' ? (
           <Text style={styles.metaText}>
-            云端暂无备份，请确认本机数据后手动创建首次备份。
+            {isZh
+              ? '云端暂无备份，请确认本机数据后手动创建首次备份。'
+              : 'No cloud backup yet. Review your local data and create your first backup.'}
           </Text>
         ) : null}
 
         {showConflictBox ? (
           <View style={styles.conflictBox}>
-            <Text style={styles.conflictTitle}>需要选择保留版本</Text>
+            <Text style={styles.conflictTitle}>
+              {isZh ? '需要选择保留版本' : 'Choose Version to Keep'}
+            </Text>
             <View style={styles.compareRow}>
               <View style={styles.compareCol}>
                 <Text style={styles.compareLabel} numberOfLines={1}>
-                  本机数据
+                  {isZh ? '本机数据' : 'This Device'}
                 </Text>
                 <Text
                   style={styles.compareValue}
@@ -1053,12 +1219,14 @@ export function CloudAndSyncSection({
                   adjustsFontSizeToFit
                   minimumFontScale={0.82}
                 >
-                  上次 {syncStatusMeta.lastSyncedAt ? formatTime(syncStatusMeta.lastSyncedAt) : '无'}
+                  {isZh
+                    ? `上次 ${syncStatusMeta.lastSyncedAt ? formatTime(syncStatusMeta.lastSyncedAt, isZh) : '无'}`
+                    : `Last ${syncStatusMeta.lastSyncedAt ? formatTime(syncStatusMeta.lastSyncedAt, isZh) : 'Never'}`}
                 </Text>
               </View>
               <View style={styles.compareCol}>
                 <Text style={styles.compareLabel} numberOfLines={1}>
-                  云端最新
+                  {isZh ? '云端最新' : 'Latest Cloud'}
                 </Text>
                 <Text
                   style={styles.compareValue}
@@ -1080,7 +1248,7 @@ export function CloudAndSyncSection({
             </View>
             <View style={styles.buttonRow}>
               <Button
-                title="拉取云端版本"
+                title={isZh ? '拉取云端版本' : 'Use Cloud Version'}
                 onPress={handleRestoreSnapshot}
                 loading={syncBusy}
                 variant="danger"
@@ -1088,7 +1256,7 @@ export function CloudAndSyncSection({
                 style={styles.rowButton}
               />
               <Button
-                title="用本机覆盖云端"
+                title={isZh ? '用本机覆盖云端' : 'Overwrite Cloud'}
                 onPress={handleOverwriteCloud}
                 loading={syncBusy}
                 variant="dangerSoft"
@@ -1114,7 +1282,9 @@ export function CloudAndSyncSection({
           accessibilityRole="button"
           accessibilityState={{ expanded: advancedExpanded }}
         >
-          <Text style={styles.accordionTitle}>时光机历史快照与高级恢复</Text>
+          <Text style={styles.accordionTitle}>
+            {isZh ? '历史快照与高级恢复' : 'Snapshot History & Advanced'}
+          </Text>
           {renderChevron()}
         </Pressable>
 
@@ -1125,7 +1295,9 @@ export function CloudAndSyncSection({
         >
           <View style={styles.advancedBody}>
             <View style={styles.historyHeaderRow}>
-              <Text style={styles.historyTitle}>云端历史快照（保留最近 10 份）</Text>
+              <Text style={styles.historyTitle}>
+                {isZh ? '云端历史快照（保留最近 10 份）' : 'Cloud History (Last 10)'}
+              </Text>
               <Pressable
                 onPress={() => void loadHistorySnapshots()}
                 disabled={loadingHistory}
@@ -1133,16 +1305,20 @@ export function CloudAndSyncSection({
                 accessibilityRole="button"
               >
                 <Text style={styles.refreshButtonText}>
-                  {loadingHistory ? '刷新中…' : '刷新'}
+                  {loadingHistory ? (isZh ? '刷新中…' : 'Refreshing…') : isZh ? '刷新' : 'Refresh'}
                 </Text>
               </Pressable>
             </View>
 
             {loadingHistory && historySnapshots.length === 0 ? (
-              <Text style={styles.metaText}>加载云端历史快照中…</Text>
+              <Text style={styles.metaText}>
+                {isZh ? '加载云端历史快照中…' : 'Loading cloud snapshots…'}
+              </Text>
             ) : null}
             {!loadingHistory && historySnapshots.length === 0 ? (
-              <Text style={styles.metaText}>暂无云端历史快照。</Text>
+              <Text style={styles.metaText}>
+                {isZh ? '暂无云端历史快照。' : 'No cloud snapshots yet.'}
+              </Text>
             ) : null}
 
             {historySnapshots.map((snapshot, index) => {
@@ -1155,9 +1331,11 @@ export function CloudAndSyncSection({
                 >
                   <View style={styles.snapshotInfo}>
                     <Text style={styles.snapshotTitle}>
-                      {formatTime(snapshot.createdAt)} · {formatSnapshotSize(snapshot.sizeBytes)} ·
+                      {formatTime(snapshot.createdAt, isZh)} · {formatSnapshotSize(snapshot.sizeBytes)} ·
                       v{snapshot.schemaVersion}
-                      {index === 0 ? <Text style={styles.latestTag}> 最新</Text> : null}
+                      {index === 0 ? (
+                        <Text style={styles.latestTag}>{isZh ? ' 最新' : ' Latest'}</Text>
+                      ) : null}
                     </Text>
                     <Text style={styles.metaText}>SHA: {snapshot.sha256.slice(0, 8)}</Text>
                   </View>
@@ -1171,7 +1349,7 @@ export function CloudAndSyncSection({
                     accessibilityRole="button"
                   >
                     <Text style={styles.snapshotRestoreText}>
-                      {isRestoring ? '回滚中…' : '回滚'}
+                      {isRestoring ? (isZh ? '恢复中…' : 'Restoring…') : isZh ? '恢复' : 'Restore'}
                     </Text>
                   </Pressable>
                 </View>
@@ -1182,7 +1360,7 @@ export function CloudAndSyncSection({
 
             <View style={styles.buttonRow}>
               <Button
-                title="检查云端状态"
+                title={isZh ? '检查云端状态' : 'Check Cloud Status'}
                 onPress={handleCheckCloudSnapshot}
                 loading={syncBusy}
                 variant="secondary"
@@ -1190,7 +1368,7 @@ export function CloudAndSyncSection({
                 style={styles.rowButton}
               />
               <Button
-                title="导出表格 CSV"
+                title={isZh ? '导出表格 CSV' : 'Export CSV'}
                 onPress={() => void handleExportSheetsCsv()}
                 loading={sheetsBusy}
                 disabled={!db || sheetsBusy}
@@ -1202,14 +1380,14 @@ export function CloudAndSyncSection({
 
             <View style={styles.buttonRow}>
               <Button
-                title="导出 .sqlite 备份"
+                title={isZh ? '导出 .sqlite 备份' : 'Export .sqlite'}
                 onPress={handleExportBackup}
                 loading={backupBusy}
                 size="md"
                 style={styles.rowButton}
               />
               <Button
-                title="导入 .sqlite 备份"
+                title={isZh ? '导入 .sqlite 备份' : 'Import .sqlite'}
                 onPress={() => fileInputRef.current?.click()}
                 variant="secondary"
                 disabled={backupBusy}
@@ -1231,7 +1409,7 @@ export function CloudAndSyncSection({
             />
 
             <Button
-              title="查看本机恢复点"
+              title={isZh ? '查看本地备份恢复' : 'View Local Backups'}
               onPress={() => router.push('/recovery?from=settings' as Href)}
               variant="secondary"
               size="md"

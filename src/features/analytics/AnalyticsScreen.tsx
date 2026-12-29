@@ -339,7 +339,7 @@ export function AnalyticsScreen() {
   const analyticsTabOptions = useMemo(
     () => [
       { value: 'strength' as AnalyticsTabKey, label: isChinese ? '力量与 PR' : 'Strength & PR' },
-      { value: 'recovery' as AnalyticsTabKey, label: isChinese ? '恢复与容量' : 'Recovery & Vol' },
+      { value: 'recovery' as AnalyticsTabKey, label: isChinese ? '恢复与训练量' : 'Recovery & Vol' },
       { value: 'body' as AnalyticsTabKey, label: isChinese ? '体重与营养' : 'Body & Nutrition' },
     ],
     [isChinese],
@@ -570,7 +570,7 @@ export function AnalyticsScreen() {
           </ProgressRing>
           <View style={styles.bentoLeftText}>
             <Text style={styles.bentoLabel} numberOfLines={1}>
-              {isChinese ? '本周吨位' : t('analytics.thisWeek')}
+              {isChinese ? '本周训练量' : 'Weekly Volume'}
             </Text>
             <Text style={styles.bentoHeroValue} numberOfLines={1}>
               {`${Math.round(latestVolume).toLocaleString()} kg`}
@@ -852,7 +852,7 @@ export function AnalyticsScreen() {
     <View>
       <View style={styles.vbtSectionHeaderRow}>
         <Text style={styles.vbtSectionTitle} numberOfLines={1}>
-          {isChinese ? '最近 VBT 测速档案' : 'Recent VBT Velocity Log'}
+          {isChinese ? 'VBT 测速记录' : 'VBT History'}
         </Text>
         <Pressable
           onPress={() => {
@@ -861,11 +861,11 @@ export function AnalyticsScreen() {
           }}
           hitSlop={6}
           accessibilityRole="button"
-          accessibilityLabel={isChinese ? '打开测速工作台' : 'Open VBT Studio'}
+          accessibilityLabel={isChinese ? '打开动作测速' : 'Open VBT'}
           style={({ pressed }) => [styles.vbtHeaderLinkBtn, pressed && styles.pressed]}
         >
           <Text style={styles.vbtHeaderLinkText}>
-            {isChinese ? '打开测速工作台 ›' : 'Open VBT Studio ›'}
+            {isChinese ? '打开动作测速 ›' : 'Open VBT ›'}
           </Text>
         </Pressable>
       </View>
@@ -1425,7 +1425,7 @@ export function AnalyticsScreen() {
       <SectionHeader
         title={
           isChinese
-            ? `肌群容量分布（${activeRangeLabel}）`
+            ? `肌群训练量分布（${activeRangeLabel}）`
             : `Muscle Group Volume (${activeRangeLabel})`
         }
         subtitle={t('analytics.whichAreasReceivedWork')}
@@ -1647,7 +1647,7 @@ export function AnalyticsScreen() {
                       router.push('/review' as Href);
                     }}
                     accessibilityRole="button"
-                    accessibilityLabel={isChinese ? '周复盘' : 'Weekly Review'}
+                    accessibilityLabel={isChinese ? 'AI 周报' : 'AI Review'}
                     style={({ pressed }) => [
                       styles.reviewPill,
                       webSoftTileShadow,
@@ -1655,7 +1655,7 @@ export function AnalyticsScreen() {
                     ]}
                   >
                     <Text style={styles.reviewPillText}>
-                      {isChinese ? '周复盘 ›' : 'Review ›'}
+                      {isChinese ? 'AI 周报 ›' : 'AI Review ›'}
                     </Text>
                   </Pressable>
                 </View>

@@ -44,7 +44,7 @@ const SUGGESTION_TYPE_LABELS_ZH: Record<string, string> = {
   accessory: '辅助',
   recovery: '恢复',
   nutrition: '营养',
-  volume: '容量',
+  volume: '训练量',
   intensity: '强度',
   fatigue: '疲劳',
   technique: '技术',
@@ -454,7 +454,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
             <Text style={styles.backButtonText}>‹ {t('common.back')}</Text>
           </Pressable>
           <Text style={styles.navTitle} numberOfLines={1}>
-            {t('home.weeklyReview')}
+            {isZh ? 'AI 周报' : 'AI Weekly Review'}
           </Text>
         </View>
       </View>
@@ -521,7 +521,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                 </Text>
                 <View style={[styles.emptyStateActions, isWideLayout && styles.ctaStackWide]}>
                   <Button
-                    title={t('review.generateReview', { defaultValue: t('review.generateWeeklyReview') })}
+                    title={isZh ? '生成本周周报' : 'Generate Weekly Review'}
                     onPress={handleGenerateReview}
                     size="md"
                     disabled={!db}

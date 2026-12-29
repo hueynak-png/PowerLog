@@ -248,7 +248,7 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                 <View style={styles.blacklistBanner} testID="ai-plan-blacklist-warning">
                   <Text style={styles.blacklistBannerTitle}>
                     {t('program.blacklistPlanWarningTitle', {
-                      defaultValue: 'Blacklisted exercises detected (SSOT)',
+                      defaultValue: 'Restricted exercises detected',
                     })}
                   </Text>
                   <Text style={styles.blacklistBannerBody}>
@@ -810,7 +810,7 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
                 <View style={styles.blacklistBanner} testID="import-blacklist-warning">
                   <Text style={styles.blacklistBannerTitle}>
                     {t('program.blacklistPlanWarningTitle', {
-                      defaultValue: 'Blacklisted exercises detected (SSOT)',
+                      defaultValue: 'Restricted exercises detected',
                     })}
                   </Text>
                   <Text style={styles.blacklistBannerBody}>

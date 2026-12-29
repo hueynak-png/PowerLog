@@ -118,7 +118,7 @@ export function WeeklyNutritionSummaryCard({
         {!hasLogs ? (
           <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
             {isZh
-              ? '本周暂未记录饮食。在首页「今日营养」打卡后，AI 周复盘将结合蛋白达标率与热量给出更精准的恢复建议。'
+              ? '本周暂未记录饮食。在首页「今日营养」打卡后，AI 周报将结合蛋白达标率与热量给出更精准的恢复建议。'
               : 'No nutrition logged this week. Log your meals in “Today’s Nutrition” on the Home tab, and the AI weekly review will combine protein adherence and calories for sharper recovery guidance.'}
           </Text>
         ) : (

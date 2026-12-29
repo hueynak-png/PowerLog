@@ -1453,8 +1453,14 @@ export function CalendarScreen() {
               <Button
                 title={
                   isPastDate
-                    ? `补录 ${selectedDate} 的训练`
-                    : t('calendar.startWorkoutFor', { date: selectedDate === today ? t('common.today') : selectedDate })
+                    ? isZh
+                      ? `补录 ${selectedDate} 的训练`
+                      : `Log Workout for ${selectedDate}`
+                    : selectedDate === today
+                      ? isZh
+                        ? '开始今日训练'
+                        : "Start Today's Workout"
+                      : t('calendar.startWorkoutFor', { date: selectedDate })
                 }
                 onPress={() => void handleStartWorkout(selectedDate)}
                 disabled={!db}
@@ -1462,7 +1468,7 @@ export function CalendarScreen() {
               />
               {completedCount === 0 && !selectedRestDay && (
                 <Button
-                  title="将该日标记为休息日"
+                  title={isZh ? '标记为休息日' : 'Mark as Rest Day'}
                   variant="secondary"
                   fullWidth
                   onPress={() => void handleMarkRestDay()}
@@ -1477,7 +1483,7 @@ export function CalendarScreen() {
     <View style={[styles.emptyDayCard, isWideLayout && styles.emptyDayCardWide]}>
       <Text style={styles.emptyText}>
         {isZh
-          ? '请在左侧选择起止日期以生成区间复盘报告。'
+          ? '请在左侧选择起止日期以生成区间周报。'
           : 'Select start and end dates on the left to generate a period review.'}
       </Text>
     </View>
