@@ -1,6 +1,15 @@
 import type { PowerLogDatabase as SQLiteDatabase } from '@/src/db/types';
 
-import type { NutritionEntry, NutritionFoodLogItem, NutritionPreset } from '@/src/domain/types';
+import type {
+  NutritionDayType,
+  NutritionEntry,
+  NutritionFoodLogItem,
+  NutritionMealType,
+  NutritionParseConfidence,
+  NutritionPreset,
+  NutritionTargetHistoryEntry,
+  NutritionTargetHistorySource,
+} from '@/src/domain/types';
 import { calculateFoodTotals } from '@/src/lib/nutrition';
 import generateId from '@/src/lib/uuid';
 
@@ -16,11 +25,40 @@ interface NutritionEntryRow {
   total_carbs?: number | null;
   total_fat?: number | null;
   updated_at?: string | null;
+  day_type_override?: string | null;
+  is_partial_log?: number | null;
+  resolved_calorie_target?: number | null;
+  resolved_protein_target?: number | null;
+  resolved_carb_target?: number | null;
+  resolved_fat_target?: number | null;
 }
 
 interface BatchCapableDatabase {
   withBatchAsync?: (task: () => Promise<unknown>) => Promise<unknown>;
 }
+
+const NUTRITION_DAY_TYPES: ReadonlySet<string> = new Set<NutritionDayType>(['rest', 'training', 'heavy']);
+
+const NUTRITION_MEAL_TYPES: ReadonlySet<string> = new Set<NutritionMealType>([
+  'breakfast',
+  'lunch',
+  'dinner',
+  'snack',
+  'pre_workout',
+  'post_workout',
+]);
+
+const NUTRITION_PARSE_CONFIDENCE: ReadonlySet<string> = new Set<NutritionParseConfidence>([
+  'high',
+  'medium',
+  'low',
+]);
+
+const NUTRITION_TARGET_HISTORY_SOURCES: ReadonlySet<string> = new Set<NutritionTargetHistorySource>([
+  'manual',
+  'auto_tdee',
+  'ai_weekly_calibration',
+]);
 
 /**
  * P1-7: per-date serialization queue so concurrent `upsertNutritionByDate`
@@ -89,6 +127,18 @@ const isNonNegativeNumber = (value: number | null | undefined): value is number 
 
 const toOptional = <T>(value: T | null | undefined): T | undefined => value ?? undefined;
 
+const isDayType = (value: unknown): value is NutritionDayType =>
+  typeof value === 'string' && NUTRITION_DAY_TYPES.has(value);
+
+const isMealType = (value: unknown): value is NutritionMealType =>
+  typeof value === 'string' && NUTRITION_MEAL_TYPES.has(value);
+
+const isParseConfidence = (value: unknown): value is NutritionParseConfidence =>
+  typeof value === 'string' && NUTRITION_PARSE_CONFIDENCE.has(value);
+
+const isTargetHistorySource = (value: unknown): value is NutritionTargetHistorySource =>
+  typeof value === 'string' && NUTRITION_TARGET_HISTORY_SOURCES.has(value);
+
 const parseFoodLogItem = (raw: unknown): NutritionFoodLogItem | null => {
   if (!isRecord(raw)) {
     return null;
@@ -106,6 +156,9 @@ const parseFoodLogItem = (raw: unknown): NutritionFoodLogItem | null => {
     unitFat,
     foodId,
     isCustom,
+    mealType,
+    grams,
+    confidence,
   } = raw;
 
   if (
@@ -116,11 +169,14 @@ const parseFoodLogItem = (raw: unknown): NutritionFoodLogItem | null => {
     !isFiniteNumber(quantity) ||
     !isFiniteNumber(unitCalories) ||
     !isFiniteNumber(unitProtein) ||
-    !isFiniteNumber(unitCarbs) ||
-    !isFiniteNumber(unitFat)
+    !isFiniteNumber(unitCarbs)
   ) {
     return null;
   }
+
+  // Schema v20 backward compatibility: legacy records may be missing `unitFat`
+  // (or carry a non-finite value). Fall back to 0 instead of dropping the food.
+  const safeUnitFat = isFiniteNumber(unitFat) ? unitFat : 0;
 
   const item: NutritionFoodLogItem = {
     id,
@@ -131,7 +187,7 @@ const parseFoodLogItem = (raw: unknown): NutritionFoodLogItem | null => {
     unitCalories,
     unitProtein,
     unitCarbs,
-    unitFat,
+    unitFat: safeUnitFat,
   };
 
   if (typeof foodId === 'string') {
@@ -140,6 +196,18 @@ const parseFoodLogItem = (raw: unknown): NutritionFoodLogItem | null => {
 
   if (typeof isCustom === 'boolean') {
     item.isCustom = isCustom;
+  }
+
+  if (isMealType(mealType)) {
+    item.mealType = mealType;
+  }
+
+  if (isFiniteNumber(grams) && grams > 0) {
+    item.grams = grams;
+  }
+
+  if (isParseConfidence(confidence)) {
+    item.confidence = confidence;
   }
 
   return item;
@@ -183,7 +251,7 @@ const toNutritionEntry = (row: NutritionEntryRow): NutritionEntry => {
   const foodItems = parseFoodItems(row.food_items_json);
   const fallback = calculateFoodTotals(foodItems);
 
-  return {
+  const entry: NutritionEntry = {
     id: row.id,
     date: row.date,
     statusTags: parseStringArray(row.status_tags),
@@ -196,6 +264,32 @@ const toNutritionEntry = (row: NutritionEntryRow): NutritionEntry => {
     totalFat: row.total_fat ?? fallback.fat,
     updatedAt: toOptional(row.updated_at),
   };
+
+  if (isDayType(row.day_type_override)) {
+    entry.dayTypeOverride = row.day_type_override;
+  }
+
+  if (Boolean(row.is_partial_log)) {
+    entry.isPartialLog = true;
+  }
+
+  if (isFiniteNumber(row.resolved_calorie_target)) {
+    entry.resolvedCalorieTarget = row.resolved_calorie_target;
+  }
+
+  if (isFiniteNumber(row.resolved_protein_target)) {
+    entry.resolvedProteinTarget = row.resolved_protein_target;
+  }
+
+  if (isFiniteNumber(row.resolved_carb_target)) {
+    entry.resolvedCarbTarget = row.resolved_carb_target;
+  }
+
+  if (isFiniteNumber(row.resolved_fat_target)) {
+    entry.resolvedFatTarget = row.resolved_fat_target;
+  }
+
+  return entry;
 };
 
 export const normalizeForPersistence = (entry: Omit<NutritionEntry, 'id'>): Omit<NutritionEntry, 'id'> => {
@@ -206,7 +300,7 @@ export const normalizeForPersistence = (entry: Omit<NutritionEntry, 'id'>): Omit
   const resolveTotal = (explicit: number | undefined, computedValue: number): number =>
     !hasFoodItems && isNonNegativeNumber(explicit) ? explicit : computedValue;
 
-  return {
+  const normalized: Omit<NutritionEntry, 'id'> = {
     ...entry,
     totalCalories: resolveTotal(entry.totalCalories, computed.calories),
     totalProtein: resolveTotal(entry.totalProtein, computed.protein),
@@ -214,6 +308,39 @@ export const normalizeForPersistence = (entry: Omit<NutritionEntry, 'id'>): Omit
     totalFat: resolveTotal(entry.totalFat, computed.fat),
     updatedAt: entry.updatedAt ?? new Date().toISOString(),
   };
+
+  // Schema v20 fields: drop values that cannot be persisted meaningfully.
+  if (normalized.dayTypeOverride !== undefined && !isDayType(normalized.dayTypeOverride)) {
+    delete normalized.dayTypeOverride;
+  }
+
+  if (normalized.isPartialLog !== undefined && typeof normalized.isPartialLog !== 'boolean') {
+    delete normalized.isPartialLog;
+  }
+
+  if (
+    normalized.resolvedCalorieTarget !== undefined &&
+    !isFiniteNumber(normalized.resolvedCalorieTarget)
+  ) {
+    delete normalized.resolvedCalorieTarget;
+  }
+
+  if (
+    normalized.resolvedProteinTarget !== undefined &&
+    !isFiniteNumber(normalized.resolvedProteinTarget)
+  ) {
+    delete normalized.resolvedProteinTarget;
+  }
+
+  if (normalized.resolvedCarbTarget !== undefined && !isFiniteNumber(normalized.resolvedCarbTarget)) {
+    delete normalized.resolvedCarbTarget;
+  }
+
+  if (normalized.resolvedFatTarget !== undefined && !isFiniteNumber(normalized.resolvedFatTarget)) {
+    delete normalized.resolvedFatTarget;
+  }
+
+  return normalized;
 };
 
 export const addNutritionEntry = async (
@@ -227,7 +354,7 @@ export const addNutritionEntry = async (
   };
 
   await db.runAsync(
-    'INSERT INTO nutrition_entries (id, date, status_tags, notes, ai_tags, food_items_json, total_calories, total_protein, total_carbs, total_fat, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO nutrition_entries (id, date, status_tags, notes, ai_tags, food_items_json, total_calories, total_protein, total_carbs, total_fat, updated_at, day_type_override, is_partial_log, resolved_calorie_target, resolved_protein_target, resolved_carb_target, resolved_fat_target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [
       savedEntry.id,
       savedEntry.date,
@@ -240,6 +367,12 @@ export const addNutritionEntry = async (
       savedEntry.totalCarbs ?? 0,
       savedEntry.totalFat ?? 0,
       savedEntry.updatedAt ?? null,
+      savedEntry.dayTypeOverride ?? null,
+      savedEntry.isPartialLog ? 1 : 0,
+      savedEntry.resolvedCalorieTarget ?? null,
+      savedEntry.resolvedProteinTarget ?? null,
+      savedEntry.resolvedCarbTarget ?? null,
+      savedEntry.resolvedFatTarget ?? null,
     ],
   );
 
@@ -394,6 +527,54 @@ const applyNutritionUpdates = async (
     }
   }
 
+  if (hasUpdate(updates, 'dayTypeOverride')) {
+    if (updates.dayTypeOverride === undefined) {
+      delete next.dayTypeOverride;
+    } else {
+      next.dayTypeOverride = updates.dayTypeOverride;
+    }
+  }
+
+  if (hasUpdate(updates, 'isPartialLog')) {
+    if (updates.isPartialLog === undefined) {
+      delete next.isPartialLog;
+    } else {
+      next.isPartialLog = updates.isPartialLog;
+    }
+  }
+
+  if (hasUpdate(updates, 'resolvedCalorieTarget')) {
+    if (updates.resolvedCalorieTarget === undefined) {
+      delete next.resolvedCalorieTarget;
+    } else {
+      next.resolvedCalorieTarget = updates.resolvedCalorieTarget;
+    }
+  }
+
+  if (hasUpdate(updates, 'resolvedProteinTarget')) {
+    if (updates.resolvedProteinTarget === undefined) {
+      delete next.resolvedProteinTarget;
+    } else {
+      next.resolvedProteinTarget = updates.resolvedProteinTarget;
+    }
+  }
+
+  if (hasUpdate(updates, 'resolvedCarbTarget')) {
+    if (updates.resolvedCarbTarget === undefined) {
+      delete next.resolvedCarbTarget;
+    } else {
+      next.resolvedCarbTarget = updates.resolvedCarbTarget;
+    }
+  }
+
+  if (hasUpdate(updates, 'resolvedFatTarget')) {
+    if (updates.resolvedFatTarget === undefined) {
+      delete next.resolvedFatTarget;
+    } else {
+      next.resolvedFatTarget = updates.resolvedFatTarget;
+    }
+  }
+
   const normalized = normalizeForPersistence(next);
   const merged: NutritionEntry = {
     ...normalized,
@@ -405,7 +586,7 @@ const applyNutritionUpdates = async (
   };
 
   await db.runAsync(
-    'UPDATE nutrition_entries SET date = ?, status_tags = ?, notes = ?, ai_tags = ?, food_items_json = ?, total_calories = ?, total_protein = ?, total_carbs = ?, total_fat = ?, updated_at = ? WHERE id = ?',
+    'UPDATE nutrition_entries SET date = ?, status_tags = ?, notes = ?, ai_tags = ?, food_items_json = ?, total_calories = ?, total_protein = ?, total_carbs = ?, total_fat = ?, updated_at = ?, day_type_override = ?, is_partial_log = ?, resolved_calorie_target = ?, resolved_protein_target = ?, resolved_carb_target = ?, resolved_fat_target = ? WHERE id = ?',
     [
       merged.date,
       JSON.stringify(merged.statusTags ?? []),
@@ -417,6 +598,12 @@ const applyNutritionUpdates = async (
       merged.totalCarbs ?? 0,
       merged.totalFat ?? 0,
       merged.updatedAt ?? null,
+      merged.dayTypeOverride ?? null,
+      merged.isPartialLog ? 1 : 0,
+      merged.resolvedCalorieTarget ?? null,
+      merged.resolvedProteinTarget ?? null,
+      merged.resolvedCarbTarget ?? null,
+      merged.resolvedFatTarget ?? null,
       id,
     ],
   );
@@ -468,6 +655,34 @@ export const upsertNutritionByDate = async (
         updates.updatedAt = entry.updatedAt;
       }
 
+      // Schema v20 fields: only touch them when the caller actually supplied
+      // the property. This keeps a user's `dayTypeOverride` / `isPartialLog`
+      // intact when a quick note or food edit does not mention them, while an
+      // explicit `undefined` still clears the stored value to null.
+      if (Object.prototype.hasOwnProperty.call(entry, 'dayTypeOverride')) {
+        updates.dayTypeOverride = entry.dayTypeOverride;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(entry, 'isPartialLog')) {
+        updates.isPartialLog = entry.isPartialLog;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(entry, 'resolvedCalorieTarget')) {
+        updates.resolvedCalorieTarget = entry.resolvedCalorieTarget;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(entry, 'resolvedProteinTarget')) {
+        updates.resolvedProteinTarget = entry.resolvedProteinTarget;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(entry, 'resolvedCarbTarget')) {
+        updates.resolvedCarbTarget = entry.resolvedCarbTarget;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(entry, 'resolvedFatTarget')) {
+        updates.resolvedFatTarget = entry.resolvedFatTarget;
+      }
+
       const updated = await applyNutritionUpdates(db, primary.id, updates, primary);
 
       if (rows.length > 1) {
@@ -510,6 +725,94 @@ export const getNutritionByDateRange = async (
     if (a.date > b.date) return 1;
     return 0;
   });
+};
+
+interface NutritionTargetHistoryRow {
+  id: string;
+  source: string;
+  reason: string | null;
+  previous_targets_json: string;
+  next_targets_json: string;
+  created_at: string;
+}
+
+const toNutritionTargetHistoryEntry = (row: NutritionTargetHistoryRow): NutritionTargetHistoryEntry => {
+  const entry: NutritionTargetHistoryEntry = {
+    id: row.id,
+    source: isTargetHistorySource(row.source) ? row.source : 'manual',
+    previousTargetsJson: row.previous_targets_json,
+    nextTargetsJson: row.next_targets_json,
+    createdAt: row.created_at,
+  };
+
+  if (row.reason != null) {
+    entry.reason = row.reason;
+  }
+
+  return entry;
+};
+
+export const addNutritionTargetHistory = async (
+  db: SQLiteDatabase,
+  entry: Omit<NutritionTargetHistoryEntry, 'id' | 'createdAt'> & { id?: string; createdAt?: string },
+): Promise<NutritionTargetHistoryEntry> => {
+  const stored: NutritionTargetHistoryEntry = {
+    id: entry.id ?? generateId(),
+    source: entry.source,
+    previousTargetsJson: entry.previousTargetsJson,
+    nextTargetsJson: entry.nextTargetsJson,
+    createdAt: entry.createdAt ?? new Date().toISOString(),
+  };
+
+  if (entry.reason !== undefined) {
+    stored.reason = entry.reason;
+  }
+
+  await db.runAsync(
+    'INSERT INTO nutrition_target_history (id, source, reason, previous_targets_json, next_targets_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [
+      stored.id,
+      stored.source,
+      stored.reason ?? null,
+      stored.previousTargetsJson,
+      stored.nextTargetsJson,
+      stored.createdAt,
+    ],
+  );
+
+  return stored;
+};
+
+export const getNutritionTargetHistory = async (
+  db: SQLiteDatabase,
+  limit = 20,
+): Promise<NutritionTargetHistoryEntry[]> => {
+  const target = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
+
+  if (target <= 0) {
+    return [];
+  }
+
+  const rows = await db.getAllAsync<NutritionTargetHistoryRow>(
+    'SELECT * FROM nutrition_target_history ORDER BY created_at DESC, rowid DESC LIMIT ?',
+    [target],
+  );
+
+  return rows.map(toNutritionTargetHistoryEntry);
+};
+
+export const getLatestNutritionTargetHistory = async (
+  db: SQLiteDatabase,
+): Promise<NutritionTargetHistoryEntry | null> => {
+  const row = await db.getFirstAsync<NutritionTargetHistoryRow>(
+    'SELECT * FROM nutrition_target_history ORDER BY created_at DESC, rowid DESC LIMIT 1',
+  );
+
+  return row ? toNutritionTargetHistoryEntry(row) : null;
+};
+
+export const deleteNutritionTargetHistory = async (db: SQLiteDatabase, id: string): Promise<void> => {
+  await db.runAsync('DELETE FROM nutrition_target_history WHERE id = ?', [id]);
 };
 
 export interface NutritionPresetRow {

@@ -1,3 +1,11 @@
+export type NutritionGoal = 'cut' | 'recomp' | 'maintain' | 'bulk';
+export type NutritionCyclingMode = 'flat' | 'training_rest' | 'intensity_tiered';
+export type NutritionRolloverMode = 'off' | 'gentle_weekly';
+export type NutritionDayType = 'rest' | 'training' | 'heavy';
+export type NutritionMealType = 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'pre_workout' | 'post_workout';
+export type NutritionParseConfidence = 'high' | 'medium' | 'low';
+export type NutritionTargetHistorySource = 'manual' | 'auto_tdee' | 'ai_weekly_calibration';
+
 export interface Profile {
   id: string;
   name: string;
@@ -7,6 +15,15 @@ export interface Profile {
   lastSettingsSavedAt?: string;
   proteinTargetGrams?: number;
   calorieTarget?: number;
+  nutritionGoal?: NutritionGoal;
+  nutritionCyclingMode?: NutritionCyclingMode;
+  nutritionRolloverMode?: NutritionRolloverMode;
+  fatTargetGrams?: number;
+  carbTargetGrams?: number;
+  trainingDayCalorieBoostPct?: number;
+  targetWeeklyWeightRatePct?: number;
+  estimatedTdee?: number;
+  tdeeUpdatedAt?: string;
 }
 
 export type LiftType = 'squat' | 'bench' | 'deadlift' | 'overhead_press';
@@ -99,6 +116,9 @@ export interface NutritionFoodLogItem {
   unitCarbs: number;
   unitFat: number;
   isCustom?: boolean;
+  mealType?: NutritionMealType;
+  grams?: number;
+  confidence?: NutritionParseConfidence;
 }
 
 export interface NutritionMacros {
@@ -120,6 +140,21 @@ export interface NutritionEntry {
   totalCarbs?: number;
   totalFat?: number;
   updatedAt?: string;
+  dayTypeOverride?: NutritionDayType;
+  isPartialLog?: boolean;
+  resolvedCalorieTarget?: number;
+  resolvedProteinTarget?: number;
+  resolvedCarbTarget?: number;
+  resolvedFatTarget?: number;
+}
+
+export interface NutritionTargetHistoryEntry {
+  id: string;
+  source: NutritionTargetHistorySource;
+  reason?: string;
+  previousTargetsJson: string;
+  nextTargetsJson: string;
+  createdAt: string;
 }
 
 export interface NutritionPreset {

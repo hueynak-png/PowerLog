@@ -1149,6 +1149,31 @@ export const getProgramDaysForWeek = async (
   return rows.map(toProgramDay);
 };
 
+export const getProgramDaysByScheduledDateRange = async (
+  db: SQLiteDatabase,
+  programId: string,
+  startDate: string,
+  endDate: string,
+): Promise<Array<ProgramDay & { weekNumber: number; weekPhase: CyclePhase }>> => {
+  const rows = await db.getAllAsync<
+    ProgramDayRow & { week_number: number; week_phase: string | null }
+  >(
+    `SELECT pd.*, pw.week_number, pw.phase AS week_phase
+     FROM program_days pd
+     INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
+     WHERE pw.program_id = ?
+       AND pd.scheduled_date >= ?
+       AND pd.scheduled_date <= ?
+     ORDER BY pd.scheduled_date ASC, pw.week_number ASC, pd.day_number ASC`,
+    [programId, startDate, endDate],
+  );
+  return rows.map((row) => ({
+    ...toProgramDay(row),
+    weekNumber: row.week_number,
+    weekPhase: (row.week_phase as CyclePhase) ?? 'accumulation',
+  }));
+};
+
 export const getScheduledProgramDaysByDate = async (
   db: SQLiteDatabase,
   date: string,

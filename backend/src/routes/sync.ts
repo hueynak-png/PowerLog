@@ -384,6 +384,7 @@ export const ALLOWED_DELTA_TABLES = [
   'bodyweight_entries',
   'nutrition_entries',
   'nutrition_presets',
+  'nutrition_target_history',
   'maxes',
   'rest_days',
   'weekly_reviews',

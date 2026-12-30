@@ -133,6 +133,7 @@ describe('deltaSyncService.web', () => {
     expect(DELTA_TRACKED_TABLES).toEqual([
       'profile', 'exercises', 'workout_sessions', 'workout_exercises', 'workout_sets',
       'set_form_analyses', 'bodyweight_entries', 'nutrition_entries', 'nutrition_presets',
+      'nutrition_target_history',
       'maxes', 'rest_days', 'weekly_reviews', 'program_day_reschedules',
     ]);
     for (const table of DELTA_TRACKED_TABLES) {

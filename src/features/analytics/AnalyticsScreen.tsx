@@ -36,6 +36,7 @@ import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import type { AchievementEvaluationResult } from '@/src/lib/achievements';
 import { formatLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
+import { computeAdaptiveTdee } from '@/src/lib/adaptiveTdee';
 import { computeBodyweightTrend } from '@/src/lib/nutrition';
 import {
   calculateStrengthScores,
@@ -180,6 +181,7 @@ export function AnalyticsScreen() {
   const [selectedMuscleGroup, setSelectedMuscleGroup] = useState<string | null>(null);
   const [selectedVolumeWeekIndex, setSelectedVolumeWeekIndex] = useState<number | null>(null);
   const [recentNutrition, setRecentNutrition] = useState<NutritionEntry[]>([]);
+  const [recentTrainingDates, setRecentTrainingDates] = useState<ReadonlySet<string>>(() => new Set());
   const [profile, setProfile] = useState<Profile | null>(null);
   const [personalRecords, setPersonalRecords] = useState<ExercisePersonalRecord[]>([]);
   const [recentVbtRecords, setRecentVbtRecords] = useState<SetFormAnalysisRecord[]>([]);
@@ -205,6 +207,10 @@ export function AnalyticsScreen() {
       try {
         const rangeCfg = DATE_RANGE_CONFIG[dateRange];
         const { weekStart, weekEnd } = getCurrentWeekBounds();
+        const todayLocalStr = formatLocalDate(new Date());
+        const thirtyDaysAgoDate = new Date();
+        thirtyDaysAgoDate.setDate(thirtyDaysAgoDate.getDate() - 30);
+        const thirtyDaysAgoStr = formatLocalDate(thirtyDaysAgoDate);
         const nextVolumeBounds = parseWeeklyVolumeBounds();
         const [
           vol,
@@ -222,6 +228,7 @@ export function AnalyticsScreen() {
           dlCur,
           maxes,
           weekSessions,
+          recent30dSessions,
           activeCycle,
           nutritionRecent,
           profileRow,
@@ -244,6 +251,7 @@ export function AnalyticsScreen() {
           getCurrentE1rmForLift(db, 'deadlift'),
           getMaxes(db),
           getWorkoutsByDateRange(db, weekStart, weekEnd),
+          getWorkoutsByDateRange(db, thirtyDaysAgoStr, todayLocalStr).catch(() => []),
           getCurrentCycle(db),
           getRecentNutrition(db, 30),
           getProfile(db),
@@ -303,6 +311,17 @@ export function AnalyticsScreen() {
         setWeeklyHardSets(hardSets);
         setWeeklySessionProgress({ completed: completedThisWeek, total: targetThisWeek });
         setRecentNutrition(nutritionRecent);
+        setRecentTrainingDates(
+          new Set(
+            recent30dSessions
+              .filter(
+                (session) =>
+                  Boolean(session.endedAt) ||
+                  (session.durationSeconds != null && session.durationSeconds > 0),
+              )
+              .map((session) => session.date),
+          ),
+        );
         setProfile(profileRow);
         setPersonalRecords(prRows);
         setRecentVbtRecords(vbtRows);
@@ -328,6 +347,18 @@ export function AnalyticsScreen() {
   );
 
   const bwTrend = useMemo(() => computeBodyweightTrend(bodyweight), [bodyweight]);
+
+  const adaptiveTdee = useMemo(
+    () =>
+      computeAdaptiveTdee({
+        bodyweightEntries: bodyweight,
+        nutritionEntries: recentNutrition,
+        profile,
+        referenceDateStr: formatLocalDate(new Date()),
+        windowDays: 14,
+      }),
+    [bodyweight, profile, recentNutrition],
+  );
 
   const language = (i18n.resolvedLanguage ?? i18n.language ?? '').toLowerCase();
   const isChinese = language.startsWith('zh');
@@ -1571,6 +1602,8 @@ export function AnalyticsScreen() {
         bodyweightEntries={bodyweight}
         profile={profile}
         latestBodyweightKg={latestBodyweight ?? null}
+        adaptiveTdee={adaptiveTdee}
+        trainingDatesSet={recentTrainingDates}
         isZh={isChinese}
         cardStyle={[styles.island24, webBentoShadow]}
       />

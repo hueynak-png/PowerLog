@@ -24,6 +24,12 @@ import type {
 import type {
   FormAiFeedback,
   FormLiftFamily,
+  NutritionCyclingMode,
+  NutritionDayType,
+  NutritionGoal,
+  NutritionMealType,
+  NutritionParseConfidence,
+  NutritionRolloverMode,
   PeriodicFormLiftTrend,
 } from '@/src/domain/types';
 
@@ -268,6 +274,7 @@ const COACHING_CONTEXT_ENDPOINTS = new Set([
   '/workout-suggestion',
   '/fatigue-adjustment',
   '/form-analysis',
+  '/nutrition-coach',
 ]);
 
 // High-cost, long-running generation endpoints must not be blindly retried on
@@ -612,6 +619,68 @@ const aiRequest = async <T>(
 
 // --- Response Types ---
 
+export interface AIResponse<T = unknown> {
+  success: boolean;
+  data: T;
+  model?: string;
+}
+
+export interface AdaptiveTdeeSummary {
+  confidence?: string;
+  estimatedTdee?: number | null;
+  weeklyWeightChangePct?: number | null;
+  targetWeeklyWeightRatePct?: number | null;
+  sampleDays?: number;
+  [key: string]: unknown;
+}
+
+export interface WeeklyReviewNutritionTargets {
+  proteinTarget?: number;
+  calorieTarget?: number;
+  fatTarget?: number;
+  carbTarget?: number;
+  proteinTargetGrams?: number;
+  calorieTargetCalories?: number;
+  fatTargetGrams?: number;
+  carbTargetGrams?: number;
+  trainingDayCalorieBoostPct?: number;
+  nutritionGoal?: NutritionGoal;
+  nutritionCyclingMode?: NutritionCyclingMode;
+  nutritionRolloverMode?: NutritionRolloverMode;
+  targetWeeklyWeightRatePct?: number;
+  estimatedTdee?: number;
+  [key: string]: unknown;
+}
+
+export interface WeeklyReviewNutritionEntry {
+  date: string;
+  totalCalories?: number;
+  totalProtein?: number;
+  totalCarbs?: number;
+  totalFat?: number;
+  statusTags?: string[];
+  dayType?: NutritionDayType;
+  isPartialLog?: boolean;
+}
+
+export interface RecentNutritionSummary {
+  todayDayType?: string;
+  todayCalories?: number;
+  todayCalorieTarget?: number;
+  todayProtein?: number;
+  todayProteinTarget?: number;
+  todayCarbs?: number;
+  todayCarbTarget?: number;
+  todayFat?: number;
+  todayFatTarget?: number;
+  todayFatFloor?: number;
+  avg3dCalorieDelta?: number;
+  lowFatDaysLast3?: number;
+  recentTags?: string[];
+}
+
+export type RecentNutrition = RecentNutritionSummary;
+
 export interface SessionSummaryResponse {
   success: boolean;
   data: {
@@ -657,6 +726,9 @@ export interface NutritionParseItem {
   unitProtein: number;
   unitCarbs: number;
   unitFat: number;
+  mealType?: NutritionMealType;
+  grams?: number;
+  confidence?: NutritionParseConfidence;
 }
 
 export interface NutritionParseResponse {
@@ -664,8 +736,31 @@ export interface NutritionParseResponse {
   data: {
     items: NutritionParseItem[];
     suggestedTags?: string[];
+    mealType?: NutritionMealType;
+    confidence?: NutritionParseConfidence;
   };
   model?: string;
+}
+
+export type NutritionCoachStatus =
+  | 'on_track'
+  | 'adjust_today'
+  | 'recover_gently'
+  | 'protect_floor';
+
+export interface NutritionCoachMealAction {
+  timing: string;
+  suggestion: string;
+  approxMacros: string;
+}
+
+export interface NutritionCoachData {
+  headline: string;
+  status: NutritionCoachStatus;
+  diagnosis: string;
+  mealActionPlan: NutritionCoachMealAction[];
+  tomorrowGuidance: string;
+  guardrailReminder?: string;
 }
 
 export interface WeeklyReviewResponse {
@@ -684,6 +779,8 @@ export interface WeeklyReviewResponse {
 // --- Response Cache ---
 
 const summaryCache = new Map<string, SessionSummaryResponse>();
+
+const NUTRITION_COACH_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 // --- API Functions ---
 
@@ -732,75 +829,88 @@ export const requestSessionSummary = async (
   return result;
 };
 
+export interface DailyStrengthAnalysisRequest {
+  session: {
+    durationSeconds: number;
+    totalVolume: number;
+    completionRate: number;
+    perceivedGoal?: 'hypertrophy' | 'strength' | 'powerbuilding' | 'fat_loss_maintenance' | 'technique' | 'recovery' | 'unknown';
+    notes?: string;
+    currentPhase?: string;
+    weekNumber?: number;
+  };
+  exercises: Array<{
+    nameEn: string;
+    nameZh: string;
+    category?: string;
+    liftFamily?: string;
+    role: string;
+    muscleGroups?: string[];
+    sets: Array<{
+      setNumber: number;
+      plannedWeight?: number;
+      actualWeight?: number;
+      plannedReps?: number;
+      actualReps?: number;
+      plannedRpe?: number;
+      actualRpe?: number;
+      rir?: number;
+      completed: boolean;
+      isWarmup?: boolean;
+      notes?: string;
+    }>;
+  }>;
+  history?: Array<{
+    date: string;
+    exerciseNameEn: string;
+    exerciseNameZh: string;
+    topWeight?: number;
+    topReps?: number;
+    avgRpe?: number;
+    setsCompleted?: number;
+    setsTotal?: number;
+    notes?: string;
+  }>;
+  recovery?: {
+    sleepQuality?: string;
+    soreness?: string;
+    stress?: string;
+    painNotes?: string;
+  };
+  formAnalyses?: Array<{
+    exerciseNameEn: string;
+    exerciseNameZh: string;
+    liftFamily: string;
+    setNumber?: number | null;
+    weightKg?: number | null;
+    repCount: number;
+    velocityLossPct?: number | null;
+    firstRepMcvMs?: number | null;
+    lastRepMcvMs?: number | null;
+    suggestedRpe?: number | null;
+    actualRpeAtSave?: number | null;
+    depthPassRate?: number | null;
+    avgTorsoLeanDeg?: number | null;
+    flagSummary?: Record<string, number>;
+  }>;
+  recentNutrition?: RecentNutrition;
+  athleteContext?: string;
+}
+
 export const requestDailyStrengthAnalysis = async (
-  data: {
-    session: {
-      durationSeconds: number;
-      totalVolume: number;
-      completionRate: number;
-      perceivedGoal?: 'hypertrophy' | 'strength' | 'powerbuilding' | 'fat_loss_maintenance' | 'technique' | 'recovery' | 'unknown';
-      notes?: string;
-      currentPhase?: string;
-      weekNumber?: number;
-    };
-    exercises: Array<{
-      nameEn: string;
-      nameZh: string;
-      category?: string;
-      liftFamily?: string;
-      role: string;
-      muscleGroups?: string[];
-      sets: Array<{
-        setNumber: number;
-        plannedWeight?: number;
-        actualWeight?: number;
-        plannedReps?: number;
-        actualReps?: number;
-        plannedRpe?: number;
-        actualRpe?: number;
-        rir?: number;
-        completed: boolean;
-        isWarmup?: boolean;
-        notes?: string;
-      }>;
-    }>;
-    history?: Array<{
-      date: string;
-      exerciseNameEn: string;
-      exerciseNameZh: string;
-      topWeight?: number;
-      topReps?: number;
-      avgRpe?: number;
-      setsCompleted?: number;
-      setsTotal?: number;
-      notes?: string;
-    }>;
-    recovery?: {
-      sleepQuality?: string;
-      soreness?: string;
-      stress?: string;
-      painNotes?: string;
-    };
-    formAnalyses?: Array<{
-      exerciseNameEn: string;
-      exerciseNameZh: string;
-      liftFamily: string;
-      setNumber?: number | null;
-      weightKg?: number | null;
-      repCount: number;
-      velocityLossPct?: number | null;
-      firstRepMcvMs?: number | null;
-      lastRepMcvMs?: number | null;
-      suggestedRpe?: number | null;
-      actualRpeAtSave?: number | null;
-      depthPassRate?: number | null;
-      avgTorsoLeanDeg?: number | null;
-      flagSummary?: Record<string, number>;
-    }>;
-  },
+  data: DailyStrengthAnalysisRequest,
   options?: { bypassCache?: boolean; onStreamProgress?: (progress: AIStreamProgress) => void },
 ): Promise<DailyStrengthAnalysisResponse> => {
-  const cacheKey = hashAiCacheKey('daily-strength-analysis:v2', data);
+  const existingAthleteContext =
+    typeof data.athleteContext === 'string' && data.athleteContext.trim().length > 0
+      ? data.athleteContext
+      : undefined;
+  const athleteContext = existingAthleteContext ?? buildAthleteCoachContextPrompt();
+  const cacheKey = hashAiCacheKey('daily-strength-analysis:v2', {
+    ...data,
+    athleteContext,
+    recentNutrition: data.recentNutrition,
+  });
   if (!options?.bypassCache) {
     const cached = getCachedAiResponse<DailyStrengthAnalysisResponse>(cacheKey);
     if (cached) return cached;
@@ -854,45 +964,133 @@ export const requestNutritionParse = (data: {
 }): Promise<NutritionParseResponse> =>
   aiRequest('/nutrition-parse', data, { timeout: data.imageBase64 ? 45_000 : 25_000 });
 
+export interface NutritionCoachRequest {
+  date: string;
+  locale?: string;
+  goal: NutritionGoal;
+  dayType: NutritionDayType;
+  cyclingMode: NutritionCyclingMode;
+  rolloverMode: NutritionRolloverMode;
+  bodyweightKg?: number;
+  todayTotals: {
+    calories: number;
+    protein: number;
+    carbs: number;
+    fat: number;
+  };
+  todayTargets: {
+    calories: number;
+    protein: number;
+    carbs: number;
+    fat: number;
+    fatFloor: number;
+    fatSoftCap: number;
+  };
+  breakdown: {
+    baseAvgCalories: number;
+    dayTypeDeltaKcal: number;
+    rolloverDeltaKcal: number;
+    priorCumulativeDeviationKcal: number;
+    guardrailsTriggered: string[];
+  };
+  weeklyBudget: {
+    weeklyBudgetCalories: number;
+    weeklyConsumedCalories: number;
+    weeklyRemainingCalories: number;
+  };
+  todayTrainingSummary?: {
+    programDayTitle?: string;
+    hasCompletedWorkout?: boolean;
+    hasActiveWorkout?: boolean;
+    completedVolume?: number;
+    isDeloadWeek?: boolean;
+  };
+  recentDays?: Array<{
+    date: string;
+    calories: number;
+    protein: number;
+    carbs: number;
+    fat: number;
+    dayType?: NutritionDayType;
+    statusTags?: string[];
+    isPartialLog?: boolean;
+  }>;
+  adaptiveTdee?: AdaptiveTdeeSummary;
+  userQuestion?: string;
+  athleteContext?: string;
+}
+
+/**
+ * On-demand Flash nutrition coach with a 6-hour response cache to avoid
+ * triggering rate limits from repeated taps. Pass `bypassCache: true` to force
+ * a fresh recommendation.
+ */
+export const requestNutritionCoach = async (
+  data: NutritionCoachRequest,
+  options?: { bypassCache?: boolean; onStreamProgress?: (text: string) => void },
+): Promise<AIResponse<NutritionCoachData>> => {
+  const athleteContext = buildAthleteCoachContextPrompt();
+  const cacheKey = hashAiCacheKey('nutrition-coach:v1', {
+    data,
+    athleteContext,
+  });
+
+  if (!options?.bypassCache) {
+    const cached = getCachedAiResponse<AIResponse<NutritionCoachData>>(
+      cacheKey,
+      NUTRITION_COACH_CACHE_TTL_MS,
+    );
+    if (cached) return cached;
+  }
+
+  const onStreamProgress = options?.onStreamProgress;
+  const result = await aiRequest<AIResponse<NutritionCoachData>>('/nutrition-coach', data, {
+    timeout: 25_000,
+    onStreamProgress: onStreamProgress
+      ? (progress: AIStreamProgress) => {
+          if (typeof progress.delta === 'string' && progress.delta.length > 0) {
+            onStreamProgress(progress.delta);
+          }
+        }
+      : undefined,
+  });
+
+  setCachedAiResponse(cacheKey, result);
+  return result;
+};
+
+export interface WeeklyReviewRequest {
+  sessions: Array<{
+    date: string;
+    durationSeconds: number;
+    totalVolume: number;
+    completionRate: number;
+    mainLifts: Array<{
+      nameEn: string;
+      nameZh: string;
+      topWeight: number;
+      topReps: number;
+      avgRpe: number;
+      role?: string;
+      workingSets?: number;
+      plannedRpe?: number;
+    }>;
+  }>;
+  bodyweightEntries: Array<{ date: string; bodyweight: number }>;
+  nutritionEntries?: WeeklyReviewNutritionEntry[];
+  nutritionTargets?: WeeklyReviewNutritionTargets;
+  currentPhase?: string;
+  weekNumber?: number;
+  muscleGroupSets?: Array<{ muscle: string; sets: number }>;
+  formAnalysisSummary?: PeriodicFormLiftTrend[];
+  adaptiveTdeeSummary?: AdaptiveTdeeSummary;
+}
+
 /**
  * Generate weekly training review.
  */
 export const requestWeeklyReview = (
-  data: {
-    sessions: Array<{
-      date: string;
-      durationSeconds: number;
-      totalVolume: number;
-      completionRate: number;
-      mainLifts: Array<{
-        nameEn: string;
-        nameZh: string;
-        topWeight: number;
-        topReps: number;
-        avgRpe: number;
-        role?: string;
-        workingSets?: number;
-        plannedRpe?: number;
-      }>;
-    }>;
-    bodyweightEntries: Array<{ date: string; bodyweight: number }>;
-    nutritionEntries?: Array<{
-      date: string;
-      totalCalories?: number;
-      totalProtein?: number;
-      totalCarbs?: number;
-      totalFat?: number;
-      statusTags?: string[];
-    }>;
-    nutritionTargets?: {
-      proteinTarget?: number;
-      calorieTarget?: number;
-    };
-    currentPhase?: string;
-    weekNumber?: number;
-    muscleGroupSets?: Array<{ muscle: string; sets: number }>;
-    formAnalysisSummary?: PeriodicFormLiftTrend[];
-  },
+  data: WeeklyReviewRequest,
   options?: { onStreamProgress?: (progress: AIStreamProgress) => void },
 ): Promise<WeeklyReviewResponse> =>
   aiRequest('/weekly-review', data, {

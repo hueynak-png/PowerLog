@@ -1,8 +1,9 @@
 import React, { useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Card } from '@/src/components/ui/Card';
 import type { NutritionEntry, Profile } from '@/src/domain/types';
+import type { AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
 import {
   computeNutritionAdherenceDetails,
   getStatusTagLabel,
@@ -20,10 +21,13 @@ export interface WeeklyNutritionSummaryCardProps {
   latestBodyweightKg?: number | null;
   totalDays?: number;
   isZh: boolean;
+  adaptiveTdee?: AdaptiveTdeeResult | null;
+  trainingDatesSet?: ReadonlySet<string>;
 }
 
 const DEFAULT_TOTAL_DAYS = 7;
 const MAX_VISIBLE_STATUS_TAGS = 4;
+const NARROW_WIDTH_BREAKPOINT = 400;
 
 export function WeeklyNutritionSummaryCard({
   entries,
@@ -31,9 +35,13 @@ export function WeeklyNutritionSummaryCard({
   latestBodyweightKg,
   totalDays = DEFAULT_TOTAL_DAYS,
   isZh,
+  adaptiveTdee,
+  trainingDatesSet,
 }: WeeklyNutritionSummaryCardProps) {
   const theme = useThemeColors();
   const { t } = useTranslation();
+  const { width: windowWidth } = useWindowDimensions();
+  const isNarrow = windowWidth < NARROW_WIDTH_BREAKPOINT;
 
   const fullTargets = useMemo(
     () => resolveFullMacroTargets(profile, latestBodyweightKg),
@@ -50,6 +58,79 @@ export function WeeklyNutritionSummaryCard({
     [summary, fullTargets.fatFloorGrams],
   );
 
+  const trainingRestCompare = useMemo(() => {
+    if (!trainingDatesSet) return null;
+
+    let trainingSum = 0;
+    let trainingCount = 0;
+    let restSum = 0;
+    let restCount = 0;
+
+    for (const point of summary.dailySeries ?? []) {
+      if (point.calories <= 0) continue;
+      if (trainingDatesSet.has(point.date)) {
+        trainingSum += point.calories;
+        trainingCount += 1;
+      } else {
+        restSum += point.calories;
+        restCount += 1;
+      }
+    }
+
+    if (trainingCount === 0 || restCount === 0) return null;
+
+    return {
+      trainingAvg: Math.round(trainingSum / trainingCount),
+      restAvg: Math.round(restSum / restCount),
+    };
+  }, [trainingDatesSet, summary.dailySeries]);
+
+  const tdeeInsight = useMemo(() => {
+    if (!adaptiveTdee) return null;
+
+    const label = isZh ? 'EWMA 体重速率 & TDEE' : 'EWMA Rate & TDEE';
+    const estimate = adaptiveTdee.estimatedTdee;
+
+    if (adaptiveTdee.confidence !== 'insufficient' && estimate !== null) {
+      const parts: string[] = [];
+      const weeklyKg = adaptiveTdee.weeklyWeightChangeKg;
+
+      if (weeklyKg !== null) {
+        parts.push(`${weeklyKg > 0 ? '+' : ''}${weeklyKg} kg/wk`);
+      }
+
+      parts.push(`TDEE ${estimate} kcal`);
+
+      if (adaptiveTdee.confidence === 'low') {
+        parts.push(isZh ? '低置信' : 'low conf.');
+      }
+
+      return { label, value: parts.join(' · ') };
+    }
+
+    const missingWeight = adaptiveTdee.missingWeightDaysForHigh;
+    const missingNutrition = adaptiveTdee.missingNutritionDaysForHigh;
+    const missingParts: string[] = [];
+
+    if (missingWeight > 0) {
+      missingParts.push(isZh ? `体重差 ${missingWeight} 天` : `${missingWeight} more weight d`);
+    }
+    if (missingNutrition > 0) {
+      missingParts.push(isZh ? `饮食差 ${missingNutrition} 天` : `${missingNutrition} more log d`);
+    }
+
+    const value =
+      missingParts.length > 0
+        ? isZh
+          ? `样本不足 · ${missingParts.join(' / ')}`
+          : `Not enough data · ${missingParts.join(' / ')}`
+        : isZh
+          ? '样本不足 · 继续记录体重与饮食'
+          : 'Not enough data · keep logging';
+
+    return { label, value };
+  }, [adaptiveTdee, isZh]);
+
   const hasLogs = summary.loggedDays > 0;
 
   const title = isZh ? '本周营养与蛋白达成' : 'Weekly Nutrition & Protein';
@@ -59,23 +140,42 @@ export function WeeklyNutritionSummaryCard({
       ? '未记录'
       : 'No logs';
 
-  const targetPrefix = isZh ? '目标' : 'Target';
-
-  const proteinMain =
-    summary.avgProtein !== null ? `${summary.avgProtein}g` : '—';
   const proteinGoalMet =
     summary.avgProtein !== null &&
     fullTargets.proteinTarget > 0 &&
     summary.avgProtein >= fullTargets.proteinTarget;
 
-  const adherenceMain =
-    summary.proteinAdherenceRate !== null
-      ? `${summary.proteinAdherenceRate}%`
-      : '—';
+  const proteinRate = summary.proteinAdherenceRate;
+  const proteinSub =
+    proteinRate !== null
+      ? isNarrow
+        ? isZh
+          ? `目标 ${fullTargets.proteinTarget}g · 达标 ${proteinRate}%`
+          : `Target ${fullTargets.proteinTarget}g · ${proteinRate}% hit`
+        : isZh
+          ? `≥${fullTargets.proteinTarget}g · ${proteinRate}%`
+          : `≥${fullTargets.proteinTarget}g · ${proteinRate}%`
+      : isZh
+        ? `目标 ${fullTargets.proteinTarget}g`
+        : `Target ${fullTargets.proteinTarget}g`;
 
-  const caloriesMain =
-    summary.avgCalories !== null ? `${summary.avgCalories}` : '—';
-  const caloriesUnit = summary.avgCalories !== null ? 'kcal' : '';
+  const caloriesSub = isNarrow
+    ? isZh
+      ? `周均目标 ${fullTargets.calorieTarget} kcal`
+      : `Weekly avg ${fullTargets.calorieTarget} kcal`
+    : isZh
+      ? `周均 ${fullTargets.calorieTarget}`
+      : `Wk avg ${fullTargets.calorieTarget}`;
+
+  const fatFloorViolationDays = adherence.fatFloorViolationDays;
+  const hasFatViolation = fatFloorViolationDays > 0;
+  const fatFloorSub = hasFatViolation
+    ? isZh
+      ? `⚠ 底线 ≥ ${fullTargets.fatFloorGrams}g`
+      : `⚠ Floor ≥ ${fullTargets.fatFloorGrams}g`
+    : isZh
+      ? `底线 ≥ ${fullTargets.fatFloorGrams}g`
+      : `Floor ≥ ${fullTargets.fatFloorGrams}g`;
 
   const coverageLabel = t('nutrition.loggingCoverage', {
     defaultValue: isZh ? '记录覆盖率' : 'Logging Coverage',
@@ -123,40 +223,67 @@ export function WeeklyNutritionSummaryCard({
           </Text>
         ) : (
           <>
-            <View style={styles.statsRow}>
+            <View style={styles.kpiGrid}>
               <StatCell
                 theme={theme}
-                label={isZh ? '日均蛋白' : 'Avg Protein'}
-                value={proteinMain}
-                valueColor={proteinGoalMet ? theme.success : theme.primary}
-                sub={`${targetPrefix} ${fullTargets.proteinTarget}g`}
+                isNarrow={isNarrow}
+                label={isZh ? '日均热量' : 'Avg Kcal'}
+                value={summary.avgCalories !== null ? `${summary.avgCalories}` : '—'}
+                unit={summary.avgCalories !== null ? 'kcal' : undefined}
+                valueColor={theme.textPrimary}
+                sub={caloriesSub}
               />
               <StatCell
                 theme={theme}
-                label={isZh ? '蛋白达标率' : 'Protein Adherence'}
-                value={adherenceMain}
+                isNarrow={isNarrow}
+                label={isZh ? '日均蛋白' : 'Avg Protein'}
+                value={summary.avgProtein !== null ? `${summary.avgProtein}` : '—'}
+                unit={summary.avgProtein !== null ? 'g' : undefined}
+                valueColor={proteinGoalMet ? theme.success : theme.primary}
+                sub={proteinSub}
+                subColor={proteinGoalMet ? theme.success : undefined}
+              />
+              <StatCell
+                theme={theme}
+                isNarrow={isNarrow}
+                label={isZh ? '日均碳水' : 'Avg Carbs'}
+                value={summary.avgCarbs !== null ? `${summary.avgCarbs}` : '—'}
+                unit={summary.avgCarbs !== null ? 'g' : undefined}
                 valueColor={theme.textPrimary}
                 sub={
                   isZh
-                    ? `${summary.proteinGoalDays}/${summary.macroLoggedDays} 天达标`
-                    : `${summary.proteinGoalDays}/${summary.macroLoggedDays} days hit`
+                    ? `推荐 ${fullTargets.carbTargetGrams}g`
+                    : `Rec ${fullTargets.carbTargetGrams}g`
                 }
               />
               <StatCell
                 theme={theme}
-                label={isZh ? '日均热量' : 'Avg Calories'}
-                value={caloriesMain}
-                valueColor={theme.textPrimary}
-                unit={caloriesUnit}
-                sub={
-                  summary.avgCarbs !== null && summary.avgFat !== null
-                    ? `C${summary.avgCarbs} · F${summary.avgFat}g`
-                    : isZh
-                      ? '仅标签记录'
-                      : 'Tags only'
-                }
+                isNarrow={isNarrow}
+                label={isZh ? '日均脂肪' : 'Avg Fat'}
+                value={summary.avgFat !== null ? `${summary.avgFat}` : '—'}
+                unit={summary.avgFat !== null ? 'g' : undefined}
+                valueColor={hasFatViolation ? theme.warning : theme.textPrimary}
+                sub={fatFloorSub}
+                subColor={hasFatViolation ? theme.warning : undefined}
+                tone={hasFatViolation ? 'warning' : 'default'}
               />
             </View>
+
+            {trainingRestCompare ? (
+              <InsightRow
+                theme={theme}
+                label={isZh ? '训练日均 vs 休息日均' : 'Training vs Rest Avg'}
+                value={`${trainingRestCompare.trainingAvg} vs ${trainingRestCompare.restAvg} kcal`}
+              />
+            ) : null}
+
+            {tdeeInsight ? (
+              <InsightRow
+                theme={theme}
+                label={tdeeInsight.label}
+                value={tdeeInsight.value}
+              />
+            ) : null}
 
             <View style={styles.metaStack}>
               <View
@@ -192,7 +319,7 @@ export function WeeklyNutritionSummaryCard({
                 </View>
               ) : null}
 
-              {adherence.fatFloorViolationDays > 0 ? (
+              {fatFloorViolationDays > 0 ? (
                 <View
                   style={[
                     styles.warningChip,
@@ -201,11 +328,11 @@ export function WeeklyNutritionSummaryCard({
                 >
                   <Text style={[styles.warningChipText, { color: theme.warning }]}>
                     {t('nutrition.fatFloorWarning', {
-                      days: adherence.fatFloorViolationDays,
+                      days: fatFloorViolationDays,
                       floor: fullTargets.fatFloorGrams,
                       defaultValue: isZh
-                        ? `有 ${adherence.fatFloorViolationDays} 天脂肪低于生理底线（${fullTargets.fatFloorGrams}g）`
-                        : `Fat fell below physiological floor (${fullTargets.fatFloorGrams}g) on ${adherence.fatFloorViolationDays} day(s)`,
+                        ? `有 ${fatFloorViolationDays} 天脂肪低于生理底线（${fullTargets.fatFloorGrams}g）`
+                        : `Fat fell below physiological floor (${fullTargets.fatFloorGrams}g) on ${fatFloorViolationDays} day(s)`,
                     })}
                   </Text>
                 </View>
@@ -247,24 +374,45 @@ export function WeeklyNutritionSummaryCard({
 
 interface StatCellProps {
   theme: ColorPalette;
+  isNarrow: boolean;
   label: string;
   value: string;
   valueColor: string;
   unit?: string;
   sub: string;
+  subColor?: string;
+  tone?: 'default' | 'warning';
 }
 
-function StatCell({ theme, label, value, valueColor, unit, sub }: StatCellProps) {
+function StatCell({
+  theme,
+  isNarrow,
+  label,
+  value,
+  valueColor,
+  unit,
+  sub,
+  subColor,
+  tone = 'default',
+}: StatCellProps) {
+  const isWarningTone = tone === 'warning';
+
   return (
     <View
       style={[
         styles.statCell,
-        { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight },
+        isNarrow ? styles.statCellNarrow : styles.statCellWide,
+        {
+          backgroundColor: isWarningTone ? theme.warningSoft : theme.surfaceMuted,
+          borderColor: isWarningTone ? theme.warningBorder : theme.borderLight,
+        },
       ]}
     >
       <Text
         style={[styles.statLabel, { color: theme.textTertiary }]}
         numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.75}
       >
         {label}
       </Text>
@@ -278,18 +426,51 @@ function StatCell({ theme, label, value, valueColor, unit, sub }: StatCellProps)
           {value}
         </Text>
         {unit ? (
-          <Text style={[styles.statUnit, { color: theme.textSecondary }]} numberOfLines={1}>
+          <Text
+            style={[styles.statUnit, { color: theme.textSecondary }]}
+            numberOfLines={1}
+          >
             {unit}
           </Text>
         ) : null}
       </View>
       <Text
-        style={[styles.statSub, { color: theme.textSecondary }]}
+        style={[styles.statSub, { color: subColor ?? theme.textSecondary }]}
         numberOfLines={1}
         adjustsFontSizeToFit
         minimumFontScale={0.7}
       >
         {sub}
+      </Text>
+    </View>
+  );
+}
+
+interface InsightRowProps {
+  theme: ColorPalette;
+  label: string;
+  value: string;
+}
+
+function InsightRow({ theme, label, value }: InsightRowProps) {
+  return (
+    <View
+      style={[
+        styles.insightRow,
+        { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight },
+      ]}
+    >
+      <Text
+        style={[styles.insightLabel, { color: theme.textSecondary }]}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+      <Text
+        style={[styles.insightValue, { color: theme.textPrimary }]}
+        numberOfLines={2}
+      >
+        {value}
       </Text>
     </View>
   );
@@ -329,19 +510,29 @@ const styles = StyleSheet.create({
     ...typography.footnote,
     lineHeight: 20,
   },
-  statsRow: {
+  kpiGrid: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'stretch',
     gap: spacing.sm,
   },
   statCell: {
-    flex: 1,
     minWidth: 0,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.sm,
     gap: 2,
+  },
+  statCellWide: {
+    flexGrow: 1,
+    flexBasis: 0,
+    flexShrink: 1,
+  },
+  statCellNarrow: {
+    flexGrow: 1,
+    flexBasis: '46%',
+    flexShrink: 1,
   },
   statLabel: {
     fontSize: 11,
@@ -374,6 +565,30 @@ const styles = StyleSheet.create({
     lineHeight: 15,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
+  },
+  insightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  insightLabel: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '600',
+    flexShrink: 0,
+  },
+  insightValue: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+    textAlign: 'right',
   },
   tagsRow: {
     flexDirection: 'row',

@@ -7,11 +7,37 @@ type NutritionEntry = {
   totalCarbs?: number;
   totalFat?: number;
   statusTags?: string[];
+  dayType?: 'rest' | 'training' | 'heavy';
+  isPartialLog?: boolean;
 };
 
 type NutritionTargets = {
   proteinTarget?: number;
   calorieTarget?: number;
+  fatTarget?: number;
+  fatFloor?: number;
+  carbTarget?: number;
+  goal?: string;
+  cyclingMode?: string;
+  rolloverMode?: string;
+  trainingDayCalories?: number;
+  restDayCalories?: number;
+  weeklyBudgetCalories?: number;
+};
+
+export type AdaptiveTdeeSummary = {
+  confidence: string;
+  estimatedTdee?: number | null;
+  currentBaseCalorieTarget?: number;
+  recommendedCalorieTarget?: number | null;
+  recommendedDeltaKcal?: number;
+  avgValidDailyCalories?: number | null;
+  completeNutritionDays?: number;
+  weightDaysCount?: number;
+  weeklyWeightChangeKg?: number | null;
+  weeklyWeightChangePct?: number | null;
+  targetWeeklyWeightRatePct?: number | null;
+  reasonCode?: string;
 };
 
 type FormAnalysisSummaryRow = {
@@ -56,18 +82,9 @@ export type WeeklyReviewInput = {
     mainLifts: Array<MainLiftEntry>;
   }>;
   bodyweightEntries: Array<{ date: string; bodyweight: number }>;
-  nutritionEntries?: Array<{
-    date: string;
-    totalCalories?: number;
-    totalProtein?: number;
-    totalCarbs?: number;
-    totalFat?: number;
-    statusTags?: string[];
-  }>;
-  nutritionTargets?: {
-    proteinTarget?: number;
-    calorieTarget?: number;
-  };
+  nutritionEntries?: NutritionEntry[];
+  nutritionTargets?: NutritionTargets;
+  adaptiveTdeeSummary?: AdaptiveTdeeSummary;
   currentPhase?: string;
   weekNumber?: number;
   muscleGroupSets?: MuscleGroupSetSummary[];
@@ -90,64 +107,302 @@ export type WeeklyReviewInput = {
 };
 
 /**
+ * Type guard for finite numeric values.
+ */
+const isNum = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+/**
+ * Compute an average over the entries that actually carry a finite value for the picked field.
+ */
+const averageOf = <T,>(
+  items: T[],
+  pick: (item: T) => number | undefined
+): { avg: number | null; count: number } => {
+  if (!items || items.length === 0) return { avg: null, count: 0 };
+  const values = items.map(pick).filter((v): v is number => isNum(v));
+  if (values.length === 0) return { avg: null, count: 0 };
+  return {
+    avg: values.reduce((sum, v) => sum + v, 0) / values.length,
+    count: values.length
+  };
+};
+
+const DAY_TYPE_LABEL: Record<string, string> = {
+  rest: '休息日',
+  training: '训练日',
+  heavy: '大重量日'
+};
+
+/**
+ * Format the [自适应 TDEE 与 EWMA 体重速率] block.
+ * Returns an empty string when no summary is provided.
+ */
+const formatAdaptiveTdeeSection = (summary?: AdaptiveTdeeSummary): string => {
+  if (!summary) return '';
+
+  const lines: string[] = ['[自适应 TDEE 与 EWMA 体重速率]'];
+
+  const headParts: string[] = [];
+  if (summary.confidence) headParts.push(`置信度 ${summary.confidence}`);
+  if (isNum(summary.estimatedTdee)) {
+    headParts.push(`估算 TDEE ${Math.round(summary.estimatedTdee)}kcal`);
+  }
+  if (isNum(summary.currentBaseCalorieTarget)) {
+    headParts.push(`当前基础热量目标 ${Math.round(summary.currentBaseCalorieTarget)}kcal`);
+  }
+  if (isNum(summary.recommendedCalorieTarget)) {
+    headParts.push(`算法建议热量目标 ${Math.round(summary.recommendedCalorieTarget)}kcal`);
+  }
+  if (isNum(summary.recommendedDeltaKcal)) {
+    const delta = Math.round(summary.recommendedDeltaKcal);
+    headParts.push(`算法建议步长 ${delta > 0 ? '+' : ''}${delta}kcal`);
+  }
+  if (headParts.length > 0) lines.push(headParts.join(' | '));
+
+  const coverageParts: string[] = [];
+  if (isNum(summary.avgValidDailyCalories)) {
+    coverageParts.push(`有效日均热量 ${Math.round(summary.avgValidDailyCalories)}kcal`);
+  }
+  if (isNum(summary.completeNutritionDays)) {
+    coverageParts.push(`完整营养记录 ${Math.round(summary.completeNutritionDays)} 天`);
+  }
+  if (isNum(summary.weightDaysCount)) {
+    coverageParts.push(`体重记录 ${Math.round(summary.weightDaysCount)} 天`);
+  }
+  if (coverageParts.length > 0) lines.push(`数据覆盖：${coverageParts.join(' | ')}`);
+
+  const weightParts: string[] = [];
+  if (isNum(summary.weeklyWeightChangeKg)) {
+    const kg = Math.round(summary.weeklyWeightChangeKg * 100) / 100;
+    weightParts.push(`本周体重变化 ${kg > 0 ? '+' : ''}${kg}kg`);
+  }
+  if (isNum(summary.weeklyWeightChangePct)) {
+    const pct = Math.round(summary.weeklyWeightChangePct * 100) / 100;
+    weightParts.push(`实际速率 ${pct > 0 ? '+' : ''}${pct} %BW/周`);
+  }
+  if (isNum(summary.targetWeeklyWeightRatePct)) {
+    const target = Math.round(summary.targetWeeklyWeightRatePct * 100) / 100;
+    weightParts.push(`目标速率 ${target > 0 ? '+' : ''}${target} %BW/周`);
+    if (isNum(summary.weeklyWeightChangePct)) {
+      const diff =
+        Math.round((summary.weeklyWeightChangePct - summary.targetWeeklyWeightRatePct) * 100) / 100;
+      weightParts.push(`速率偏差 ${diff > 0 ? '+' : ''}${diff} %BW/周`);
+    }
+  }
+  if (weightParts.length > 0) lines.push(`EWMA 体重速率：${weightParts.join(' | ')}`);
+
+  if (summary.reasonCode) lines.push(`算法判定代码：${summary.reasonCode}`);
+
+  return lines.join('\n');
+};
+
+/**
  * Format the weekly nutrition section of the user prompt.
+ * Deterministic aggregation only: no inference, no fabrication.
  */
 const formatNutritionSection = (
   entries?: NutritionEntry[],
-  targets?: NutritionTargets
+  targets?: NutritionTargets,
+  adaptiveTdeeSummary?: AdaptiveTdeeSummary
 ): string => {
   const lines: string[] = [];
 
-  if (targets && (targets.proteinTarget || targets.calorieTarget)) {
+  if (targets) {
     const targetParts: string[] = [];
-    if (targets.proteinTarget) targetParts.push(`蛋白质 ${targets.proteinTarget}g`);
-    if (targets.calorieTarget) targetParts.push(`热量 ${targets.calorieTarget}kcal`);
-    lines.push(`营养目标：${targetParts.join(' / ')}`);
+    if (isNum(targets.proteinTarget)) targetParts.push(`蛋白质 ${targets.proteinTarget}g`);
+    if (isNum(targets.fatTarget)) targetParts.push(`脂肪 ${targets.fatTarget}g`);
+    if (isNum(targets.fatFloor)) targetParts.push(`脂肪底线 ${targets.fatFloor}g`);
+    if (isNum(targets.carbTarget)) targetParts.push(`碳水 ${targets.carbTarget}g`);
+    if (isNum(targets.calorieTarget)) targetParts.push(`热量 ${targets.calorieTarget}kcal`);
+    if (targetParts.length > 0) lines.push(`营养目标：${targetParts.join(' / ')}`);
+
+    const strategyParts: string[] = [];
+    if (targets.goal) strategyParts.push(`目标 ${targets.goal}`);
+    if (targets.cyclingMode) strategyParts.push(`热量循环模式 ${targets.cyclingMode}`);
+    if (targets.rolloverMode) strategyParts.push(`结转模式 ${targets.rolloverMode}`);
+    if (isNum(targets.trainingDayCalories)) {
+      strategyParts.push(`训练日 ${Math.round(targets.trainingDayCalories)}kcal`);
+    }
+    if (isNum(targets.restDayCalories)) {
+      strategyParts.push(`休息日 ${Math.round(targets.restDayCalories)}kcal`);
+    }
+    if (isNum(targets.weeklyBudgetCalories)) {
+      strategyParts.push(`周预算 ${Math.round(targets.weeklyBudgetCalories)}kcal`);
+    }
+    if (strategyParts.length > 0) lines.push(`营养策略：${strategyParts.join(' | ')}`);
   }
 
   if (!entries || entries.length === 0) {
     lines.push('本周无营养记录');
+    const adaptiveOnly = formatAdaptiveTdeeSection(adaptiveTdeeSummary);
+    if (adaptiveOnly) lines.push(adaptiveOnly);
     return lines.join('\n');
   }
 
-  lines.push(`记录天数：${entries.length} 天`);
+  const totalDays = entries.length;
+  const partialEntries = entries.filter((e) => e.isPartialLog === true);
+  const validEntries = entries.filter((e) => e.isPartialLog !== true);
+
+  lines.push(
+    partialEntries.length > 0
+      ? `记录天数：${totalDays} 天（其中不完整记录 ${partialEntries.length} 天，已从均值计算中剔除）`
+      : `记录天数：${totalDays} 天`
+  );
 
   lines.push(
     entries
       .map((e) => {
         const parts: string[] = [];
-        if (typeof e.totalCalories === 'number') parts.push(`热量 ${Math.round(e.totalCalories)}kcal`);
-        if (typeof e.totalProtein === 'number') parts.push(`蛋白 ${Math.round(e.totalProtein)}g`);
-        if (typeof e.totalCarbs === 'number') parts.push(`碳水 ${Math.round(e.totalCarbs)}g`);
-        if (typeof e.totalFat === 'number') parts.push(`脂肪 ${Math.round(e.totalFat)}g`);
+        if (isNum(e.totalCalories)) parts.push(`热量 ${Math.round(e.totalCalories)}kcal`);
+        if (isNum(e.totalProtein)) parts.push(`蛋白 ${Math.round(e.totalProtein)}g`);
+        if (isNum(e.totalCarbs)) parts.push(`碳水 ${Math.round(e.totalCarbs)}g`);
+        if (isNum(e.totalFat)) parts.push(`脂肪 ${Math.round(e.totalFat)}g`);
         const detail = parts.length > 0 ? parts.join(' | ') : '无宏量营养数据';
-        const tags = e.statusTags && e.statusTags.length > 0 ? ` | 标签：${e.statusTags.join('、')}` : '';
-        return `${e.date}：${detail}${tags}`;
+        const tags =
+          e.statusTags && e.statusTags.length > 0 ? ` | 标签：${e.statusTags.join('、')}` : '';
+        const dayTypeLabel = e.dayType ? `（${DAY_TYPE_LABEL[e.dayType] ?? e.dayType}）` : '';
+        const partialFlag = e.isPartialLog ? ' | 不完整记录' : '';
+        return `${e.date}${dayTypeLabel}：${detail}${tags}${partialFlag}`;
       })
       .join('\n')
   );
 
-  const proteinEntries = entries.filter((e) => typeof e.totalProtein === 'number');
-  if (proteinEntries.length > 0) {
-    const totalProtein = proteinEntries.reduce((sum, e) => sum + (e.totalProtein ?? 0), 0);
-    const avgProtein = totalProtein / proteinEntries.length;
-    let summary = `日均蛋白：${Math.round(avgProtein)}g（${proteinEntries.length}/${entries.length} 天有蛋白记录）`;
-    if (targets?.proteinTarget) {
-      const hitDays = proteinEntries.filter(
-        (e) => (e.totalProtein ?? 0) >= (targets.proteinTarget as number)
-      ).length;
-      summary += ` | 蛋白达标天数：${hitDays}/${proteinEntries.length} 天（目标 ${targets.proteinTarget}g）`;
+  if (validEntries.length === 0) {
+    lines.push('全部记录均标记为不完整记录，无法计算可靠日均值');
+  } else {
+    // ---- Deterministic daily averages (complete records only) ----
+    const avgCalories = averageOf(validEntries, (e) => e.totalCalories);
+    const avgProtein = averageOf(validEntries, (e) => e.totalProtein);
+    const avgCarbs = averageOf(validEntries, (e) => e.totalCarbs);
+    const avgFat = averageOf(validEntries, (e) => e.totalFat);
+
+    const avgParts: string[] = [];
+    if (avgCalories.avg !== null) avgParts.push(`热量 ${Math.round(avgCalories.avg)}kcal`);
+    if (avgProtein.avg !== null) avgParts.push(`蛋白 ${Math.round(avgProtein.avg)}g`);
+    if (avgCarbs.avg !== null) avgParts.push(`碳水 ${Math.round(avgCarbs.avg)}g`);
+    if (avgFat.avg !== null) avgParts.push(`脂肪 ${Math.round(avgFat.avg)}g`);
+    if (avgParts.length > 0) {
+      lines.push(`日均摄入（基于 ${validEntries.length} 天完整记录）：${avgParts.join(' | ')}`);
     }
-    lines.push(summary);
+
+    // ---- Protein detail (kept compatible with the original summary line) ----
+    const proteinEntries = validEntries.filter((e) => isNum(e.totalProtein));
+    if (proteinEntries.length > 0 && avgProtein.avg !== null) {
+      let summary = `日均蛋白：${Math.round(avgProtein.avg)}g（${proteinEntries.length}/${totalDays} 天有蛋白记录）`;
+      if (isNum(targets?.proteinTarget)) {
+        const proteinTarget = targets.proteinTarget;
+        const hitDays = proteinEntries.filter(
+          (e) => (e.totalProtein ?? 0) >= proteinTarget
+        ).length;
+        summary += ` | 蛋白达标天数：${hitDays}/${proteinEntries.length} 天（目标 ${proteinTarget}g）`;
+      }
+      lines.push(summary);
+    }
+
+    // ---- Calorie target adherence ----
+    const calorieEntries = validEntries.filter((e) => isNum(e.totalCalories));
+    if (calorieEntries.length > 0 && isNum(targets?.calorieTarget)) {
+      const calorieTarget = targets.calorieTarget;
+      const hitDays = calorieEntries.filter((e) => (e.totalCalories ?? 0) <= calorieTarget).length;
+      lines.push(
+        `热量不超标天数：${hitDays}/${calorieEntries.length} 天（目标 ${calorieTarget}kcal）`
+      );
+    }
+
+    // ---- Fat floor violations ----
+    const fatEntries = validEntries.filter((e) => isNum(e.totalFat));
+    if (fatEntries.length > 0 && isNum(targets?.fatFloor)) {
+      const fatFloor = targets.fatFloor;
+      const belowFloorDays = fatEntries.filter((e) => (e.totalFat ?? 0) < fatFloor).length;
+      lines.push(
+        `脂肪低于底线天数：${belowFloorDays}/${fatEntries.length} 天（底线 ${fatFloor}g）`
+      );
+    }
+
+    // ---- Training day vs rest day averages (only when dayType is present) ----
+    const typedEntries = validEntries.filter(
+      (e) => e.dayType === 'rest' || e.dayType === 'training' || e.dayType === 'heavy'
+    );
+    if (typedEntries.length > 0) {
+      const trainingEntries = typedEntries.filter(
+        (e) => e.dayType === 'training' || e.dayType === 'heavy'
+      );
+      const restEntries = typedEntries.filter((e) => e.dayType === 'rest');
+      const heavyDays = typedEntries.filter((e) => e.dayType === 'heavy').length;
+
+      const trainCal = averageOf(trainingEntries, (e) => e.totalCalories);
+      const restCal = averageOf(restEntries, (e) => e.totalCalories);
+      const trainPro = averageOf(trainingEntries, (e) => e.totalProtein);
+      const restPro = averageOf(restEntries, (e) => e.totalProtein);
+
+      const splitParts: string[] = [];
+      if (trainCal.avg !== null) {
+        splitParts.push(`训练日均热量 ${Math.round(trainCal.avg)}kcal（${trainCal.count} 天）`);
+      }
+      if (restCal.avg !== null) {
+        splitParts.push(`休息日均热量 ${Math.round(restCal.avg)}kcal（${restCal.count} 天）`);
+      }
+      if (trainPro.avg !== null) {
+        splitParts.push(`训练日均蛋白 ${Math.round(trainPro.avg)}g`);
+      }
+      if (restPro.avg !== null) {
+        splitParts.push(`休息日均蛋白 ${Math.round(restPro.avg)}g`);
+      }
+      if (heavyDays > 0) splitParts.push(`其中大重量日 ${heavyDays} 天`);
+      if (splitParts.length > 0) {
+        lines.push(`训练日 vs 休息日：${splitParts.join(' | ')}`);
+      }
+    }
+
+    // ---- Weekly total vs weekly budget ----
+    if (calorieEntries.length > 0) {
+      const totalCalories = Math.round(
+        calorieEntries.reduce((sum, e) => sum + (e.totalCalories ?? 0), 0)
+      );
+      if (isNum(targets?.weeklyBudgetCalories)) {
+        const budget = targets.weeklyBudgetCalories;
+        const delta = totalCalories - Math.round(budget);
+        const sign = delta > 0 ? '+' : '';
+        const pct = budget !== 0 ? Math.round((delta / budget) * 1000) / 10 : null;
+        const coverageNote =
+          calorieEntries.length < 7
+            ? `（仅覆盖 ${calorieEntries.length}/7 天，偏差仅供参考）`
+            : '';
+        lines.push(
+          `本周总热量：${totalCalories}kcal vs 周预算 ${Math.round(budget)}kcal，偏差 ${sign}${delta}kcal${
+            pct !== null ? `（${sign}${pct}%）` : ''
+          }${coverageNote}`
+        );
+      } else {
+        lines.push(`本周记录总热量：${totalCalories}kcal（${calorieEntries.length} 天有热量记录）`);
+      }
+    }
   }
 
-  const calorieEntries = entries.filter((e) => typeof e.totalCalories === 'number');
-  if (calorieEntries.length > 0 && targets?.calorieTarget) {
-    const hitDays = calorieEntries.filter(
-      (e) => (e.totalCalories ?? 0) <= (targets.calorieTarget as number)
-    ).length;
-    lines.push(`热量不超标天数：${hitDays}/${calorieEntries.length} 天（目标 ${targets.calorieTarget}kcal）`);
+  // ---- High-frequency status tags (e.g. eating out / alcohol) ----
+  const tagCounts = new Map<string, number>();
+  entries.forEach((e) => {
+    (e.statusTags ?? []).forEach((tag) => {
+      const key = String(tag).trim();
+      if (!key) return;
+      tagCounts.set(key, (tagCounts.get(key) ?? 0) + 1);
+    });
+  });
+  if (tagCounts.size > 0) {
+    const sortedTags = [...tagCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 5);
+    const frequent = sortedTags.filter(([, count]) => count >= 2);
+    const list = (frequent.length > 0 ? frequent : sortedTags)
+      .map(([tag, count]) => `${tag}×${count}`)
+      .join('、');
+    lines.push(`高频状态标签：${list}`);
   }
+
+  // ---- Adaptive TDEE / EWMA weight rate block ----
+  const adaptiveSection = formatAdaptiveTdeeSection(adaptiveTdeeSummary);
+  if (adaptiveSection) lines.push(adaptiveSection);
 
   return lines.join('\n');
 };
@@ -340,7 +595,11 @@ export const buildWeeklyReviewPrompt = (data: WeeklyReviewInput): ChatMessage[] 
   sections.push(`体重记录：\n${formatBodyweightSection(data.bodyweightEntries)}`);
 
   sections.push(
-    `本周营养记录：\n${formatNutritionSection(data.nutritionEntries, data.nutritionTargets)}`
+    `本周营养记录：\n${formatNutritionSection(
+      data.nutritionEntries,
+      data.nutritionTargets,
+      data.adaptiveTdeeSummary
+    )}`
   );
 
   if (formAnalysisSection) {
@@ -364,6 +623,17 @@ export const buildWeeklyReviewPrompt = (data: WeeklyReviewInput): ChatMessage[] 
 【容量预算 × 营养体成分联动】
 - volumeAndMuscleCheck 必须结合本周总容量趋势与各大肌群周有效组（若有 SSOT 预算如 8–14 组/周则逐项核对），判断是否超量或不足。
 - bodyCompAndNutrition 必须把体重趋势与蛋白/热量达标率联动分析，回答"当前营养供给是否匹配本周训练强度与体成分目标"；若本周缺少体重或营养记录，简明标注缺口并给出下周记录建议，不得编造数字。
+- 用户消息中的营养统计（日均热量/蛋白/碳水/脂肪、脂肪低于底线天数、训练日 vs 休息日均值、周总热量 vs 周预算偏差、高频状态标签、不完整记录天数）均为确定性计算结果，必须直接引用其数值，严禁自行改写或估算。
+
+【营养自适应校准（nutritionCalibration）】
+- 若用户消息提供了 nutritionTargets、营养均值或 [自适应 TDEE 与 EWMA 体重速率]，必须结合本周蛋白/脂肪/碳水达成情况与 EWMA 体重速率，判定是否需要校准并完整填写 nutritionCalibration（该字段与 deloadRecommendation 同级；不需要时 needed=false 且 reasoning 说明原因）。
+- 硬规则（不可违反）：
+  a) 单周 calorieTarget 的调整幅度严禁超过 ±150 kcal；
+  b) 严禁削减 proteinTarget（只能维持或提高）；fatTarget 严禁被压低于 fatFloor；
+  c) 若完整营养记录 < 4 天，或体重记录 < 3 天，或估算 TDEE 置信度为 low，属于覆盖率过低/样本不足：必须 needed=false、confidence="low"，且不得编造激进调整；
+  d) 训练日与休息日可采用 trainingDayCalorieBoostPct（建议 0.05–0.1）做微调，并写入 summaryDeltaText；
+  e) reasoning ≤ 90 字；summaryDeltaText 为单行量化摘要（周均热量、训练日/休息日、蛋白、脂肪底线）；
+  f) bodyCompAndNutrition 的结论必须与 nutritionCalibration 保持一致。
 
 【VBT 客观校准与反应式减载判定】
 - 若提供 formAnalysisSummary，必须将同重量下的速度损失（VL%）、末次 MCV、前后半段 VL 漂移、动作标记（topFlags）及主观-客观 RPE 偏差（avgRpeDelta）纳入 liftAnalysis、fatigueSigns 与 deloadRecommendation。
@@ -381,8 +651,9 @@ export const buildWeeklyReviewPrompt = (data: WeeklyReviewInput): ChatMessage[] 
 - weekSummary ≤ 110 字；liftAnalysis 每条 assessment ≤ 55 字；
 - volumeAndMuscleCheck ≤ 80 字；bodyCompAndNutrition ≤ 80 字；
 - fatigueSigns 最多 4 条、每条 ≤ 30 字；deloadRecommendation.reasoning ≤ 70 字；
+- nutritionCalibration.reasoning ≤ 90 字；summaryDeltaText 为单行（≤ 60 字）；
 - suggestions 最多 4 条、每条 ≤ 40 字；nextWeekFocus ≤ 45 字；
-- 有效正文总量控制在 650–900 字。
+- 有效正文总量控制在 650–950 字（含 nutritionCalibration 时允许上浮至约 1100 字，但各字段必须精炼，避免输出被截断）。
 - 必须只返回合法 JSON。严禁 Markdown 标记（禁止 **、#、- 列表、\`\`\`）、禁止 emoji。
 - 教练口吻：有结论、有数字、无废话。禁止"继续保持""注意休息""合理饮食"等空泛套话。
 
@@ -402,6 +673,19 @@ export const buildWeeklyReviewPrompt = (data: WeeklyReviewInput): ChatMessage[] 
     "level": "none | local_reduce | reactive_deload",
     "reasoning": "判定依据",
     "prescription": "仅 needed=true 时填写具体减载处方"
+  },
+  "nutritionCalibration": {
+    "needed": false,
+    "confidence": "high | medium | low",
+    "reasoning": "不超过90字，基于本周蛋白/脂肪/碳水达成与 EWMA 体重速率的校准理由",
+    "summaryDeltaText": "例如：周均热量 -100 kcal（训练日 2350 / 休息日 1900），蛋白维持 180g，脂肪底线 ≥ 63g",
+    "proposedTargets": {
+      "calorieTarget": 2150,
+      "proteinTarget": 180,
+      "fatTarget": 70,
+      "carbTarget": 200,
+      "trainingDayCalorieBoostPct": 0.1
+    }
   },
   "suggestions": [
     { "type": "main_lift | accessory | nutrition | recovery", "content": "建议内容" }

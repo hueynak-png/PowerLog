@@ -11,8 +11,16 @@ import {
   getScopedLocalStorageItem,
   setScopedLocalStorageItem,
 } from '@/src/lib/storageNamespace';
+import type {
+  NutritionCyclingMode,
+  NutritionGoal,
+  NutritionRolloverMode,
+  Profile,
+} from '@/src/domain/types';
+import { resolveFullMacroTargets } from '@/src/lib/nutrition';
 
 const STORAGE_KEY = 'ironbase-athlete-coach-ssot';
+const MAX_ATHLETE_COACH_CONTEXT_CHARS = 3800;
 
 export const OWNER_PERSONAL_ATHLETE_COACH_PROFILE: AthleteCoachProfile = {
   enabled: true,
@@ -338,10 +346,134 @@ export function parseWeeklyVolumeBounds(
   return { min: 8, max: 16 };
 }
 
+/* -------------------------------------------------------------------------- */
+/* Structured nutrition context (pure, deterministic)                         */
+/* -------------------------------------------------------------------------- */
+
+const NUTRITION_GOAL_LABELS: Record<NutritionGoal, string> = {
+  cut: '减脂',
+  recomp: '体成分重组',
+  maintain: '维持',
+  bulk: '增肌',
+};
+
+const NUTRITION_CYCLING_MODE_LABELS: Record<NutritionCyclingMode, string> = {
+  flat: '每日恒定',
+  training_rest: '训练日/休息日分档',
+  intensity_tiered: '训练强度分档',
+};
+
+const NUTRITION_ROLLOVER_MODE_LABELS: Record<NutritionRolloverMode, string> = {
+  off: '关闭',
+  gentle_weekly: '温和周结转',
+};
+
+const isFiniteNumber = (value: number | null | undefined): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+const formatSignedPercent = (value: number): string => {
+  const rounded = Math.round(value * 100) / 100;
+  return rounded > 0 ? `+${rounded}%` : `${rounded}%`;
+};
+
+const formatBodyweightKg = (value: number): string => {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}` : rounded.toFixed(1);
+};
+
+/**
+ * Compact `[结构化营养目标与规则]` block (~150–250 chars) describing the
+ * structured nutrition phase, baseline macro targets, cycling / rollover
+ * rules, target weekly weight rate and the adaptive estimated TDEE.
+ * Returns `''` when there is neither a profile nor a usable bodyweight.
+ */
+export function formatStructuredNutritionContextForPrompt(
+  profile: Profile | null | undefined,
+  latestBodyweightKg?: number | null,
+): string {
+  const bodyweightKg =
+    isFiniteNumber(latestBodyweightKg) && latestBodyweightKg > 0
+      ? latestBodyweightKg
+      : null;
+
+  if (!profile && bodyweightKg === null) return '';
+
+  const resolved = resolveFullMacroTargets(profile ?? null, bodyweightKg);
+
+  const segments: string[] = [];
+
+  segments.push(`阶段=${NUTRITION_GOAL_LABELS[resolved.goal]}`);
+
+  if (bodyweightKg !== null) {
+    segments.push(`当前体重 ${formatBodyweightKg(bodyweightKg)} kg`);
+  }
+
+  segments.push(
+    `基准目标 热量 ${Math.round(resolved.calorieTarget)} kcal / 蛋白 ${Math.round(
+      resolved.proteinTarget,
+    )} g / 脂肪 ${Math.round(resolved.fatTargetGrams)} g`,
+  );
+
+  const cyclingMode = profile?.nutritionCyclingMode;
+  const boostPct =
+    profile && isFiniteNumber(profile.trainingDayCalorieBoostPct)
+      ? profile.trainingDayCalorieBoostPct
+      : null;
+
+  if (cyclingMode || boostPct !== null) {
+    const modeLabel = cyclingMode ? NUTRITION_CYCLING_MODE_LABELS[cyclingMode] : '未设定';
+    const boostLabel =
+      boostPct === 0
+        ? '（训练日热量按课表自动上浮）'
+        : boostPct !== null && boostPct > 0
+          ? `（训练日热量 ${formatSignedPercent(Math.abs(boostPct) <= 1 ? boostPct * 100 : boostPct)}）`
+          : '';
+    segments.push(`训练日循环=${modeLabel}${boostLabel}`);
+  }
+
+  if (profile?.nutritionRolloverMode) {
+    segments.push(
+      `跨日结转=${NUTRITION_ROLLOVER_MODE_LABELS[profile.nutritionRolloverMode]}`,
+    );
+  }
+
+  if (profile && isFiniteNumber(profile.targetWeeklyWeightRatePct)) {
+    segments.push(
+      `目标周体重速率 ${formatSignedPercent(profile.targetWeeklyWeightRatePct)}/周`,
+    );
+  }
+
+  if (profile && isFiniteNumber(profile.estimatedTdee) && profile.estimatedTdee > 0) {
+    segments.push(`自适应估算 TDEE ≈ ${Math.round(profile.estimatedTdee)} kcal`);
+  }
+
+  return `[结构化营养目标与规则] ${segments.join('；')}`;
+}
+
 export function buildAthleteCoachContextPrompt(
-  profile: AthleteCoachProfile = getAthleteCoachProfile(),
+  extraNutritionContext?: string,
+): string | undefined;
+export function buildAthleteCoachContextPrompt(
+  profile?: AthleteCoachProfile,
+): string | undefined;
+export function buildAthleteCoachContextPrompt(
+  profileOrExtraNutritionContext?: AthleteCoachProfile | string,
+  extraNutritionContext?: string,
 ): string | undefined {
+  const profile: AthleteCoachProfile =
+    typeof profileOrExtraNutritionContext === 'string' ||
+    profileOrExtraNutritionContext === undefined
+      ? getAthleteCoachProfile()
+      : profileOrExtraNutritionContext;
+
+  const rawExtraContext =
+    typeof profileOrExtraNutritionContext === 'string'
+      ? profileOrExtraNutritionContext
+      : extraNutritionContext;
+  const extraContext = typeof rawExtraContext === 'string' ? rawExtraContext.trim() : '';
+
   if (!profile.enabled) return undefined;
+
   const parts: string[] = [];
 
   if (profile.phaseAndGoal.trim()) {
@@ -362,6 +494,12 @@ export function buildAthleteCoachContextPrompt(
     parts.push(`[RPE 锚点与反应式减载红线] ${profile.rpeDeloadRules.trim()}`);
   }
 
+  // The extra structured nutrition block is appended AFTER the existing
+  // five-section SSOT layout so the original structure stays intact.
+  if (extraContext.length > 0) {
+    parts.push(extraContext);
+  }
+
   if (parts.length === 0) return undefined;
-  return parts.join('\n').slice(0, 3800);
+  return parts.join('\n').slice(0, MAX_ATHLETE_COACH_CONTEXT_CHARS);
 }

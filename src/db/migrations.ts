@@ -6,7 +6,7 @@ import { seedPrograms } from './seedPrograms';
 import { formatLocalDate, getWeekStart, parseLocalDate } from '@/src/lib/date';
 import { scheduleProgramFromDate, setRestDay } from '@/src/repositories/programRepository';
 
-export const CURRENT_SCHEMA_VERSION = 19;
+export const CURRENT_SCHEMA_VERSION = 20;
 
 const ensureColumn = async (db: PowerLogDatabase, tableName: string, columnName: string, alterSql: string): Promise<void> => {
   const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${tableName})`);
@@ -25,6 +25,129 @@ type Week1DayRow = {
   day_number: number;
   scheduled_date: string | null;
   completed: number | boolean;
+};
+
+type LegacyFoodItem = {
+  unitFat?: unknown;
+  quantity?: unknown;
+  [key: string]: unknown;
+};
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+const backfillFoodItemsUnitFat = (
+  raw: string,
+): { items: LegacyFoodItem[]; changed: boolean } | null => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Corrupted JSON — skip silently and never block the migration.
+    return null;
+  }
+
+  if (!Array.isArray(parsed)) {
+    return null;
+  }
+
+  let changed = false;
+  const items = parsed.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return entry as LegacyFoodItem;
+    }
+    const item = entry as LegacyFoodItem;
+    if (isFiniteNumber(item.unitFat)) {
+      return item;
+    }
+    changed = true;
+    return { ...item, unitFat: 0 };
+  });
+
+  return { items: items as LegacyFoodItem[], changed };
+};
+
+const computeFoodItemsTotalFat = (items: LegacyFoodItem[]): number => {
+  const sum = items.reduce((acc, item) => {
+    if (!item || typeof item !== 'object') {
+      return acc;
+    }
+    const unitFat = isFiniteNumber(item.unitFat) ? item.unitFat : 0;
+    const quantity = isFiniteNumber(item.quantity) ? item.quantity : 1;
+    const contribution = unitFat * quantity;
+    return Number.isFinite(contribution) ? acc + contribution : acc;
+  }, 0);
+
+  return Math.max(0, Math.round(sum * 10) / 10);
+};
+
+const backfillLegacyFoodItemFat = async (db: PowerLogDatabase): Promise<void> => {
+  // 1) nutrition_entries: backfill missing unitFat and recompute total_fat.
+  try {
+    const entries = await db.getAllAsync<{ id: string; food_items_json: string | null }>(
+      `SELECT id, food_items_json FROM nutrition_entries
+       WHERE food_items_json IS NOT NULL
+         AND food_items_json != ''
+         AND food_items_json != '[]'`,
+    );
+
+    for (const row of entries) {
+      const raw = row.food_items_json;
+      if (typeof raw !== 'string' || raw.length === 0) {
+        continue;
+      }
+
+      const result = backfillFoodItemsUnitFat(raw);
+      if (!result || !result.changed) {
+        continue;
+      }
+
+      const totalFat = computeFoodItemsTotalFat(result.items);
+      try {
+        await db.runAsync(
+          `UPDATE nutrition_entries SET food_items_json = ?, total_fat = ? WHERE id = ?`,
+          [JSON.stringify(result.items), totalFat, row.id],
+        );
+      } catch {
+        // Best-effort per-row update: skip and keep migrating.
+      }
+    }
+  } catch {
+    // Best-effort: ignore unexpected shapes/databases and keep migrating.
+  }
+
+  // 2) nutrition_presets: backfill missing unitFat only (no totals stored).
+  try {
+    const presets = await db.getAllAsync<{ id: string; food_items_json: string | null }>(
+      `SELECT id, food_items_json FROM nutrition_presets
+       WHERE food_items_json IS NOT NULL
+         AND food_items_json != ''
+         AND food_items_json != '[]'`,
+    );
+
+    for (const preset of presets) {
+      const raw = preset.food_items_json;
+      if (typeof raw !== 'string' || raw.length === 0) {
+        continue;
+      }
+
+      const result = backfillFoodItemsUnitFat(raw);
+      if (!result || !result.changed) {
+        continue;
+      }
+
+      try {
+        await db.runAsync(
+          `UPDATE nutrition_presets SET food_items_json = ? WHERE id = ?`,
+          [JSON.stringify(result.items), preset.id],
+        );
+      } catch {
+        // Best-effort per-row update: skip and keep migrating.
+      }
+    }
+  } catch {
+    // Best-effort: ignore unexpected shapes/databases and keep migrating.
+  }
 };
 
 const repairV11ToV12ThreeDayCycle = async (db: PowerLogDatabase): Promise<void> => {
@@ -117,6 +240,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
   // ---------------------------------------------------------------------------
   await createTables(db);
   // v18→v19: adds the `set_form_analyses` table (DDL created via createTables).
+  // v19→v20: adds nutrition target/cycling/rollover + resolved targets columns
+  //          (`profile`, `nutrition_entries`) and the target-history index.
 
   await ensureColumn(db, 'profile', 'last_settings_saved_at', 'ALTER TABLE profile ADD COLUMN last_settings_saved_at TEXT');
   await ensureColumn(db, 'workout_sessions', 'ai_summary_json', 'ALTER TABLE workout_sessions ADD COLUMN ai_summary_json TEXT');
@@ -142,6 +267,25 @@ CREATE TABLE IF NOT EXISTS schema_version (
   await ensureColumn(db, 'nutrition_entries', 'total_fat', 'ALTER TABLE nutrition_entries ADD COLUMN total_fat REAL NOT NULL DEFAULT 0');
   await ensureColumn(db, 'nutrition_entries', 'updated_at', 'ALTER TABLE nutrition_entries ADD COLUMN updated_at TEXT');
 
+  // v19→v20: profile nutrition goal / cycling / rollover / TDEE columns.
+  await ensureColumn(db, 'profile', 'nutrition_goal', "ALTER TABLE profile ADD COLUMN nutrition_goal TEXT DEFAULT 'maintain'");
+  await ensureColumn(db, 'profile', 'nutrition_cycling_mode', "ALTER TABLE profile ADD COLUMN nutrition_cycling_mode TEXT DEFAULT 'training_rest'");
+  await ensureColumn(db, 'profile', 'nutrition_rollover_mode', "ALTER TABLE profile ADD COLUMN nutrition_rollover_mode TEXT DEFAULT 'gentle_weekly'");
+  await ensureColumn(db, 'profile', 'fat_target_grams', 'ALTER TABLE profile ADD COLUMN fat_target_grams REAL');
+  await ensureColumn(db, 'profile', 'carb_target_grams', 'ALTER TABLE profile ADD COLUMN carb_target_grams REAL');
+  await ensureColumn(db, 'profile', 'training_day_calorie_boost_pct', 'ALTER TABLE profile ADD COLUMN training_day_calorie_boost_pct REAL DEFAULT 0.1');
+  await ensureColumn(db, 'profile', 'target_weekly_weight_rate_pct', 'ALTER TABLE profile ADD COLUMN target_weekly_weight_rate_pct REAL');
+  await ensureColumn(db, 'profile', 'estimated_tdee', 'ALTER TABLE profile ADD COLUMN estimated_tdee INTEGER');
+  await ensureColumn(db, 'profile', 'tdee_updated_at', 'ALTER TABLE profile ADD COLUMN tdee_updated_at TEXT');
+
+  // v19→v20: nutrition entry day-type / partial-log / resolved-target columns.
+  await ensureColumn(db, 'nutrition_entries', 'day_type_override', 'ALTER TABLE nutrition_entries ADD COLUMN day_type_override TEXT');
+  await ensureColumn(db, 'nutrition_entries', 'is_partial_log', 'ALTER TABLE nutrition_entries ADD COLUMN is_partial_log INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'nutrition_entries', 'resolved_calorie_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_calorie_target INTEGER');
+  await ensureColumn(db, 'nutrition_entries', 'resolved_protein_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_protein_target REAL');
+  await ensureColumn(db, 'nutrition_entries', 'resolved_carb_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_carb_target REAL');
+  await ensureColumn(db, 'nutrition_entries', 'resolved_fat_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_fat_target REAL');
+
   // Performance indexes on frequently-queried FK columns
   await db.execAsync(`
     CREATE INDEX IF NOT EXISTS idx_we_session ON workout_exercises(workout_session_id);
@@ -152,6 +296,7 @@ CREATE TABLE IF NOT EXISTS schema_version (
     CREATE INDEX IF NOT EXISTS idx_bodyweight_date ON bodyweight_entries(date);
     CREATE INDEX IF NOT EXISTS idx_nutrition_date ON nutrition_entries(date);
     CREATE INDEX IF NOT EXISTS idx_nutrition_presets_updated ON nutrition_presets(updated_at);
+    CREATE INDEX IF NOT EXISTS idx_nutrition_target_history_created ON nutrition_target_history(created_at);
   `);
 
   // ---------------------------------------------------------------------------
@@ -451,6 +596,12 @@ CREATE TABLE IF NOT EXISTS schema_version (
     await seedExercises(db);
     await seedProgramSummaries(db);
     await seedPrograms(db);
+  }
+
+  // v19→v20: Backfill `unitFat` on legacy food items (entries + presets).
+  // Idempotent + best-effort: only rows actually missing a finite `unitFat` are written.
+  if (fromVersion < 20) {
+    await backfillLegacyFoodItemFat(db);
   }
 
   // ---------------------------------------------------------------------------

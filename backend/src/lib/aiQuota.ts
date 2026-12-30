@@ -13,6 +13,7 @@ export const FLASH_AI_ENDPOINTS: readonly string[] = [
   'workout-suggestion',
   'nutrition-tags',
   'nutrition-parse',
+  'nutrition-coach',
   'fatigue-adjustment',
   'parse-plan',
   'form-analysis',

@@ -12,7 +12,16 @@ CREATE TABLE IF NOT EXISTS profile (
   preferred_training_days_per_week INTEGER NOT NULL DEFAULT 4,
   last_settings_saved_at TEXT,
   protein_target_grams REAL,
-  calorie_target INTEGER
+  calorie_target INTEGER,
+  nutrition_goal TEXT DEFAULT 'maintain',
+  nutrition_cycling_mode TEXT DEFAULT 'training_rest',
+  nutrition_rollover_mode TEXT DEFAULT 'gentle_weekly',
+  fat_target_grams REAL,
+  carb_target_grams REAL,
+  training_day_calorie_boost_pct REAL DEFAULT 0.1,
+  target_weekly_weight_rate_pct REAL,
+  estimated_tdee INTEGER,
+  tdee_updated_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS maxes (
@@ -122,7 +131,13 @@ CREATE TABLE IF NOT EXISTS nutrition_entries (
   total_protein REAL NOT NULL DEFAULT 0,
   total_carbs REAL NOT NULL DEFAULT 0,
   total_fat REAL NOT NULL DEFAULT 0,
-  updated_at TEXT
+  updated_at TEXT,
+  day_type_override TEXT,
+  is_partial_log INTEGER NOT NULL DEFAULT 0,
+  resolved_calorie_target INTEGER,
+  resolved_protein_target REAL,
+  resolved_carb_target REAL,
+  resolved_fat_target REAL
 );
 
 CREATE TABLE IF NOT EXISTS nutrition_presets (
@@ -132,6 +147,17 @@ CREATE TABLE IF NOT EXISTS nutrition_presets (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS nutrition_target_history (
+  id TEXT PRIMARY KEY NOT NULL,
+  source TEXT NOT NULL,
+  reason TEXT,
+  previous_targets_json TEXT NOT NULL,
+  next_targets_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_nutrition_target_history_created ON nutrition_target_history(created_at);
 
 CREATE TABLE IF NOT EXISTS weekly_reviews (
   id TEXT PRIMARY KEY,

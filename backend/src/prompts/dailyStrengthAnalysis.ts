@@ -66,11 +66,33 @@ export interface DailyStrengthAnalysisData {
     avgTorsoLeanDeg?: number | null;
     flagSummary?: Record<string, number>;
   }>;
+  recentNutrition?: {
+    todayDayType?: string;
+    todayCalories?: number;
+    todayCalorieTarget?: number;
+    todayProtein?: number;
+    todayProteinTarget?: number;
+    todayCarbs?: number;
+    todayCarbTarget?: number;
+    todayFat?: number;
+    todayFatTarget?: number;
+    todayFatFloor?: number;
+    avg3dCalorieDelta?: number;
+    lowFatDaysLast3?: number;
+    recentTags?: string[];
+  };
 }
 
 const formatNumber = (value: number): string => {
   if (!Number.isFinite(value)) return '?';
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
+};
+
+const formatDelta = (value: number, unit = ''): string => {
+  if (!Number.isFinite(value)) return '?';
+  const rounded = Number(value.toFixed(1));
+  const sign = rounded > 0 ? '+' : '';
+  return `${sign}${formatNumber(rounded)}${unit}`;
 };
 
 const formatSet = (set: DailyStrengthAnalysisData['exercises'][number]['sets'][number]): string => {
@@ -147,6 +169,97 @@ export const formatFormAnalysesSection = (
     .join('\n');
 };
 
+const buildMacroLine = (
+  label: string,
+  actual?: number,
+  target?: number,
+  unit = 'g',
+): string | null => {
+  if (typeof actual !== 'number' || !Number.isFinite(actual)) return null;
+  const parts: string[] = [`摄入 ${formatNumber(actual)}${unit}`];
+  if (typeof target === 'number' && Number.isFinite(target)) {
+    parts.push(`目标 ${formatNumber(target)}${unit}`);
+    parts.push(`偏差 ${formatDelta(actual - target, unit)}`);
+  } else {
+    parts.push('目标未提供');
+  }
+  return `- ${label}：${parts.join('，')}`;
+};
+
+export const formatRecentNutritionSection = (
+  nutrition?: DailyStrengthAnalysisData['recentNutrition'],
+): string => {
+  if (!nutrition) return '';
+
+  const lines: string[] = [];
+
+  const dayType = nutrition.todayDayType?.trim();
+  if (dayType) {
+    lines.push(`- 今日日型：${dayType}`);
+  }
+
+  if (typeof nutrition.todayCalories === 'number' && Number.isFinite(nutrition.todayCalories)) {
+    const parts: string[] = [`摄入 ${formatNumber(nutrition.todayCalories)} kcal`];
+    if (typeof nutrition.todayCalorieTarget === 'number' && Number.isFinite(nutrition.todayCalorieTarget)) {
+      parts.push(`目标 ${formatNumber(nutrition.todayCalorieTarget)} kcal`);
+      const delta = nutrition.todayCalories - nutrition.todayCalorieTarget;
+      parts.push(`偏差 ${formatDelta(delta, ' kcal')}`);
+      if (nutrition.todayCalorieTarget > 0) {
+        const pct = Math.round((delta / nutrition.todayCalorieTarget) * 100);
+        parts.push(`${formatDelta(pct, '%')}`);
+      }
+    } else {
+      parts.push('目标未提供');
+    }
+    lines.push(`- 热量：${parts.join('，')}`);
+  }
+
+  const proteinLine = buildMacroLine('蛋白', nutrition.todayProtein, nutrition.todayProteinTarget);
+  if (proteinLine) lines.push(proteinLine);
+
+  const carbsLine = buildMacroLine('碳水', nutrition.todayCarbs, nutrition.todayCarbTarget);
+  if (carbsLine) lines.push(carbsLine);
+
+  const fatParts: string[] = [];
+  if (typeof nutrition.todayFat === 'number' && Number.isFinite(nutrition.todayFat)) {
+    fatParts.push(`摄入 ${formatNumber(nutrition.todayFat)}g`);
+    if (typeof nutrition.todayFatTarget === 'number' && Number.isFinite(nutrition.todayFatTarget)) {
+      fatParts.push(`目标 ${formatNumber(nutrition.todayFatTarget)}g`);
+      fatParts.push(`偏差 ${formatDelta(nutrition.todayFat - nutrition.todayFatTarget, 'g')}`);
+    } else {
+      fatParts.push('目标未提供');
+    }
+  }
+  if (typeof nutrition.todayFatFloor === 'number' && Number.isFinite(nutrition.todayFatFloor)) {
+    fatParts.push(`生理底线 ${formatNumber(nutrition.todayFatFloor)}g`);
+    if (typeof nutrition.todayFat === 'number' && Number.isFinite(nutrition.todayFat)) {
+      fatParts.push(nutrition.todayFat < nutrition.todayFatFloor ? '低于底线' : '高于底线');
+    }
+  }
+  if (fatParts.length > 0) {
+    lines.push(`- 脂肪：${fatParts.join('，')}`);
+  }
+
+  if (typeof nutrition.avg3dCalorieDelta === 'number' && Number.isFinite(nutrition.avg3dCalorieDelta)) {
+    lines.push(`- 近 3 日均热量偏差：${formatDelta(nutrition.avg3dCalorieDelta, ' kcal')}/日`);
+  }
+
+  if (typeof nutrition.lowFatDaysLast3 === 'number' && Number.isFinite(nutrition.lowFatDaysLast3)) {
+    lines.push(`- 近 3 日脂肪低于底线天数：${formatNumber(nutrition.lowFatDaysLast3)} 天`);
+  }
+
+  const tags = (nutrition.recentTags || [])
+    .map((tag) => (typeof tag === 'string' ? tag.trim() : ''))
+    .filter((tag) => tag.length > 0);
+  if (tags.length > 0) {
+    lines.push(`- 外食/饮酒标签：${tags.join('、')}`);
+  }
+
+  if (lines.length === 0) return '';
+
+  return `[近期营养与能量状态]\n${lines.join('\n')}`;
+};
+
 export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData): ChatMessage[] => {
   const currentPhase = data.session.currentPhase?.trim() || '未提供';
   const weekNumber = typeof data.session.weekNumber === 'number' ? `第${data.session.weekNumber}周` : '未提供';
@@ -183,12 +296,15 @@ export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData
     ? `睡眠：${data.recovery.sleepQuality ?? '未知'}；酸痛：${data.recovery.soreness ?? '未知'}；压力：${data.recovery.stress ?? '未知'}；疼痛/不适：${data.recovery.painNotes ?? '无记录'}`
     : '暂无恢复和疼痛记录。';
 
+  const nutritionSection = formatRecentNutritionSection(data.recentNutrition);
+
   const userContent = [
     `单日训练数据：\n${sessionInfo}`,
     `本次动作与组：\n${exerciseSection}`,
     `历史同类训练数据：\n${historySection}`,
     ...(formAnalysesSection ? [`当日 VBT 动作分析：\n${formAnalysesSection}`] : []),
     `恢复/疼痛记录：\n${recoverySection}`,
+    ...(nutritionSection ? [nutritionSection] : []),
   ].join('\n\n');
 
   return [
@@ -209,6 +325,9 @@ export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData
 【RPE / VBT 校准】
 - 热身组不计入有效组与总吨位。有效组指工作组（一般 RPE 6–10 或 RIR 0–4；减载周按减载目标计）。
 - 若提供了 VBT 动作分析数据（MCV、速度损失 VL%、深度/姿态标记、suggestedRpe），客观速度与掉速权重高于主观 RPE；未提供时绝不编造。
+
+【练-吃联动疲劳归因】
+- 当输入包含 [近期营养与能量状态] 且存在明显碳水不足、持续深度热量缺口、脂肪低于生理底线或饮酒/外食标签时，在 fatigueAndRisk 或 nextFocus 中将其与本次高 RPE / 掉次（完成率下降、掉重量）现象做客观、非诊断性的关联归因；若未提供营养数据，则保持原有判断，严禁编造任何营养信息。
 
 【评分锚点（必须为 1–10 整数）】
 - execution（执行质量）：9–10 完美达标且质量优异；7–8 按计划稳步完成；5–6 有明显缺组/偏离计划；1–4 完成度差。

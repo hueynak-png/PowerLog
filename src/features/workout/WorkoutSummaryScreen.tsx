@@ -13,7 +13,12 @@ import { MetricCard } from '@/src/components/ui/MetricCard';
 import { NavIcon } from '@/src/components/ui/NavIcons';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
 import { PostWorkoutAiReportCard } from '@/src/components/workout/PostWorkoutAiReportCard';
-import type { CyclePhase, SetFormAnalysisRecord } from '@/src/domain/types';
+import type {
+  CyclePhase,
+  NutritionEntry,
+  NutritionMacros,
+  SetFormAnalysisRecord,
+} from '@/src/domain/types';
 import { formatMilestoneValue } from '@/src/features/achievements/formatters';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
@@ -23,8 +28,13 @@ import {
   normalizeDailyStrengthAnalysis,
   type NormalizedDailyAnalysis,
 } from '@/src/lib/aiReportNormalizer';
-import { formatDurationLocale } from '@/src/lib/date';
+import { formatDurationLocale, formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import { triggerHapticSuccess } from '@/src/lib/haptics';
+import {
+  calculateFoodTotals,
+  getStatusTagLabel,
+  resolveFullMacroTargets,
+} from '@/src/lib/nutrition';
 import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
 import {
   getCurrentCycle,
@@ -34,7 +44,14 @@ import {
   getRecentExerciseHistory,
   updateWorkoutSession,
 } from '@/src/repositories';
-import { isAIConfigured, requestDailyStrengthAnalysis } from '@/src/services/aiService';
+import { getLatestBodyweight } from '@/src/repositories/bodyweightRepository';
+import { getNutritionByDateRange } from '@/src/repositories/nutritionRepository';
+import { getProfile } from '@/src/repositories/profileRepository';
+import {
+  isAIConfigured,
+  requestDailyStrengthAnalysis,
+  type RecentNutrition,
+} from '@/src/services/aiService';
 import { normalizeLiftFamily } from '@/src/services/formAnalysis/geometry';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
@@ -55,6 +72,37 @@ function inferLiftFamily(exercise: {
   if (haystack.includes('bench') || haystack.includes('卧推')) return 'bench';
   if (haystack.includes('deadlift') || haystack.includes('硬拉') || haystack.includes('rdl')) return 'deadlift';
   return 'generic';
+}
+
+const positiveNumberOrZero = (value: number | undefined | null): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
+/** Resolve an entry's macros, preferring stored totals and falling back to food items. */
+function resolveEntryMacros(entry: NutritionEntry): NutritionMacros {
+  const computed = calculateFoodTotals(entry.foodItems ?? []);
+  const calories = positiveNumberOrZero(entry.totalCalories);
+  const protein = positiveNumberOrZero(entry.totalProtein);
+  const carbs = positiveNumberOrZero(entry.totalCarbs);
+  const fat = positiveNumberOrZero(entry.totalFat);
+
+  return {
+    calories: calories > 0 ? calories : computed.calories,
+    protein: protein > 0 ? protein : computed.protein,
+    carbs: carbs > 0 ? carbs : computed.carbs,
+    fat: fat > 0 ? fat : computed.fat,
+  };
+}
+
+/** Tolerate either a raw number or a BodyweightEntry shaped value. */
+function extractBodyweightKg(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (value && typeof value === 'object' && 'bodyweight' in value) {
+    const candidate = (value as { bodyweight?: unknown }).bodyweight;
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 export function WorkoutSummaryScreen() {
@@ -253,6 +301,109 @@ export function WorkoutSummaryScreen() {
         })
         .join('; ');
 
+      // Best-effort lightweight nutrition context ("training <-> eating" fatigue attribution).
+      // Never blocks or fails the analysis request.
+      let recentNutrition: RecentNutrition | null = null;
+      try {
+        const anchorDate = parseLocalDate(session.date);
+        const startDateObj = new Date(anchorDate.getTime());
+        startDateObj.setDate(startDateObj.getDate() - 2);
+        const startDate = formatLocalDate(startDateObj);
+        const endDate = formatLocalDate(anchorDate);
+
+        const [rawNutritionEntries, profile, latestBodyweight] = await Promise.all([
+          getNutritionByDateRange(db, startDate, endDate).catch(() => [] as NutritionEntry[]),
+          getProfile(db).catch(() => null),
+          getLatestBodyweight(db).catch(() => null),
+        ]);
+
+        const entriesInRange: NutritionEntry[] = Array.isArray(rawNutritionEntries)
+          ? rawNutritionEntries
+          : [];
+        const byDate = new Map<string, NutritionEntry>();
+        for (const entry of entriesInRange) {
+          if (!entry || typeof entry.date !== 'string') continue;
+          if (entry.date < startDate || entry.date > endDate) continue;
+          if (byDate.has(entry.date)) continue;
+          byDate.set(entry.date, entry);
+        }
+        const dayEntries = Array.from(byDate.values());
+
+        const hasNutritionRecord = dayEntries.some((entry) => {
+          const macros = resolveEntryMacros(entry);
+          return (
+            macros.calories > 0 ||
+            macros.protein > 0 ||
+            macros.carbs > 0 ||
+            macros.fat > 0 ||
+            (entry.statusTags?.length ?? 0) > 0
+          );
+        });
+
+        if (hasNutritionRecord) {
+          const bodyweightKg = extractBodyweightKg(latestBodyweight);
+          const fallbackTargets = resolveFullMacroTargets(profile, bodyweightKg);
+          const fatFloorGrams = fallbackTargets.fatFloorGrams;
+          const todayEntry = byDate.get(endDate) ?? null;
+
+          const payload: RecentNutrition = {
+            todayDayType: todayEntry?.dayTypeOverride ?? 'training',
+            todayCalorieTarget:
+              todayEntry?.resolvedCalorieTarget ?? fallbackTargets.calorieTarget,
+            todayProteinTarget:
+              todayEntry?.resolvedProteinTarget ?? fallbackTargets.proteinTarget,
+            todayCarbTarget:
+              todayEntry?.resolvedCarbTarget ?? fallbackTargets.carbTargetGrams,
+            todayFatTarget:
+              todayEntry?.resolvedFatTarget ?? fallbackTargets.fatTargetGrams,
+            todayFatFloor: fatFloorGrams,
+          };
+
+          if (todayEntry) {
+            const todayMacros = resolveEntryMacros(todayEntry);
+            payload.todayCalories = todayMacros.calories;
+            payload.todayProtein = todayMacros.protein;
+            payload.todayCarbs = todayMacros.carbs;
+            payload.todayFat = todayMacros.fat;
+          }
+
+          let deltaSum = 0;
+          let deltaDays = 0;
+          let lowFatDays = 0;
+          const tagLabels = new Set<string>();
+
+          for (const entry of dayEntries) {
+            const macros = resolveEntryMacros(entry);
+
+            if (!entry.isPartialLog && macros.calories > 0) {
+              const baselineCalories =
+                entry.resolvedCalorieTarget ?? fallbackTargets.calorieTarget;
+              deltaSum += macros.calories - baselineCalories;
+              deltaDays += 1;
+            }
+
+            if (macros.calories > 0 && macros.fat < fatFloorGrams) {
+              lowFatDays += 1;
+            }
+
+            for (const tag of entry.statusTags ?? []) {
+              const label = getStatusTagLabel(tag, isZh);
+              if (label) tagLabels.add(label);
+            }
+          }
+
+          payload.avg3dCalorieDelta = deltaDays > 0 ? Math.round(deltaSum / deltaDays) : 0;
+          payload.lowFatDaysLast3 = lowFatDays;
+          if (tagLabels.size > 0) {
+            payload.recentTags = Array.from(tagLabels);
+          }
+
+          recentNutrition = payload;
+        }
+      } catch {
+        recentNutrition = null;
+      }
+
       setAiStreamChars(0);
       const res = await requestDailyStrengthAnalysis(
         {
@@ -288,6 +439,7 @@ export function WorkoutSummaryScreen() {
           history,
           ...(painNotes ? { recovery: { painNotes } } : {}),
           ...(mappedFormAnalyses.length > 0 ? { formAnalyses: mappedFormAnalyses } : {}),
+          ...(recentNutrition ? { recentNutrition } : {}),
         },
         {
           bypassCache: force,

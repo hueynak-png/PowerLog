@@ -67,6 +67,7 @@ import {
   getRecentNutrition,
   getRecentWorkouts,
 } from '@/src/repositories';
+import { getBodyweightByDateRange } from '@/src/repositories/analyticsRepository';
 import { getRecentSetFormAnalyses } from '@/src/repositories/formAnalysisRepository';
 import {
   getCurrentCycle,
@@ -89,6 +90,11 @@ import {
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
+import { computeAdaptiveTdee, type AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
+import {
+  loadWeeklyTrainingNutritionContext,
+  type WeeklyTrainingNutritionContext,
+} from '@/src/lib/nutritionContext';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 
@@ -97,6 +103,11 @@ type BigLiftKey = 'squat' | 'bench' | 'deadlift';
 interface LiftTrendPoint {
   date: string;
   e1rm: number;
+}
+
+interface BodyweightPoint {
+  date: string;
+  bodyweight: number;
 }
 
 interface TopPlannedLift {
@@ -127,6 +138,10 @@ const LIFT_NAMES: Record<BigLiftKey, { zh: string; en: string }> = {
   bench: { zh: '卧推', en: 'Bench' },
   deadlift: { zh: '硬拉', en: 'Deadlift' },
 };
+
+/** Rolling window (days) of nutrition + bodyweight history kept in memory. */
+const NUTRITION_HISTORY_DAYS = 30;
+const ADAPTIVE_TDEE_WINDOW_DAYS = 14;
 
 const GEAR_OUTLINE_PATH =
   'M9.6 4.7 9.85 2.75 Q11 2.45 12.15 2.75 L12.4 4.7 14.1 5.4 15.9 4.4 Q16.95 5.05 17.6 6.1 L16.6 7.9 17.3 9.6 19.25 9.85 Q19.55 11 19.25 12.15 L17.3 12.4 16.6 14.1 17.6 15.9 Q16.95 16.95 15.9 17.6 L14.1 16.6 12.4 17.3 12.15 19.25 Q11 19.55 9.85 19.25 L9.6 17.3 7.9 16.6 6.1 17.6 Q5.05 16.95 4.4 15.9 L5.4 14.1 4.7 12.4 2.75 12.15 Q2.45 11 2.75 9.85 L4.7 9.6 5.4 7.9 4.4 6.1 Q5.05 5.05 6.1 4.4 L7.9 5.4 Z';
@@ -202,6 +217,12 @@ const formatVolume = (volume?: number) => {
   return `${Math.round(volume).toLocaleString()} kg`;
 };
 
+const shiftLocalDate = (dateStr: string, days: number): string => {
+  const date = parseLocalDate(dateStr);
+  date.setDate(date.getDate() + days);
+  return formatLocalDate(date);
+};
+
 export function HomeDashboard() {
   const { t } = useTranslation();
   const isZh = i18n.language.startsWith('zh');
@@ -218,6 +239,7 @@ export function HomeDashboard() {
   const startWorkout = useActiveWorkoutStore((state) => state.startWorkout);
 
   const loadSeqRef = useRef(0);
+  const nutritionContextSeqRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
 
   const [scrollY, setScrollY] = useState(0);
@@ -261,6 +283,10 @@ export function HomeDashboard() {
   const [todayNutrition, setTodayNutrition] = useState<NutritionEntry | null>(null);
   const [todayLocalDate, setTodayLocalDate] = useState<string>(() => formatLocalDate(new Date()));
   const [recentNutrition, setRecentNutrition] = useState<NutritionEntry[]>([]);
+  const [bodyweightSeries, setBodyweightSeries] = useState<BodyweightPoint[]>([]);
+  const [weeklyTrainingContext, setWeeklyTrainingContext] =
+    useState<WeeklyTrainingNutritionContext | null>(null);
+  const [adaptiveTdee, setAdaptiveTdee] = useState<AdaptiveTdeeResult | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [latestFormAnalysis, setLatestFormAnalysis] = useState<SetFormAnalysisRecord | null>(null);
 
@@ -289,12 +315,14 @@ export function HomeDashboard() {
     }
     try {
       const todayLocal = formatLocalDate(new Date());
+      const thirtyDaysAgoStr = shiftLocalDate(todayLocal, -NUTRITION_HISTORY_DAYS);
       setTodayLocalDate(todayLocal);
       const [
         workouts,
         bodyweight,
         nutrition,
         recentNutritionEntries,
+        bodyweightEntries,
         userProfile,
         sqCur,
         bnCur,
@@ -310,7 +338,10 @@ export function HomeDashboard() {
         getRecentWorkouts(db, 1),
         getLatestBodyweight(db),
         getNutritionByDate(db, todayLocal),
-        getRecentNutrition(db, 14),
+        getRecentNutrition(db, NUTRITION_HISTORY_DAYS),
+        getBodyweightByDateRange(db, thirtyDaysAgoStr, todayLocal).catch(
+          () => [] as BodyweightPoint[],
+        ),
         getProfile(db),
         getCurrentE1rmForLift(db, 'squat'),
         getCurrentE1rmForLift(db, 'bench'),
@@ -441,6 +472,7 @@ export function HomeDashboard() {
 
       setTodayNutrition(nutrition);
       setRecentNutrition(recentNutritionEntries);
+      setBodyweightSeries(bodyweightEntries);
       setProfile(userProfile);
 
       const activeSession = await useActiveWorkoutStore.getState().hydrateActiveWorkout(db);
@@ -456,6 +488,67 @@ export function HomeDashboard() {
     }
   }, [db]);
 
+  /**
+   * Best-effort refresh of the training/nutrition context + adaptive TDEE.
+   * Never throws and never blocks the main dashboard render.
+   */
+  const refreshNutritionContext = useCallback(
+    async (
+      referenceDate: string,
+      nextProfile: Profile | null,
+      nutritionEntries: NutritionEntry[],
+      bodyweightEntries: BodyweightPoint[],
+    ) => {
+      if (!db) return;
+      const seq = ++nutritionContextSeqRef.current;
+
+      // Pure/cheap: adaptive TDEE from already-loaded data.
+      try {
+        const adaptive = computeAdaptiveTdee({
+          bodyweightEntries: bodyweightEntries,
+          nutritionEntries,
+          profile: nextProfile,
+          referenceDateStr: referenceDate,
+          windowDays: ADAPTIVE_TDEE_WINDOW_DAYS,
+        });
+        if (seq === nutritionContextSeqRef.current) {
+          setAdaptiveTdee(adaptive);
+        }
+      } catch (error) {
+        console.warn('[HomeDashboard] adaptive TDEE failed:', error);
+      }
+
+      // Async: weekly training/nutrition classification (touches the DB).
+      try {
+        const weekly = await loadWeeklyTrainingNutritionContext(
+          db,
+          referenceDate,
+          nextProfile,
+          nutritionEntries,
+        );
+        if (seq === nutritionContextSeqRef.current) {
+          setWeeklyTrainingContext(weekly);
+        }
+      } catch (error) {
+        console.warn('[HomeDashboard] weekly training context failed:', error);
+      }
+    },
+    [db],
+  );
+
+  // Refresh context whenever the inputs that feed it change: initial load,
+  // nutrition-entry saves (dayTypeOverride / isPartialLog), profile updates,
+  // rest-day toggles and returning to Home after finishing a workout.
+  useEffect(() => {
+    if (!db || !hasLoadedOnceRef.current) return;
+    void refreshNutritionContext(
+      todayLocalDate,
+      profile,
+      recentNutrition,
+      bodyweightSeries,
+    );
+  }, [db, refreshNutritionContext, todayLocalDate, profile, recentNutrition, bodyweightSeries]);
+
   useEffect(() => subscribeToSyncStatus(() => setCloudSyncStatus(getLocalSyncStatus())), []);
 
   useFocusEffect(
@@ -468,7 +561,7 @@ export function HomeDashboard() {
     setTodayNutrition(saved);
     setRecentNutrition((prev) => {
       const filtered = prev.filter((item) => item.id !== saved.id && item.date !== saved.date);
-      return [saved, ...filtered].slice(0, 14);
+      return [saved, ...filtered].slice(0, NUTRITION_HISTORY_DAYS);
     });
   }, []);
 
@@ -1665,6 +1758,8 @@ export function HomeDashboard() {
       recentEntries={recentNutrition}
       profile={profile}
       latestBodyweightKg={latestBodyweight?.bodyweight ?? null}
+      weeklyTrainingContext={weeklyTrainingContext}
+      adaptiveTdee={adaptiveTdee}
       isZh={isZh}
       onEntrySaved={handleNutritionSaved}
       onProfileUpdated={handleProfileUpdated}

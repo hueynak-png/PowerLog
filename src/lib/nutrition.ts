@@ -1,11 +1,17 @@
 import type {
+  NutritionDayType,
   NutritionEntry,
   NutritionFoodLogItem,
+  NutritionGoal,
   NutritionMacros,
+  NutritionMealType,
+  NutritionParseConfidence,
   Profile,
 } from '@/src/domain/types';
 import type { FoodItem } from '@/src/data/foodDatabase';
 import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
+
+export type { NutritionGoal };
 
 /* -------------------------------------------------------------------------- */
 /* 1. Status tags                                                             */
@@ -214,8 +220,6 @@ export const clampFoodQuantity = (qty: number, min = 0.5, max = 20): number => {
 /* 3. Targets & protein / bodyweight conversions                              */
 /* -------------------------------------------------------------------------- */
 
-export type NutritionGoal = 'cut' | 'recomp' | 'maintain' | 'bulk';
-
 export const NUTRITION_GOAL_COEFFICIENTS: Record<
   NutritionGoal,
   { kcalPerKg: number; proteinPerKg: number }
@@ -229,6 +233,22 @@ export const NUTRITION_GOAL_COEFFICIENTS: Record<
 export const MIN_FAT_GRAMS_PER_KG = 0.7;
 export const MIN_FAT_CALORIE_RATIO = 0.20;
 
+/* --- fat three-line model constants -------------------------------------- */
+export const DEFAULT_FAT_GRAMS_PER_KG_TRAINING = 0.8;
+export const DEFAULT_FAT_GRAMS_PER_KG_REST = 1.0;
+export const DEFAULT_FAT_GRAMS_PER_KG_HEAVY = 0.75;
+export const SOFT_FAT_CALORIE_CAP_TRAINING = 0.30;
+export const SOFT_FAT_CALORIE_CAP_REST = 0.38;
+export const MIN_CARB_GRAMS_PER_KG_TRAINING = 2.0;
+export const MIN_CARB_GRAMS_PER_KG_REST = 1.5;
+
+export const DEFAULT_WEEKLY_WEIGHT_RATE_PCT: Record<NutritionGoal, number> = {
+  cut: -0.5,
+  recomp: 0,
+  maintain: 0,
+  bulk: 0.25,
+};
+
 export interface ResolvedNutritionTargets {
   proteinTarget: number;
   calorieTarget: number;
@@ -240,6 +260,20 @@ export interface FullMacroTargets extends ResolvedNutritionTargets {
   goal: NutritionGoal;
   fatFloorGrams: number;
   carbTargetGrams: number;
+  /** Recommended (or user-supplied) daily fat target in grams. */
+  fatTargetGrams: number;
+  /** Soft cap above which fat intake is flagged as excessive. */
+  fatSoftCapGrams: number;
+  /** Carb target that exactly fills the remaining calorie budget after the fat target. */
+  balancedCarbTargetGrams: number;
+  isAutoFat: boolean;
+  isAutoCarbs: boolean;
+  /** Total calories implied by protein + carbs + fat at the resolved targets. */
+  macroCaloriesTotal: number;
+  /** True when the macro split cannot reconcile with the calorie target. */
+  hasMacroCalorieConflict: boolean;
+  /** `macroCaloriesTotal - calorieTarget`. */
+  macroConflictDeltaKcal: number;
 }
 
 const DEFAULT_PROTEIN_TARGET_GRAMS = 150;
@@ -249,13 +283,22 @@ const DEFAULT_NUTRITION_GOAL: NutritionGoal = 'maintain';
 const isPositiveFinite = (value: number | null | undefined): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0;
 
+/** Loose profile shape accepted by the target resolvers. */
+export type NutritionProfileInput = Pick<
+  Profile,
+  'proteinTargetGrams' | 'calorieTarget'
+> &
+  Partial<Pick<Profile, 'nutritionGoal' | 'fatTargetGrams' | 'carbTargetGrams'>>;
+
 export const resolveNutritionTargets = (
-  profile: Pick<Profile, 'proteinTargetGrams' | 'calorieTarget'> | null | undefined,
+  profile: NutritionProfileInput | null | undefined,
   latestBodyweightKg?: number | null,
   goal?: NutritionGoal,
 ): ResolvedNutritionTargets => {
   const bodyweight = isPositiveFinite(latestBodyweightKg) ? latestBodyweightKg : null;
-  const coefficients = NUTRITION_GOAL_COEFFICIENTS[goal ?? DEFAULT_NUTRITION_GOAL];
+  const resolvedGoal: NutritionGoal =
+    goal ?? profile?.nutritionGoal ?? DEFAULT_NUTRITION_GOAL;
+  const coefficients = NUTRITION_GOAL_COEFFICIENTS[resolvedGoal];
 
   const customProtein = profile ? profile.proteinTargetGrams : null;
   let proteinTarget: number;
@@ -292,34 +335,105 @@ export const resolveNutritionTargets = (
 
 /**
  * Resolve the full macro plan: base protein / calorie targets plus the
- * physiological fat floor and the carb target that fills the remaining budget.
+ * physiological fat floor, the recommended fat target and the carb target
+ * that fills the remaining budget.
  */
 export const resolveFullMacroTargets = (
-  profile: Pick<Profile, 'proteinTargetGrams' | 'calorieTarget'> | null | undefined,
+  profile: NutritionProfileInput | null | undefined,
   latestBodyweightKg?: number | null,
   goal?: NutritionGoal,
 ): FullMacroTargets => {
   const baseTargets = resolveNutritionTargets(profile, latestBodyweightKg, goal);
+  const resolvedGoal: NutritionGoal =
+    goal ?? profile?.nutritionGoal ?? DEFAULT_NUTRITION_GOAL;
+
+  const bodyweight = isPositiveFinite(latestBodyweightKg) ? latestBodyweightKg : null;
 
   const ratioFloor = Math.round(
     (baseTargets.calorieTarget * MIN_FAT_CALORIE_RATIO) / 9,
   );
-  const bodyweightFloor = isPositiveFinite(latestBodyweightKg)
-    ? Math.round(latestBodyweightKg * MIN_FAT_GRAMS_PER_KG)
-    : 0;
+  const bodyweightFloor =
+    bodyweight !== null ? Math.round(bodyweight * MIN_FAT_GRAMS_PER_KG) : 0;
   const fatFloorGrams = Math.max(ratioFloor, bodyweightFloor);
 
+  /* --- fat target (custom or auto) --------------------------------------- */
+  const customFat = profile ? profile.fatTargetGrams : null;
+  let fatTargetGrams: number;
+  let isAutoFat: boolean;
+
+  if (isPositiveFinite(customFat)) {
+    fatTargetGrams = Math.round(customFat);
+    isAutoFat = false;
+  } else {
+    const autoFat = bodyweight !== null
+      ? Math.round(bodyweight * 0.85)
+      : Math.round((baseTargets.calorieTarget * 0.25) / 9);
+    fatTargetGrams = Math.max(fatFloorGrams, autoFat);
+    isAutoFat = true;
+  }
+
+  /* --- carb target -------------------------------------------------------- */
+  // Default carb budget is derived from the physiological fat FLOOR, so the
+  // historical behaviour of `resolveFullMacroTargets` is preserved. When the
+  // user supplies a custom fat target we reconcile carbs against it instead.
+  const fatForCarbBudget = isAutoFat ? fatFloorGrams : fatTargetGrams;
   const remainingCalories =
     baseTargets.calorieTarget -
     baseTargets.proteinTarget * 4 -
-    fatFloorGrams * 9;
-  const carbTargetGrams = Math.max(0, Math.round(remainingCalories / 4));
+    fatForCarbBudget * 9;
+  const autoCarbTargetGrams = Math.max(0, Math.round(remainingCalories / 4));
+
+  const customCarbs = profile ? profile.carbTargetGrams : null;
+  let carbTargetGrams: number;
+  let isAutoCarbs: boolean;
+
+  if (isPositiveFinite(customCarbs)) {
+    carbTargetGrams = Math.round(customCarbs);
+    isAutoCarbs = false;
+  } else {
+    carbTargetGrams = autoCarbTargetGrams;
+    isAutoCarbs = true;
+  }
+
+  /* --- derived diagnostics ------------------------------------------------ */
+  const balancedCarbTargetGrams = Math.max(
+    0,
+    Math.round(
+      (baseTargets.calorieTarget -
+        baseTargets.proteinTarget * 4 -
+        fatTargetGrams * 9) /
+        4,
+    ),
+  );
+
+  const fatSoftCapGrams = Math.max(
+    fatTargetGrams + 10,
+    Math.round((baseTargets.calorieTarget * 0.34) / 9),
+  );
+
+  const effectiveCarbs = isAutoCarbs ? balancedCarbTargetGrams : carbTargetGrams;
+  const macroCaloriesTotal =
+    baseTargets.proteinTarget * 4 + effectiveCarbs * 4 + fatTargetGrams * 9;
+
+  const macroConflictDeltaKcal = macroCaloriesTotal - baseTargets.calorieTarget;
+
+  const hasMacroCalorieConflict =
+    baseTargets.proteinTarget * 4 + fatFloorGrams * 9 > baseTargets.calorieTarget ||
+    Math.abs(macroConflictDeltaKcal) > 60;
 
   return {
     ...baseTargets,
-    goal: goal ?? DEFAULT_NUTRITION_GOAL,
+    goal: resolvedGoal,
     fatFloorGrams,
     carbTargetGrams,
+    fatTargetGrams,
+    fatSoftCapGrams,
+    balancedCarbTargetGrams,
+    isAutoFat,
+    isAutoCarbs,
+    macroCaloriesTotal,
+    hasMacroCalorieConflict,
+    macroConflictDeltaKcal,
   };
 };
 
@@ -659,6 +773,17 @@ export const gramAmountFromQuantity = (quantity: number, baseAmount: number): nu
 
 const MAX_AI_MEAL_ITEMS = 15;
 
+const VALID_AI_MEAL_TYPES: readonly string[] = [
+  'breakfast',
+  'lunch',
+  'dinner',
+  'snack',
+  'pre_workout',
+  'post_workout',
+];
+
+const VALID_AI_CONFIDENCES: readonly string[] = ['high', 'medium', 'low'];
+
 const asRecord = (value: unknown): Record<string, unknown> | null => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
@@ -706,7 +831,7 @@ export const parseAiMealItems = (rawItems: unknown): NutritionFoodLogItem[] => {
     const servingRaw = readStringField(record, 'serving');
     const quantityRaw = readNumberField(record, 'quantity');
 
-    items.push({
+    const item: NutritionFoodLogItem = {
       id: `ai-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
       nameZh: nameZh.length > 0 ? nameZh : nameEn,
       nameEn: nameEn.length > 0 ? nameEn : nameZh,
@@ -717,7 +842,25 @@ export const parseAiMealItems = (rawItems: unknown): NutritionFoodLogItem[] => {
       unitCarbs: Math.max(0, readNumberField(record, 'unitCarbs')),
       unitFat: Math.max(0, readNumberField(record, 'unitFat')),
       isCustom: true,
-    });
+    };
+
+    // Preserve structured AI metadata when the payload provides valid values.
+    const mealTypeRaw = readStringField(record, 'mealType').toLowerCase();
+    if (VALID_AI_MEAL_TYPES.includes(mealTypeRaw)) {
+      item.mealType = mealTypeRaw as NutritionMealType;
+    }
+
+    const gramsRaw = readNumberField(record, 'grams');
+    if (Number.isFinite(gramsRaw) && gramsRaw > 0) {
+      item.grams = gramsRaw;
+    }
+
+    const confidenceRaw = readStringField(record, 'confidence').toLowerCase();
+    if (VALID_AI_CONFIDENCES.includes(confidenceRaw)) {
+      item.confidence = confidenceRaw as NutritionParseConfidence;
+    }
+
+    items.push(item);
   });
 
   return items;
@@ -769,6 +912,8 @@ export interface NutritionDailyPoint {
   carbs: number;
   fat: number;
   hitProteinGoal: boolean;
+  isPartialLog?: boolean;
+  dayType?: 'rest' | 'training' | 'heavy';
 }
 
 export interface NutritionPeriodSummary {
@@ -783,6 +928,7 @@ export interface NutritionPeriodSummary {
   avgFat: number | null;
   topStatusTags: Array<{ tag: string; count: number }>;
   dailySeries: NutritionDailyPoint[]; // ascending by date, valid macro / calorie days only
+  partialLoggedDays?: number; // days explicitly flagged as incomplete logs
 }
 
 const MAX_TOP_STATUS_TAGS = 4;
@@ -801,6 +947,34 @@ const resolveEntryMacros = (entry: NutritionEntry): NutritionMacros => {
     carbs: totalCarbs > 0 ? totalCarbs : computed.carbs,
     fat: totalFat > 0 ? totalFat : computed.fat,
   };
+};
+
+const isNutritionDayType = (value: unknown): value is NutritionDayType =>
+  value === 'rest' || value === 'training' || value === 'heavy';
+
+/**
+ * Heuristic detector for an under-logged day. A day is "suspected partial"
+ * when it is explicitly flagged, has no usable calories, or falls far below
+ * the expected calorie budget without a matching "low intake" tag.
+ */
+export const isSuspectedPartialNutritionLog = (
+  entry: NutritionEntry | null | undefined,
+  expectedCalories: number,
+): boolean => {
+  if (!entry) return true;
+  if (entry.isPartialLog === true) return true;
+
+  const macros = resolveEntryMacros(entry);
+  const actualCalories = clampNonNegative(macros.calories);
+  if (actualCalories <= 0) return true;
+
+  const expected = safeNumber(expectedCalories);
+  if (expected > 0 && actualCalories < expected * 0.45) {
+    const tags = normalizeStatusTags(entry.statusTags ?? []);
+    if (!tags.includes('low')) return true;
+  }
+
+  return false;
 };
 
 const compareDateAsc = (a: string, b: string): number => {
@@ -834,6 +1008,7 @@ export const summarizeNutritionPeriod = (
   let loggedDays = 0;
   let macroLoggedDays = 0;
   let proteinGoalDays = 0;
+  let partialLoggedDays = 0;
   let proteinSum = 0;
   let calorieSum = 0;
   let carbSum = 0;
@@ -841,6 +1016,8 @@ export const summarizeNutritionPeriod = (
 
   for (const entry of days) {
     loggedDays += 1;
+
+    if (entry.isPartialLog === true) partialLoggedDays += 1;
 
     for (const tag of normalizeStatusTags(entry.statusTags ?? [])) {
       statusCounts.set(tag, (statusCounts.get(tag) ?? 0) + 1);
@@ -864,7 +1041,7 @@ export const summarizeNutritionPeriod = (
     carbSum += carbs;
     fatSum += fat;
 
-    dailySeries.push({
+    const point: NutritionDailyPoint = {
       date: entry.date,
       label: entry.date.slice(5),
       calories: Math.round(calories),
@@ -872,7 +1049,14 @@ export const summarizeNutritionPeriod = (
       carbs: Math.round(carbs),
       fat: Math.round(fat),
       hitProteinGoal,
-    });
+    };
+
+    if (entry.isPartialLog === true) point.isPartialLog = true;
+    if (isNutritionDayType(entry.dayTypeOverride)) {
+      point.dayType = entry.dayTypeOverride;
+    }
+
+    dailySeries.push(point);
   }
 
   dailySeries.sort((a, b) => compareDateAsc(a.date, b.date));
@@ -909,6 +1093,7 @@ export const summarizeNutritionPeriod = (
     avgFat: averageOver(fatSum),
     topStatusTags,
     dailySeries,
+    partialLoggedDays,
   };
 };
 

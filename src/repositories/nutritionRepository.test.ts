@@ -21,11 +21,15 @@ import type { PowerLogDatabase } from '@/src/db/types';
 import type { NutritionEntry, NutritionFoodLogItem } from '@/src/domain/types';
 import {
   addNutritionEntry,
+  addNutritionTargetHistory,
   deleteNutritionEntry,
   deleteNutritionPreset,
+  deleteNutritionTargetHistory,
+  getLatestNutritionTargetHistory,
   getNutritionByDate,
   getNutritionByDateRange,
   getNutritionPresets,
+  getNutritionTargetHistory,
   getRecentNutrition,
   saveNutritionPreset,
   upsertNutritionByDate,
@@ -164,6 +168,128 @@ CREATE TABLE IF NOT EXISTS nutrition_entries (
   return db;
 }
 
+async function createV19Database(): Promise<PowerLogDatabase> {
+  const SQL = await initSqlJs();
+  const rawDb = new SQL.Database();
+  const db = createSqlJsAdapter(rawDb);
+
+  await db.execAsync(`
+CREATE TABLE IF NOT EXISTS schema_version (
+  version INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS profile (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT 'Athlete',
+  preferred_unit TEXT NOT NULL DEFAULT 'kg',
+  default_session_duration INTEGER NOT NULL DEFAULT 90,
+  preferred_training_days_per_week INTEGER NOT NULL DEFAULT 4,
+  last_settings_saved_at TEXT,
+  protein_target_grams REAL,
+  calorie_target INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS nutrition_entries (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,
+  status_tags TEXT NOT NULL DEFAULT '[]',
+  notes TEXT,
+  ai_tags TEXT,
+  food_items_json TEXT NOT NULL DEFAULT '[]',
+  total_calories INTEGER NOT NULL DEFAULT 0,
+  total_protein REAL NOT NULL DEFAULT 0,
+  total_carbs REAL NOT NULL DEFAULT 0,
+  total_fat REAL NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS nutrition_presets (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  food_items_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`);
+
+  await db.runAsync('INSERT INTO schema_version (version) VALUES (?)', [19]);
+
+  await db.runAsync(
+    `INSERT INTO profile (
+      id,
+      name,
+      preferred_unit,
+      default_session_duration,
+      preferred_training_days_per_week,
+      last_settings_saved_at,
+      protein_target_grams,
+      calorie_target
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ['legacy-v19-profile', 'Legacy V19 Athlete', 'kg', 90, 4, null, null, null],
+  );
+
+  await db.runAsync(
+    `INSERT INTO nutrition_entries (
+      id, date, status_tags, notes, ai_tags, food_items_json,
+      total_calories, total_protein, total_carbs, total_fat, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      'legacy-v19-entry',
+      '2026-06-01',
+      JSON.stringify(['legacy']),
+      'v19 entry without unitFat',
+      null,
+      JSON.stringify([
+        {
+          id: 'legacy-food-1',
+          nameEn: 'Legacy Rice',
+          nameZh: '旧米饭',
+          serving: '1 bowl',
+          quantity: 2,
+          unitCalories: 200,
+          unitProtein: 4,
+          unitCarbs: 45,
+          // unitFat intentionally omitted (legacy schema)
+          isCustom: false,
+        },
+      ]),
+      400,
+      8,
+      90,
+      0,
+      '2026-06-01T08:00:00.000Z',
+    ],
+  );
+
+  await db.runAsync(
+    `INSERT INTO nutrition_presets (
+      id, name, food_items_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?)`,
+    [
+      'legacy-v19-preset',
+      'Legacy Preset',
+      JSON.stringify([
+        {
+          id: 'legacy-preset-food-1',
+          nameEn: 'Legacy Oats',
+          nameZh: '旧燕麦',
+          serving: '100g',
+          quantity: 1,
+          unitCalories: 150,
+          unitProtein: 5,
+          unitCarbs: 27,
+          // unitFat intentionally omitted (legacy schema)
+          isCustom: false,
+        },
+      ]),
+      '2026-06-01T08:00:00.000Z',
+      '2026-06-01T08:00:00.000Z',
+    ],
+  );
+
+  return db;
+}
+
 const makeCatalogFood = (quantity = 2): NutritionFoodLogItem => ({
   id: 'food-oats',
   foodId: 'catalog-oats-001',
@@ -201,7 +327,7 @@ describe('nutritionRepository v15 -> v16 migration', () => {
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
     expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(19);
+    expect(CURRENT_SCHEMA_VERSION).toBe(20);
 
     const legacy = await getNutritionByDate(db, '2026-01-05');
     expect(legacy).not.toBeNull();
@@ -267,6 +393,68 @@ describe('nutritionRepository v15 -> v16 migration', () => {
     expect(presets).toHaveLength(1);
     expect(presets[0].id).toBe(preset.id);
     expect(presets[0].foodItems).toEqual([catalogFood]);
+  });
+});
+
+describe('nutritionRepository v19 -> v20 migration', () => {
+  it('backfills unitFat: 0 on legacy entry and preset food items without dropping old records', async () => {
+    const db = await createV19Database();
+
+    await runMigrations(db);
+
+    const versionRow = await db.getFirstAsync<{ version: number }>(
+      'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
+    );
+    expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
+    expect(CURRENT_SCHEMA_VERSION).toBe(20);
+
+    const entry = await getNutritionByDate(db, '2026-06-01');
+    expect(entry).not.toBeNull();
+    expect(entry?.foodItems).toHaveLength(1);
+    expect(entry?.foodItems?.[0]).toMatchObject({
+      id: 'legacy-food-1',
+      nameEn: 'Legacy Rice',
+      nameZh: '旧米饭',
+      quantity: 2,
+      unitCalories: 200,
+      unitProtein: 4,
+      unitCarbs: 45,
+      unitFat: 0,
+    });
+
+    const rawEntry = await db.getFirstAsync<{ food_items_json: string }>(
+      'SELECT food_items_json FROM nutrition_entries WHERE id = ?',
+      ['legacy-v19-entry'],
+    );
+    expect(rawEntry).not.toBeNull();
+    const rawEntryItems = JSON.parse(rawEntry?.food_items_json ?? '[]') as Array<{
+      unitFat?: number;
+    }>;
+    expect(rawEntryItems[0]?.unitFat).toBe(0);
+
+    const presets = await getNutritionPresets(db);
+    expect(presets).toHaveLength(1);
+    expect(presets[0].foodItems).toHaveLength(1);
+    expect(presets[0].foodItems[0]).toMatchObject({
+      id: 'legacy-preset-food-1',
+      nameEn: 'Legacy Oats',
+      nameZh: '旧燕麦',
+      quantity: 1,
+      unitCalories: 150,
+      unitProtein: 5,
+      unitCarbs: 27,
+      unitFat: 0,
+    });
+
+    const rawPreset = await db.getFirstAsync<{ food_items_json: string }>(
+      'SELECT food_items_json FROM nutrition_presets WHERE id = ?',
+      ['legacy-v19-preset'],
+    );
+    expect(rawPreset).not.toBeNull();
+    const rawPresetItems = JSON.parse(rawPreset?.food_items_json ?? '[]') as Array<{
+      unitFat?: number;
+    }>;
+    expect(rawPresetItems[0]?.unitFat).toBe(0);
   });
 });
 
@@ -405,6 +593,97 @@ describe('nutritionRepository persistence', () => {
   });
 });
 
+describe('nutritionRepository v20 fields', () => {
+  it('persists and reads back dayTypeOverride, isPartialLog, and resolved targets', async () => {
+    const db = await createFreshDatabase();
+    const date = '2026-07-01';
+
+    const saved = await upsertNutritionByDate(db, {
+      date,
+      statusTags: ['training'],
+      foodItems: [makeCatalogFood(1)],
+      dayTypeOverride: 'training',
+      isPartialLog: true,
+      resolvedCalorieTarget: 2600,
+      resolvedProteinTarget: 180,
+      resolvedCarbTarget: 300,
+      resolvedFatTarget: 70,
+      updatedAt: '2026-07-01T08:00:00.000Z',
+    });
+
+    expect(saved.dayTypeOverride).toBe('training');
+    expect(saved.isPartialLog).toBe(true);
+    expect(saved.resolvedCalorieTarget).toBe(2600);
+    expect(saved.resolvedProteinTarget).toBe(180);
+    expect(saved.resolvedCarbTarget).toBe(300);
+    expect(saved.resolvedFatTarget).toBe(70);
+
+    const read = await getNutritionByDate(db, date);
+    expect(read?.dayTypeOverride).toBe('training');
+    expect(read?.isPartialLog).toBe(true);
+    expect(read?.resolvedCalorieTarget).toBe(2600);
+    expect(read?.resolvedProteinTarget).toBe(180);
+    expect(read?.resolvedCarbTarget).toBe(300);
+    expect(read?.resolvedFatTarget).toBe(70);
+  });
+
+  it('preserves v20 fields on normal upsert and clears them only when explicitly undefined', async () => {
+    const db = await createFreshDatabase();
+    const date = '2026-07-02';
+
+    await upsertNutritionByDate(db, {
+      date,
+      statusTags: ['initial'],
+      foodItems: [makeCatalogFood(1)],
+      dayTypeOverride: 'heavy',
+      isPartialLog: true,
+      resolvedCalorieTarget: 2800,
+      resolvedProteinTarget: 190,
+      resolvedCarbTarget: 320,
+      resolvedFatTarget: 80,
+      updatedAt: '2026-07-02T08:00:00.000Z',
+    });
+
+    // A normal upsert that does not mention the v20 fields must not clear them.
+    await upsertNutritionByDate(db, {
+      date,
+      statusTags: ['updated'],
+      foodItems: [makeCatalogFood(2)],
+      updatedAt: '2026-07-02T09:00:00.000Z',
+    });
+
+    const afterNormal = await getNutritionByDate(db, date);
+    expect(afterNormal?.dayTypeOverride).toBe('heavy');
+    expect(afterNormal?.isPartialLog).toBe(true);
+    expect(afterNormal?.resolvedCalorieTarget).toBe(2800);
+    expect(afterNormal?.resolvedProteinTarget).toBe(190);
+    expect(afterNormal?.resolvedCarbTarget).toBe(320);
+    expect(afterNormal?.resolvedFatTarget).toBe(80);
+
+    // Explicit `undefined` clears the stored values.
+    await upsertNutritionByDate(db, {
+      date,
+      statusTags: ['cleared'],
+      foodItems: [makeCatalogFood(1)],
+      dayTypeOverride: undefined,
+      isPartialLog: undefined,
+      resolvedCalorieTarget: undefined,
+      resolvedProteinTarget: undefined,
+      resolvedCarbTarget: undefined,
+      resolvedFatTarget: undefined,
+      updatedAt: '2026-07-02T10:00:00.000Z',
+    });
+
+    const afterClear = await getNutritionByDate(db, date);
+    expect(afterClear?.dayTypeOverride).toBeUndefined();
+    expect(afterClear?.isPartialLog).toBeUndefined();
+    expect(afterClear?.resolvedCalorieTarget).toBeUndefined();
+    expect(afterClear?.resolvedProteinTarget).toBeUndefined();
+    expect(afterClear?.resolvedCarbTarget).toBeUndefined();
+    expect(afterClear?.resolvedFatTarget).toBeUndefined();
+  });
+});
+
 describe('profileRepository nutrition targets', () => {
   it('persists custom protein and calorie targets and clears them back to automatic mode', async () => {
     const db = await createFreshDatabase();
@@ -443,6 +722,107 @@ describe('profileRepository nutrition targets', () => {
     );
     expect(raw?.protein_target_grams).toBeNull();
     expect(raw?.calorie_target).toBeNull();
+  });
+
+  it('persists v20 nutrition goal, cycling, rollover, macro targets, and TDEE fields', async () => {
+    const db = await createFreshDatabase();
+
+    const updated = await updateProfile(db, {
+      nutritionGoal: 'cut',
+      nutritionCyclingMode: 'intensity_tiered',
+      nutritionRolloverMode: 'off',
+      fatTargetGrams: 60,
+      carbTargetGrams: 250,
+      trainingDayCalorieBoostPct: 0.15,
+      targetWeeklyWeightRatePct: -0.5,
+      estimatedTdee: 2450,
+      tdeeUpdatedAt: '2026-07-03T08:00:00.000Z',
+    });
+
+    expect(updated.nutritionGoal).toBe('cut');
+    expect(updated.nutritionCyclingMode).toBe('intensity_tiered');
+    expect(updated.nutritionRolloverMode).toBe('off');
+    expect(updated.fatTargetGrams).toBe(60);
+    expect(updated.carbTargetGrams).toBe(250);
+    expect(updated.trainingDayCalorieBoostPct).toBe(0.15);
+    expect(updated.targetWeeklyWeightRatePct).toBe(-0.5);
+    expect(updated.estimatedTdee).toBe(2450);
+    expect(updated.tdeeUpdatedAt).toBe('2026-07-03T08:00:00.000Z');
+
+    const persisted = await getProfile(db);
+    expect(persisted?.nutritionGoal).toBe('cut');
+    expect(persisted?.nutritionCyclingMode).toBe('intensity_tiered');
+    expect(persisted?.nutritionRolloverMode).toBe('off');
+    expect(persisted?.fatTargetGrams).toBe(60);
+    expect(persisted?.carbTargetGrams).toBe(250);
+    expect(persisted?.trainingDayCalorieBoostPct).toBe(0.15);
+    expect(persisted?.targetWeeklyWeightRatePct).toBe(-0.5);
+    expect(persisted?.estimatedTdee).toBe(2450);
+    expect(persisted?.tdeeUpdatedAt).toBe('2026-07-03T08:00:00.000Z');
+  });
+});
+
+describe('nutritionRepository target history', () => {
+  it('adds, lists, returns latest, and deletes nutrition target history entries', async () => {
+    const db = await createFreshDatabase();
+
+    const first = await addNutritionTargetHistory(db, {
+      source: 'manual',
+      reason: 'Initial setup',
+      previousTargetsJson: JSON.stringify({ calories: 2400, protein: 160 }),
+      nextTargetsJson: JSON.stringify({ calories: 2500, protein: 170 }),
+      createdAt: '2026-07-04T08:00:00.000Z',
+    });
+
+    const second = await addNutritionTargetHistory(db, {
+      source: 'auto_tdee',
+      reason: 'TDEE update',
+      previousTargetsJson: JSON.stringify({ calories: 2500, protein: 170 }),
+      nextTargetsJson: JSON.stringify({ calories: 2600, protein: 180 }),
+      createdAt: '2026-07-04T09:00:00.000Z',
+    });
+
+    const third = await addNutritionTargetHistory(db, {
+      source: 'ai_weekly_calibration',
+      previousTargetsJson: JSON.stringify({ calories: 2600, protein: 180 }),
+      nextTargetsJson: JSON.stringify({ calories: 2550, protein: 175 }),
+      createdAt: '2026-07-04T10:00:00.000Z',
+    });
+
+    const all = await getNutritionTargetHistory(db, 10);
+    expect(all.map((entry) => entry.id)).toEqual([third.id, second.id, first.id]);
+    expect(all[0].source).toBe('ai_weekly_calibration');
+    expect(all[0].reason).toBeUndefined();
+    expect(all[0].previousTargetsJson).toBe(
+      JSON.stringify({ calories: 2600, protein: 180 }),
+    );
+    expect(all[0].nextTargetsJson).toBe(
+      JSON.stringify({ calories: 2550, protein: 175 }),
+    );
+    expect(all[1].source).toBe('auto_tdee');
+    expect(all[1].reason).toBe('TDEE update');
+    expect(all[2].source).toBe('manual');
+    expect(all[2].reason).toBe('Initial setup');
+
+    const latest = await getLatestNutritionTargetHistory(db);
+    expect(latest?.id).toBe(third.id);
+    expect(latest?.createdAt).toBe('2026-07-04T10:00:00.000Z');
+
+    const limited = await getNutritionTargetHistory(db, 2);
+    expect(limited.map((entry) => entry.id)).toEqual([third.id, second.id]);
+
+    expect(await getNutritionTargetHistory(db, 0)).toEqual([]);
+
+    await deleteNutritionTargetHistory(db, second.id);
+    const afterDelete = await getNutritionTargetHistory(db, 10);
+    expect(afterDelete.map((entry) => entry.id)).toEqual([third.id, first.id]);
+
+    expect((await getLatestNutritionTargetHistory(db))?.id).toBe(third.id);
+
+    await deleteNutritionTargetHistory(db, first.id);
+    await deleteNutritionTargetHistory(db, third.id);
+    expect(await getNutritionTargetHistory(db, 10)).toEqual([]);
+    expect(await getLatestNutritionTargetHistory(db)).toBeNull();
   });
 });
 

@@ -15,8 +15,12 @@ import {
   getLatestWeeklyReview,
   getNutritionByDateRange,
   getProfile,
+  updateProfile,
   saveWeeklyReview,
   deleteWeeklyReview,
+  getLatestNutritionTargetHistory,
+  addNutritionTargetHistory,
+  deleteNutritionTargetHistory,
 } from '@/src/repositories';
 import {
   normalizeWeeklyReview,
@@ -28,10 +32,13 @@ import { getBodyweightByDateRange } from '@/src/repositories/analyticsRepository
 import { aggregateFormTrendsByDateRange } from '@/src/repositories/formAnalysisRepository';
 import { getAllExercises, getWorkoutExercises, getWorkoutSets } from '@/src/repositories';
 import { isAIConfigured, requestWeeklyReview } from '@/src/services/aiService';
-import type { NutritionEntry, Profile, WeeklyReview } from '@/src/domain/types';
-import { getStatusTagLabel, resolveNutritionTargets } from '@/src/lib/nutrition';
-import { formatLocalDate } from '@/src/lib/date';
+import type { NutritionEntry, NutritionTargetHistoryEntry, Profile, WeeklyReview } from '@/src/domain/types';
+import { getStatusTagLabel, resolveFullMacroTargets } from '@/src/lib/nutrition';
+import { computeDayTypeCalorieTargets } from '@/src/lib/nutritionDynamicEngine';
+import { computeAdaptiveTdee, type AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
+import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import { WeeklyNutritionSummaryCard } from '@/src/features/review/components/WeeklyNutritionSummaryCard';
+import { NutritionCalibrationCard } from '@/src/features/review/components/NutritionCalibrationCard';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 
@@ -64,6 +71,8 @@ const SUGGESTION_TYPE_LABELS_EN: Record<string, string> = {
   deload: 'Deload',
   progression: 'Progression',
 };
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 function formatSuggestionType(type: string, isZh: boolean): string {
   const key = type.trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -121,6 +130,70 @@ function formatPeriodRange(start: string, end: string): string {
   return `${s.y.slice(-2)}/${s.m}/${s.d} → ${e.m}/${e.d}`;
 }
 
+/** Whole-day inclusive count between two local YYYY-MM-DD dates (min 1). */
+function computePeriodDays(start: string, end: string): number {
+  try {
+    const s = parseLocalDate(start);
+    const e = parseLocalDate(end);
+    const diff = Math.round((e.getTime() - s.getTime()) / MS_PER_DAY);
+    return Math.max(1, diff + 1);
+  } catch {
+    return 7;
+  }
+}
+
+/** Local-calendar date arithmetic (never uses UTC). */
+function shiftLocalDate(dateStr: string, days: number): string {
+  try {
+    const date = parseLocalDate(dateStr);
+    date.setDate(date.getDate() + days);
+    return formatLocalDate(date);
+  } catch {
+    return dateStr;
+  }
+}
+
+/** Snapshot the current profile nutrition target fields into a plain record. */
+function buildTargetSnapshot(profile: Profile | null): Record<string, unknown> {
+  const snapshot: Record<string, unknown> = {};
+  if (!profile) return snapshot;
+  if (profile.proteinTargetGrams !== undefined) snapshot.proteinTargetGrams = profile.proteinTargetGrams;
+  if (profile.calorieTarget !== undefined) snapshot.calorieTarget = profile.calorieTarget;
+  if (profile.fatTargetGrams !== undefined) snapshot.fatTargetGrams = profile.fatTargetGrams;
+  if (profile.carbTargetGrams !== undefined) snapshot.carbTargetGrams = profile.carbTargetGrams;
+  if (profile.trainingDayCalorieBoostPct !== undefined) {
+    snapshot.trainingDayCalorieBoostPct = profile.trainingDayCalorieBoostPct;
+  }
+  return snapshot;
+}
+
+/** Parse a `previousTargetsJson` snapshot into a Profile patch. */
+function parseTargetSnapshotPatch(json: string): Partial<Profile> {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const record = parsed as Record<string, unknown>;
+  const num = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+  const patch: Partial<Profile> = {};
+  const protein = num(record.proteinTargetGrams);
+  if (protein !== undefined) patch.proteinTargetGrams = protein;
+  const calorie = num(record.calorieTarget);
+  if (calorie !== undefined) patch.calorieTarget = calorie;
+  const fat = num(record.fatTargetGrams);
+  if (fat !== undefined) patch.fatTargetGrams = fat;
+  const carb = num(record.carbTargetGrams);
+  if (carb !== undefined) patch.carbTargetGrams = carb;
+  const boost = num(record.trainingDayCalorieBoostPct);
+  if (boost !== undefined) patch.trainingDayCalorieBoostPct = boost;
+  return patch;
+}
+
 export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const { t, i18n } = useTranslation();
   const isZh = i18n.language?.startsWith('zh') ?? true;
@@ -142,6 +215,13 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const [periodNutrition, setPeriodNutrition] = useState<NutritionEntry[]>([]);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [latestBodyweightKg, setLatestBodyweightKg] = useState<number | null>(null);
+  const [adaptiveTdee, setAdaptiveTdee] = useState<AdaptiveTdeeResult | null>(null);
+  const [trainingDatesSet, setTrainingDatesSet] = useState<Set<string>>(() => new Set());
+  const [latestCalibrationHistory, setLatestCalibrationHistory] =
+    useState<NutritionTargetHistoryEntry | null>(null);
+  const [appliedJustNow, setAppliedJustNow] = useState(false);
+  const [isApplying, setIsApplying] = useState(false);
+  const [isRollingBack, setIsRollingBack] = useState(false);
 
   const getDefaultPeriod = (): { start: string; end: string } => {
     const now = new Date();
@@ -151,7 +231,16 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   };
 
   const activePeriod = initialPeriod || period || getDefaultPeriod();
+  const periodDays = useMemo(
+    () => computePeriodDays(activePeriod.start, activePeriod.end),
+    [activePeriod.start, activePeriod.end],
+  );
   const showEmptyState = !showHistory && !review && !isLoading;
+
+  // Reset the "just applied" flash whenever the displayed review changes.
+  useEffect(() => {
+    setAppliedJustNow(false);
+  }, [review]);
 
   // Load saved reviews list
   useEffect(() => {
@@ -174,20 +263,60 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     return () => { mounted = false; };
   }, [db, initialPeriod]);
 
-  // Load nutrition data for the active period (best-effort, independent of review loading)
+  // Load nutrition / training / TDEE / calibration context for the active period
   useEffect(() => {
     if (!db) return;
     let mounted = true;
+
+    const anchorDate = activePeriod.end;
+    const tdeeWindowDays = 28;
+    const windowStartDate = shiftLocalDate(anchorDate, -(tdeeWindowDays - 1));
+    // EWMA warm-up window before the adaptive TDEE window start.
+    const warmupStartDate = shiftLocalDate(windowStartDate, -14);
+
     Promise.all([
       getNutritionByDateRange(db, activePeriod.start, activePeriod.end).catch(() => [] as NutritionEntry[]),
       getProfile(db).catch(() => null),
       getLatestBodyweight(db).catch(() => null),
+      getWorkoutsByDateRange(db, activePeriod.start, activePeriod.end).catch(() => []),
+      getBodyweightByDateRange(db, warmupStartDate, anchorDate).catch(() => []),
+      getNutritionByDateRange(db, windowStartDate, anchorDate).catch(() => [] as NutritionEntry[]),
+      getLatestNutritionTargetHistory(db).catch(() => null),
     ])
-      .then(([nutritionEntries, profileData, bodyweightValue]) => {
+      .then(([
+        nutritionEntries,
+        profileData,
+        bodyweightValue,
+        workouts,
+        bodyweightSeries,
+        nutritionSeries,
+        historyEntry,
+      ]) => {
         if (!mounted) return;
+
         setPeriodNutrition(nutritionEntries);
         setProfile(profileData);
         setLatestBodyweightKg(resolveLatestBodyweightValue(bodyweightValue));
+        setTrainingDatesSet(new Set(workouts.map((w) => w.date)));
+
+        const bodyweightEntries = bodyweightSeries.map((e) => ({
+          date: e.date,
+          bodyweight: e.bodyweight,
+        }));
+        const tdee = computeAdaptiveTdee({
+          bodyweightEntries,
+          nutritionEntries: nutritionSeries,
+          profile: profileData,
+          referenceDateStr: anchorDate,
+          windowDays: tdeeWindowDays,
+        });
+        setAdaptiveTdee(tdee);
+
+        const filteredHistory =
+          historyEntry && historyEntry.source === 'ai_weekly_calibration'
+            ? historyEntry
+            : null;
+        setLatestCalibrationHistory(filteredHistory);
       })
       .catch(() => {
         // Nutrition summary is best-effort; never block review history loading
@@ -206,6 +335,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     try {
       const periodStart = activePeriod.start;
       const periodEnd = activePeriod.end;
+      const periodDayCount = computePeriodDays(periodStart, periodEnd);
 
       const workouts = await getWorkoutsByDateRange(db, periodStart, periodEnd);
 
@@ -214,6 +344,11 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         setIsLoading(false);
         return;
       }
+
+      const periodTrainingDates =
+        trainingDatesSet.size > 0
+          ? trainingDatesSet
+          : new Set(workouts.map((w) => w.date));
 
       const allExercises = await getAllExercises(db);
       const exerciseById = new Map(allExercises.map((item) => [item.id, item]));
@@ -301,10 +436,48 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       const bodyweightEntries = bw.map((e) => ({ date: e.date, bodyweight: e.bodyweight }));
 
       const fallbackBodyweight = bodyweightEntries[bodyweightEntries.length - 1]?.bodyweight ?? null;
-      const targets = resolveNutritionTargets(
+      const fullTargets = resolveFullMacroTargets(
         profile,
         latestBodyweightKg ?? fallbackBodyweight,
       );
+      const cyclingMode = profile?.nutritionCyclingMode ?? 'training_rest';
+      const rolloverMode = profile?.nutritionRolloverMode ?? 'gentle_weekly';
+
+      const trainingDaysPerWeek = Math.min(7, periodTrainingDates.size);
+      const dayTypeCalorieTargets = computeDayTypeCalorieTargets({
+        baseAvgCalories: fullTargets.calorieTarget,
+        cyclingMode,
+        trainingDaysPerWeek,
+        boostPct: profile?.trainingDayCalorieBoostPct ?? null,
+      });
+
+      const adaptiveTdeeSummary = adaptiveTdee
+        ? {
+            windowDays: adaptiveTdee.windowDays,
+            anchorDate: adaptiveTdee.anchorDate,
+            confidence: adaptiveTdee.confidence,
+            estimatedTdee: adaptiveTdee.estimatedTdee,
+            currentBaseCalorieTarget: adaptiveTdee.currentBaseCalorieTarget,
+            recommendedCalorieTarget: adaptiveTdee.recommendedCalorieTarget,
+            recommendedDeltaKcal: adaptiveTdee.recommendedDeltaKcal,
+            shouldAdjust: adaptiveTdee.shouldAdjust,
+            avgValidDailyCalories: adaptiveTdee.avgValidDailyCalories,
+            completeNutritionDays: adaptiveTdee.completeNutritionDays,
+            ignoredPartialNutritionDays: adaptiveTdee.ignoredPartialNutritionDays,
+            nutritionCoverageRate: adaptiveTdee.nutritionCoverageRate,
+            weightDaysCount: adaptiveTdee.weightDaysCount,
+            trendSpanDays: adaptiveTdee.trendSpanDays,
+            startTrendWeightKg: adaptiveTdee.startTrendWeightKg,
+            endTrendWeightKg: adaptiveTdee.endTrendWeightKg,
+            weeklyWeightChangeKg: adaptiveTdee.weeklyWeightChangeKg,
+            weeklyWeightChangePct: adaptiveTdee.weeklyWeightChangePct,
+            targetWeeklyWeightRatePct: adaptiveTdee.targetWeeklyWeightRatePct,
+            rateGapPct: adaptiveTdee.rateGapPct,
+            missingWeightDaysForHigh: adaptiveTdee.missingWeightDaysForHigh,
+            missingNutritionDaysForHigh: adaptiveTdee.missingNutritionDaysForHigh,
+            reasonCode: adaptiveTdee.reasonCode,
+          }
+        : null;
 
       setStreamChars(0);
       const res = await requestWeeklyReview(
@@ -312,8 +485,17 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
           sessions,
           bodyweightEntries,
           nutritionTargets: {
-            proteinTarget: targets.proteinTarget,
-            calorieTarget: targets.calorieTarget,
+            proteinTarget: fullTargets.proteinTarget,
+            calorieTarget: fullTargets.calorieTarget,
+            fatTarget: fullTargets.fatTargetGrams,
+            fatFloor: fullTargets.fatFloorGrams,
+            carbTarget: fullTargets.carbTargetGrams,
+            goal: fullTargets.goal,
+            cyclingMode,
+            rolloverMode,
+            trainingDayCalories: dayTypeCalorieTargets.training,
+            restDayCalories: dayTypeCalorieTargets.rest,
+            weeklyBudgetCalories: Math.round(fullTargets.calorieTarget * periodDayCount),
           },
           ...(currentCycle?.currentPhase ? { currentPhase: currentCycle.currentPhase } : {}),
           ...(typeof currentCycle?.currentWeek === 'number' ? { weekNumber: currentCycle.currentWeek } : {}),
@@ -327,9 +509,14 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                   totalCarbs: entry.totalCarbs,
                   totalFat: entry.totalFat,
                   statusTags: (entry.statusTags ?? []).map((tag) => getStatusTagLabel(tag, isZh)),
+                  dayType:
+                    entry.dayTypeOverride ??
+                    (periodTrainingDates.has(entry.date) ? 'training' : 'rest'),
+                  isPartialLog: entry.isPartialLog === true,
                 })),
               }
             : {}),
+          ...(adaptiveTdeeSummary ? { adaptiveTdeeSummary } : {}),
           ...(formTrends.length > 0 ? { formAnalysisSummary: formTrends } : {}),
         },
         {
@@ -362,7 +549,16 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       setIsLoading(false);
       setStreamChars(0);
     }
-  }, [db, activePeriod, t, profile, latestBodyweightKg, isZh]);
+  }, [
+    db,
+    activePeriod,
+    t,
+    profile,
+    latestBodyweightKg,
+    isZh,
+    trainingDatesSet,
+    adaptiveTdee,
+  ]);
 
   const handleViewHistoryReview = useCallback(async (id: string) => {
     if (!db) return;
@@ -422,6 +618,109 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     }
     setViewingHistoryId(null);
   }, [db]);
+
+  const handleApplyCalibration = useCallback(async () => {
+    if (!db) return;
+    const calibration = review?.nutritionCalibration;
+    const proposed = calibration?.proposedTargets;
+    if (!calibration || !proposed) return;
+
+    setIsApplying(true);
+    try {
+      const previousSnapshot = buildTargetSnapshot(profile);
+
+      const nextPatch: Partial<Profile> = {};
+      if (proposed.calorieTarget !== undefined) nextPatch.calorieTarget = proposed.calorieTarget;
+      if (proposed.proteinTarget !== undefined) nextPatch.proteinTargetGrams = proposed.proteinTarget;
+      if (proposed.fatTarget !== undefined) nextPatch.fatTargetGrams = proposed.fatTarget;
+      if (proposed.carbTarget !== undefined) nextPatch.carbTargetGrams = proposed.carbTarget;
+      if (proposed.trainingDayCalorieBoostPct !== undefined) {
+        nextPatch.trainingDayCalorieBoostPct = proposed.trainingDayCalorieBoostPct;
+      }
+
+      if (adaptiveTdee?.confidence === 'high' && adaptiveTdee.estimatedTdee) {
+        nextPatch.estimatedTdee = adaptiveTdee.estimatedTdee;
+        nextPatch.tdeeUpdatedAt = new Date().toISOString();
+      }
+
+      await updateProfile(db, nextPatch);
+      setProfile((prev) => (prev ? { ...prev, ...nextPatch } : prev));
+
+      const nextSnapshot: Record<string, unknown> = { ...previousSnapshot };
+      if (nextPatch.proteinTargetGrams !== undefined) {
+        nextSnapshot.proteinTargetGrams = nextPatch.proteinTargetGrams;
+      }
+      if (nextPatch.calorieTarget !== undefined) {
+        nextSnapshot.calorieTarget = nextPatch.calorieTarget;
+      }
+      if (nextPatch.fatTargetGrams !== undefined) {
+        nextSnapshot.fatTargetGrams = nextPatch.fatTargetGrams;
+      }
+      if (nextPatch.carbTargetGrams !== undefined) {
+        nextSnapshot.carbTargetGrams = nextPatch.carbTargetGrams;
+      }
+      if (nextPatch.trainingDayCalorieBoostPct !== undefined) {
+        nextSnapshot.trainingDayCalorieBoostPct = nextPatch.trainingDayCalorieBoostPct;
+      }
+
+      const previousTargetsJson = JSON.stringify(previousSnapshot);
+      const nextTargetsJson = JSON.stringify(nextSnapshot);
+
+      await addNutritionTargetHistory(db, {
+        source: 'ai_weekly_calibration',
+        reason: calibration.reasoning,
+        previousTargetsJson,
+        nextTargetsJson,
+      });
+
+      const refreshed = await getLatestNutritionTargetHistory(db).catch(() => null);
+      const refreshedAi =
+        refreshed && refreshed.source === 'ai_weekly_calibration' ? refreshed : null;
+      setLatestCalibrationHistory(refreshedAi);
+      setAppliedJustNow(true);
+    } catch (err) {
+      showAlert(t('common.error'), err instanceof Error ? err.message : '');
+    } finally {
+      setIsApplying(false);
+    }
+  }, [db, review, profile, adaptiveTdee, t]);
+
+  const handleRollbackCalibration = useCallback(async () => {
+    if (!db || !latestCalibrationHistory) return;
+    setIsRollingBack(true);
+    try {
+      const prevPatch = parseTargetSnapshotPatch(
+        latestCalibrationHistory.previousTargetsJson,
+      );
+      await updateProfile(db, prevPatch);
+      setProfile((prev) => (prev ? { ...prev, ...prevPatch } : prev));
+
+      await deleteNutritionTargetHistory(db, latestCalibrationHistory.id);
+
+      const refreshed = await getLatestNutritionTargetHistory(db).catch(() => null);
+      const refreshedAi =
+        refreshed && refreshed.source === 'ai_weekly_calibration' ? refreshed : null;
+      setLatestCalibrationHistory(refreshedAi);
+      setAppliedJustNow(false);
+    } catch (err) {
+      showAlert(t('common.error'), err instanceof Error ? err.message : '');
+    } finally {
+      setIsRollingBack(false);
+    }
+  }, [db, latestCalibrationHistory, t]);
+
+  const currentCalibrationTargets = useMemo(() => {
+    const full = resolveFullMacroTargets(profile, latestBodyweightKg);
+    return {
+      calorieTarget: full.calorieTarget,
+      proteinTarget: full.proteinTarget,
+      fatTarget: full.fatTargetGrams,
+      carbTarget: full.carbTargetGrams,
+      ...(profile?.trainingDayCalorieBoostPct !== undefined
+        ? { trainingDayCalorieBoostPct: profile.trainingDayCalorieBoostPct }
+        : {}),
+    };
+  }, [profile, latestBodyweightKg]);
 
   const formatDate = (dateStr: string) => {
     try {
@@ -494,8 +793,10 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                 entries={periodNutrition}
                 profile={profile}
                 latestBodyweightKg={latestBodyweightKg}
-                totalDays={7}
+                totalDays={periodDays}
                 isZh={isZh}
+                adaptiveTdee={adaptiveTdee}
+                trainingDatesSet={trainingDatesSet}
               />
             </View>
 
@@ -519,21 +820,25 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                     end: activePeriod.end,
                   })}
                 </Text>
-                <View style={[styles.emptyStateActions, isWideLayout && styles.ctaStackWide]}>
-                  <Button
-                    title={isZh ? '生成本周周报' : 'Generate Weekly Review'}
-                    onPress={handleGenerateReview}
-                    size="md"
-                    disabled={!db}
-                    fullWidth
-                  />
-                  <Button
-                    title={t('review.selectFromCalendar')}
-                    onPress={() => router.push('/(tabs)/calendar' as Href)}
-                    variant="secondary"
-                    size="md"
-                    fullWidth
-                  />
+                <View style={[styles.emptyStateActions, isWideLayout && styles.emptyStateActionsWide]}>
+                  <View style={isWideLayout ? styles.emptyStateBtnSlot : undefined}>
+                    <Button
+                      title={isZh ? '生成本周周报' : 'Generate Weekly Review'}
+                      onPress={handleGenerateReview}
+                      size="md"
+                      disabled={!db}
+                      fullWidth
+                    />
+                  </View>
+                  <View style={isWideLayout ? styles.emptyStateBtnSlot : undefined}>
+                    <Button
+                      title={t('review.selectFromCalendar')}
+                      onPress={() => router.push('/(tabs)/calendar' as Href)}
+                      variant="secondary"
+                      size="md"
+                      fullWidth
+                    />
+                  </View>
                 </View>
               </Card>
             )}
@@ -633,6 +938,22 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                     </Card>
                   </>
                 )}
+
+                {review.nutritionCalibration ? (
+                  <View style={styles.calibrationWrap}>
+                    <NutritionCalibrationCard
+                      isZh={isZh}
+                      calibration={review.nutritionCalibration}
+                      currentTargets={currentCalibrationTargets}
+                      isApplying={isApplying}
+                      appliedJustNow={appliedJustNow}
+                      canRollback={Boolean(latestCalibrationHistory)}
+                      isRollingBack={isRollingBack}
+                      onApply={handleApplyCalibration}
+                      onRollback={handleRollbackCalibration}
+                    />
+                  </View>
+                ) : null}
 
                 {review.fatigueSigns.length > 0 && (
                   <>
@@ -803,6 +1124,7 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
     generatedText: { ...typography.footnote, fontWeight: '400', color: theme.textTertiary, marginTop: spacing.xs },
     tabSwitcherWrap: { marginBottom: spacing.lg },
     nutritionSummaryCard: { marginBottom: spacing.md },
+    calibrationWrap: { marginBottom: spacing.md },
     actionCluster: { gap: spacing.sm, marginBottom: spacing.md },
     ctaWrap: { marginBottom: spacing.md },
     ctaStackWide: { maxWidth: 480, width: '100%' },
@@ -956,6 +1278,8 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
     },
     emptyStateTitle: { ...typography.headline, fontWeight: '600', color: theme.textPrimary, marginBottom: spacing.xs },
     emptyStateActions: { marginTop: spacing.md, gap: spacing.sm },
+    emptyStateActionsWide: { flexDirection: 'row', alignItems: 'center', maxWidth: 520, width: '100%' },
+    emptyStateBtnSlot: { flex: 1 },
     emptyText: { ...typography.callout, fontWeight: '400', color: theme.textSecondary, lineHeight: 20 },
     historyCard: { marginBottom: spacing.sm },
     historyRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },

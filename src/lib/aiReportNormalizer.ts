@@ -118,6 +118,53 @@ const toFiniteNumber = (value: unknown, fallback: number): number => {
   return fallback;
 };
 
+/**
+ * 将输入宽松解析为有限数字；无法解析时返回 null。
+ */
+const toFiniteNumberOrNull = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+};
+
+/**
+ * 范围校验后的整数取值：不在 [min, max] 内或非有限数字时返回 undefined。
+ */
+const pickRangedInt = (
+  value: unknown,
+  min: number,
+  max: number,
+): number | undefined => {
+  const numeric = toFiniteNumberOrNull(value);
+  if (numeric === null) return undefined;
+  const rounded = Math.round(numeric);
+  if (!Number.isFinite(rounded)) return undefined;
+  if (rounded < min || rounded > max) return undefined;
+  return rounded;
+};
+
+/**
+ * 范围校验后的小数取值（按指定小数位四舍五入）：不在 [min, max] 内时返回 undefined。
+ */
+const pickRangedDecimal = (
+  value: unknown,
+  min: number,
+  max: number,
+  decimals: number,
+): number | undefined => {
+  const numeric = toFiniteNumberOrNull(value);
+  if (numeric === null) return undefined;
+  if (numeric < min || numeric > max) return undefined;
+  const factor = 10 ** decimals;
+  const rounded = Math.round(numeric * factor) / factor;
+  if (!Number.isFinite(rounded)) return undefined;
+  if (rounded < min || rounded > max) return undefined;
+  return rounded;
+};
+
 const toStringArray = (value: unknown): string[] => {
   if (typeof value === 'string') {
     const cleaned = stripAccidentalMarkdown(value);
@@ -372,6 +419,22 @@ export const normalizeDailyStrengthAnalysis = (
 
 export type WeeklyDeloadLevel = 'none' | 'local_reduce' | 'reactive_deload';
 
+export interface NormalizedNutritionCalibrationTargets {
+  calorieTarget?: number;
+  proteinTarget?: number;
+  fatTarget?: number;
+  carbTarget?: number;
+  trainingDayCalorieBoostPct?: number;
+}
+
+export interface NormalizedNutritionCalibration {
+  needed: boolean;
+  confidence: 'high' | 'medium' | 'low';
+  reasoning: string;
+  summaryDeltaText?: string;
+  proposedTargets?: NormalizedNutritionCalibrationTargets;
+}
+
 export interface NormalizedWeeklyReview {
   schemaVersion: 1 | 2;
   weekSummary: string;
@@ -391,6 +454,7 @@ export interface NormalizedWeeklyReview {
     reasoning: string;
     prescription?: string;
   };
+  nutritionCalibration?: NormalizedNutritionCalibration;
   nextWeekFocus: string;
 }
 
@@ -401,10 +465,67 @@ const WEEKLY_DELOAD_LEVELS = [
   'local_reduce',
   'reactive_deload',
 ] as const;
+const NUTRITION_CALIBRATION_CONFIDENCES = ['high', 'medium', 'low'] as const;
 
 /* -------------------------------------------------------------------------- */
 /*                                周报归一化                                   */
 /* -------------------------------------------------------------------------- */
+
+const normalizeNutritionCalibration = (
+  raw: unknown,
+): NormalizedNutritionCalibration | undefined => {
+  if (!isRecord(raw)) return undefined;
+
+  const needed = toBoolean(raw.needed);
+  const confidence = pickEnum(
+    raw.confidence,
+    NUTRITION_CALIBRATION_CONFIDENCES,
+    'low',
+  );
+  const reasoning = stripAccidentalMarkdown(raw.reasoning);
+  const summaryDeltaText = stripAccidentalMarkdown(raw.summaryDeltaText);
+
+  const proposedTargets: NormalizedNutritionCalibrationTargets = {};
+
+  if (isRecord(raw.proposedTargets)) {
+    const targetsRaw = raw.proposedTargets;
+
+    const calorieTarget = pickRangedInt(targetsRaw.calorieTarget, 800, 8000);
+    if (calorieTarget !== undefined) proposedTargets.calorieTarget = calorieTarget;
+
+    const proteinTarget = pickRangedInt(targetsRaw.proteinTarget, 40, 400);
+    if (proteinTarget !== undefined) proposedTargets.proteinTarget = proteinTarget;
+
+    const fatTarget = pickRangedInt(targetsRaw.fatTarget, 20, 250);
+    if (fatTarget !== undefined) proposedTargets.fatTarget = fatTarget;
+
+    const carbTarget = pickRangedInt(targetsRaw.carbTarget, 0, 1000);
+    if (carbTarget !== undefined) proposedTargets.carbTarget = carbTarget;
+
+    const trainingDayCalorieBoostPct = pickRangedDecimal(
+      targetsRaw.trainingDayCalorieBoostPct,
+      0,
+      0.3,
+      2,
+    );
+    if (trainingDayCalorieBoostPct !== undefined) {
+      proposedTargets.trainingDayCalorieBoostPct = trainingDayCalorieBoostPct;
+    }
+  }
+
+  const hasProposedTargets = Object.keys(proposedTargets).length > 0;
+
+  // 仅当 reasoning 非空或存在有效 proposedTargets 时才挂载
+  if (!reasoning && !hasProposedTargets) return undefined;
+
+  return {
+    needed,
+    confidence,
+    reasoning,
+    ...(summaryDeltaText ? { summaryDeltaText } : {}),
+    ...(hasProposedTargets ? { proposedTargets } : {}),
+  };
+};
 
 export const normalizeWeeklyReview = (
   raw: unknown,
@@ -471,6 +592,10 @@ export const normalizeWeeklyReview = (
     ...(prescription ? { prescription } : {}),
   };
 
+  const nutritionCalibration = normalizeNutritionCalibration(
+    obj.nutritionCalibration,
+  );
+
   const nextWeekFocus = stripAccidentalMarkdown(obj.nextWeekFocus);
 
   const schemaVersion: 1 | 2 =
@@ -493,6 +618,7 @@ export const normalizeWeeklyReview = (
     fatigueSigns,
     suggestions,
     deloadRecommendation,
+    ...(nutritionCalibration ? { nutritionCalibration } : {}),
     nextWeekFocus,
   };
 };

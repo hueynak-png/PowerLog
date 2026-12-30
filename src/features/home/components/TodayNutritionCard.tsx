@@ -24,18 +24,31 @@ import { getFoodStep } from '@/src/data/foodDatabase';
 import type { FoodItem } from '@/src/data/foodDatabase';
 import type { PowerLogDatabase } from '@/src/db/types';
 import type {
+  NutritionDayType,
   NutritionEntry,
   NutritionFoodLogItem,
   NutritionPreset,
   Profile,
 } from '@/src/domain/types';
+import {
+  DynamicNutritionPanel,
+  getDayTypeBadgeMeta,
+} from '@/src/features/home/components/DynamicNutritionPanel';
 import { FoodPickerSheet } from '@/src/features/home/components/FoodPickerSheet';
 import { NutritionTargetSheet } from '@/src/features/home/components/NutritionTargetSheet';
 import {
   isAIConfigured,
+  requestNutritionCoach,
   requestNutritionParse,
   requestNutritionTags,
+  type NutritionCoachData,
 } from '@/src/services/aiService';
+import type { AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
+import {
+  buildWeeklyTrainingNutritionContext,
+  type WeeklyTrainingNutritionContext,
+} from '@/src/lib/nutritionContext';
+import { resolveDynamicNutritionPlan } from '@/src/lib/nutritionDynamicEngine';
 import {
   triggerHapticSelection,
   triggerHapticSuccess,
@@ -88,6 +101,8 @@ export interface TodayNutritionCardProps {
   recentEntries: NutritionEntry[];
   profile: Profile | null;
   latestBodyweightKg?: number | null;
+  weeklyTrainingContext?: WeeklyTrainingNutritionContext | null;
+  adaptiveTdee?: AdaptiveTdeeResult | null;
   isZh: boolean;
   onEntrySaved: (entry: NutritionEntry) => void;
   onProfileUpdated: (profile: Profile) => void;
@@ -221,6 +236,8 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   recentEntries,
   profile,
   latestBodyweightKg,
+  weeklyTrainingContext,
+  adaptiveTdee,
   isZh,
   onEntrySaved,
   onProfileUpdated,
@@ -240,6 +257,15 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   const [aiTags, setAiTags] = useState<string[]>(() =>
     initialEntry?.aiTags ? [...initialEntry.aiTags] : [],
   );
+  const [dayTypeOverride, setDayTypeOverride] = useState<NutritionDayType | undefined>(
+    () => initialEntry?.dayTypeOverride,
+  );
+  const [isPartialLog, setIsPartialLog] = useState<boolean>(() =>
+    Boolean(initialEntry?.isPartialLog),
+  );
+  const [coachLoading, setCoachLoading] = useState(false);
+  const [coachError, setCoachError] = useState<string | null>(null);
+  const [coachData, setCoachData] = useState<NutritionCoachData | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -318,6 +344,12 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     setSelectedTags(initialEntry?.statusTags ? normalizeStatusTags(initialEntry.statusTags) : []);
     setNutritionNotes(initialEntry?.notes ?? '');
     setAiTags(initialEntry?.aiTags ? [...initialEntry.aiTags] : []);
+    setDayTypeOverride(initialEntry?.dayTypeOverride);
+    setIsPartialLog(Boolean(initialEntry?.isPartialLog));
+    if (dateChanged) {
+      setCoachData(null);
+      setCoachError(null);
+    }
     setIsDirty(false);
     setSaveError(null);
     setJustSaved(false);
@@ -377,32 +409,79 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
 
   const totals = useMemo(() => calculateFoodTotals(foodItems), [foodItems]);
 
+  const insightEntries = useMemo(() => {
+    if (!initialEntry) return recentEntries;
+    const exists = recentEntries.some((entry) => entry.id === initialEntry.id);
+    return exists ? recentEntries : [initialEntry, ...recentEntries];
+  }, [initialEntry, recentEntries]);
+
+  const effectiveWeeklyContext = useMemo<WeeklyTrainingNutritionContext>(() => {
+    const baseContext =
+      weeklyTrainingContext ??
+      buildWeeklyTrainingNutritionContext(
+        todayDate,
+        [{ date: todayDate, hasExplicitRestDay: false, manualOverride: dayTypeOverride }],
+        profile?.preferredTrainingDaysPerWeek ?? 4,
+      );
+
+    const existingToday = baseContext.days[todayDate];
+    if (!existingToday) {
+      return baseContext;
+    }
+
+    const nextEffectiveDayType = dayTypeOverride ?? existingToday.autoDayType;
+    const nextReasonCode = dayTypeOverride ? 'manual_override' : existingToday.reasonCode;
+    if (
+      existingToday.effectiveDayType === nextEffectiveDayType &&
+      existingToday.reasonCode === nextReasonCode
+    ) {
+      return baseContext;
+    }
+
+    return {
+      ...baseContext,
+      days: {
+        ...baseContext.days,
+        [todayDate]: {
+          ...existingToday,
+          effectiveDayType: nextEffectiveDayType,
+          reasonCode: nextReasonCode,
+        },
+      },
+    };
+  }, [dayTypeOverride, profile?.preferredTrainingDaysPerWeek, todayDate, weeklyTrainingContext]);
+
+  const dynamicPlan = useMemo(
+    () =>
+      resolveDynamicNutritionPlan({
+        date: todayDate,
+        profile,
+        latestBodyweightKg,
+        weeklyTrainingContext: effectiveWeeklyContext,
+        weekNutritionEntries: insightEntries,
+        todayActualCalories: totals.calories,
+      }),
+    [effectiveWeeklyContext, insightEntries, latestBodyweightKg, profile, todayDate, totals.calories],
+  );
+
+  const dayTypeBadge = useMemo(
+    () => getDayTypeBadgeMeta(dynamicPlan.dayType, dynamicPlan.cyclingMode, isZh),
+    [dynamicPlan.cyclingMode, dynamicPlan.dayType, isZh],
+  );
+
   const targets = useMemo(
-    () => resolveNutritionTargets(profile, latestBodyweightKg),
-    [profile, latestBodyweightKg],
+    () => ({
+      ...resolveNutritionTargets(profile, latestBodyweightKg),
+      proteinTarget: dynamicPlan.effectiveTargets.protein,
+      calorieTarget: dynamicPlan.effectiveTargets.calories,
+    }),
+    [dynamicPlan.effectiveTargets.calories, dynamicPlan.effectiveTargets.protein, latestBodyweightKg, profile],
   );
 
   const proteinRatio =
     targets.proteinTarget > 0 ? totals.protein / targets.proteinTarget : 0;
   const proteinHit = proteinRatio >= 1;
   const proteinPct = Math.round(proteinRatio * 100);
-  const proteinRemaining = Math.max(0, targets.proteinTarget - totals.protein);
-
-  const calorieRatio =
-    targets.calorieTarget > 0 ? totals.calories / targets.calorieTarget : 0;
-  const caloriePct = Math.round(calorieRatio * 100);
-  const calorieOverLimit = calorieRatio > 1.1;
-
-  const proteinPerKg = useMemo(
-    () => calculateProteinPerKg(totals.protein, latestBodyweightKg),
-    [totals.protein, latestBodyweightKg],
-  );
-
-  const insightEntries = useMemo(() => {
-    if (!initialEntry) return recentEntries;
-    const exists = recentEntries.some((entry) => entry.id === initialEntry.id);
-    return exists ? recentEntries : [initialEntry, ...recentEntries];
-  }, [initialEntry, recentEntries]);
 
   const insights = useMemo(
     () => computeNutritionInsights(insightEntries, todayDate),
@@ -411,9 +490,6 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
 
   const recentFoods = useMemo(() => extractRecentFoods(insightEntries, 12), [insightEntries]);
 
-  const proteinBarWidth = `${Math.min(100, Math.max(0, proteinRatio * 100))}%` as `${number}%`;
-  const calorieBarWidth = `${Math.min(100, Math.max(0, calorieRatio * 100))}%` as `${number}%`;
-
   const canRequestAi =
     isAIConfigured() && (foodItems.length > 0 || nutritionNotes.trim().length > 0);
 
@@ -421,6 +497,8 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     if (totals.calories > 0 || totals.protein > 0) {
       return `${totals.calories} kcal · ${t('home.protein')} ${totals.protein}/${
         targets.proteinTarget
+      }g · C ${totals.carbs}/${dynamicPlan.effectiveTargets.carbs} · F ${totals.fat}/${
+        dynamicPlan.effectiveTargets.fat
       }g`;
     }
 
@@ -432,7 +510,18 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     }
 
     return t('home.nutritionEmptySummary');
-  }, [isZh, selectedTags, t, targets.proteinTarget, totals.calories, totals.protein]);
+  }, [
+    dynamicPlan.effectiveTargets.carbs,
+    dynamicPlan.effectiveTargets.fat,
+    isZh,
+    selectedTags,
+    t,
+    targets.proteinTarget,
+    totals.calories,
+    totals.carbs,
+    totals.fat,
+    totals.protein,
+  ]);
 
   const statusBadge = useMemo(() => {
     if (isDirty) {
@@ -950,10 +1039,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   );
 
   const handleSaveTargets = useCallback(
-    async (nextTargets: {
-      proteinTargetGrams?: number;
-      calorieTarget?: number;
-    }) => {
+    async (nextTargets: Partial<Profile>) => {
       if (!db) {
         throw new Error('Database unavailable');
       }
@@ -962,6 +1048,169 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     },
     [db, onProfileUpdated],
   );
+
+  const handleCycleDayTypeOverride = useCallback(() => {
+    triggerHapticSelection();
+    const sequence: Array<NutritionDayType | undefined> =
+      dynamicPlan.cyclingMode === 'intensity_tiered'
+        ? [undefined, 'training', 'heavy', 'rest']
+        : [undefined, 'training', 'rest'];
+    setDayTypeOverride((prev) => {
+      const idx = sequence.indexOf(prev);
+      return sequence[(idx + 1) % sequence.length];
+    });
+    markDirty();
+  }, [dynamicPlan.cyclingMode, markDirty]);
+
+  const handleTogglePartialLog = useCallback(() => {
+    triggerHapticSelection();
+    setIsPartialLog((prev) => !prev);
+    markDirty();
+  }, [markDirty]);
+
+  const handleRequestCoach = useCallback(
+    async (bypassCache = false) => {
+      if (coachLoading) return;
+      if (!isAIConfigured()) {
+        setCoachError(
+          isZh
+            ? 'AI 服务尚未配置，请先在设置中完成连接。'
+            : 'AI service is not configured yet.',
+        );
+        return;
+      }
+
+      triggerHapticSelection();
+      setCoachLoading(true);
+      setCoachError(null);
+
+      try {
+        const todayCtx = effectiveWeeklyContext.days[todayDate];
+        const recentDays = insightEntries
+          .filter((entry) => entry.date <= todayDate)
+          .slice(0, 7)
+          .map((entry) => {
+            const m = calculateFoodTotals(entry.foodItems ?? []);
+            const cal =
+              typeof entry.totalCalories === 'number' && entry.totalCalories > 0
+                ? entry.totalCalories
+                : m.calories;
+            const pro =
+              typeof entry.totalProtein === 'number' && entry.totalProtein > 0
+                ? entry.totalProtein
+                : m.protein;
+            const carb =
+              typeof entry.totalCarbs === 'number' && entry.totalCarbs > 0
+                ? entry.totalCarbs
+                : m.carbs;
+            const fat =
+              typeof entry.totalFat === 'number' && entry.totalFat > 0
+                ? entry.totalFat
+                : m.fat;
+            return {
+              date: entry.date,
+              calories: cal,
+              protein: pro,
+              carbs: carb,
+              fat,
+              dayType:
+                entry.dayTypeOverride ??
+                effectiveWeeklyContext.days[entry.date]?.effectiveDayType,
+              statusTags: (entry.statusTags ?? []).map((tag) =>
+                getStatusTagLabel(tag, isZh),
+              ),
+              isPartialLog: Boolean(entry.isPartialLog),
+            };
+          });
+
+        const res = await requestNutritionCoach(
+          {
+            date: todayDate,
+            locale: isZh ? 'zh-CN' : 'en',
+            goal: dynamicPlan.goal,
+            dayType: dynamicPlan.dayType,
+            cyclingMode: dynamicPlan.cyclingMode,
+            rolloverMode: dynamicPlan.rolloverMode,
+            bodyweightKg:
+              latestBodyweightKg != null && latestBodyweightKg > 0
+                ? latestBodyweightKg
+                : undefined,
+            todayTotals: totals,
+            todayTargets: {
+              calories: dynamicPlan.effectiveTargets.calories,
+              protein: dynamicPlan.effectiveTargets.protein,
+              carbs: dynamicPlan.effectiveTargets.carbs,
+              fat: dynamicPlan.effectiveTargets.fat,
+              fatFloor: dynamicPlan.effectiveTargets.fatFloor,
+              fatSoftCap: dynamicPlan.effectiveTargets.fatSoftCap,
+            },
+            breakdown: {
+              baseAvgCalories: dynamicPlan.breakdown.baseAvgCalories,
+              dayTypeDeltaKcal: dynamicPlan.breakdown.dayTypeDeltaKcal,
+              rolloverDeltaKcal: dynamicPlan.breakdown.rolloverDeltaKcal,
+              priorCumulativeDeviationKcal:
+                dynamicPlan.breakdown.priorCumulativeDeviationKcal,
+              guardrailsTriggered: dynamicPlan.breakdown.guardrailsTriggered,
+            },
+            weeklyBudget: {
+              weeklyBudgetCalories: dynamicPlan.weeklyBudget.weeklyBudgetCalories,
+              weeklyConsumedCalories: dynamicPlan.weeklyBudget.weeklyConsumedCalories,
+              weeklyRemainingCalories: dynamicPlan.weeklyBudget.weeklyRemainingCalories,
+            },
+            todayTrainingSummary: todayCtx
+              ? {
+                  programDayTitle: todayCtx.programDayTitle,
+                  hasCompletedWorkout: todayCtx.hasCompletedWorkout,
+                  hasActiveWorkout: todayCtx.hasActiveWorkout,
+                  completedVolume: todayCtx.completedVolume,
+                  isDeloadWeek: effectiveWeeklyContext.isDeloadWeek,
+                }
+              : undefined,
+            recentDays,
+            adaptiveTdee: adaptiveTdee
+              ? {
+                  confidence: adaptiveTdee.confidence,
+                  estimatedTdee: adaptiveTdee.estimatedTdee,
+                  weeklyWeightChangePct: adaptiveTdee.weeklyWeightChangePct,
+                  targetWeeklyWeightRatePct: adaptiveTdee.targetWeeklyWeightRatePct,
+                }
+              : undefined,
+          },
+          { bypassCache },
+        );
+
+        if (!isMountedRef.current) return;
+        setCoachData(res.data);
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setCoachError(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? 'AI 营养教练暂不可用，请稍后重试。'
+              : 'AI nutrition coach is unavailable right now.',
+        );
+      } finally {
+        if (isMountedRef.current) setCoachLoading(false);
+      }
+    },
+    [
+      adaptiveTdee,
+      coachLoading,
+      dynamicPlan,
+      effectiveWeeklyContext,
+      insightEntries,
+      isZh,
+      latestBodyweightKg,
+      todayDate,
+      totals,
+    ],
+  );
+
+  const handleDismissCoach = useCallback(() => {
+    setCoachData(null);
+    setCoachError(null);
+  }, []);
 
   /* ------------------------------- AI tags ------------------------------- */
 
@@ -1111,6 +1360,12 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
         totalCarbs: totals.carbs,
         totalFat: totals.fat,
         aiTags,
+        dayTypeOverride,
+        isPartialLog,
+        resolvedCalorieTarget: dynamicPlan.effectiveTargets.calories,
+        resolvedProteinTarget: dynamicPlan.effectiveTargets.protein,
+        resolvedCarbTarget: dynamicPlan.effectiveTargets.carbs,
+        resolvedFatTarget: dynamicPlan.effectiveTargets.fat,
       });
 
       lastSyncKeyRef.current = `${todayDate}:${saved.id}:${
@@ -1155,8 +1410,14 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   }, [
     aiTags,
     analyzeSavedEntryInBackground,
+    dayTypeOverride,
     db,
+    dynamicPlan.effectiveTargets.calories,
+    dynamicPlan.effectiveTargets.carbs,
+    dynamicPlan.effectiveTargets.fat,
+    dynamicPlan.effectiveTargets.protein,
     foodItems,
+    isPartialLog,
     isSaving,
     isZh,
     nutritionNotes,
@@ -1224,6 +1485,30 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
               <Text style={styles.titleText} numberOfLines={1}>
                 {t('home.todaysNutrition')}
               </Text>
+              <View
+                style={[
+                  styles.weightBadge,
+                  dayTypeBadge.tone === 'primary'
+                    ? { backgroundColor: theme.primarySoft, borderColor: theme.primaryBorder }
+                    : dayTypeBadge.tone === 'success'
+                      ? { backgroundColor: theme.successSoft, borderColor: theme.successBorder }
+                      : null,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.weightBadgeText,
+                    dayTypeBadge.tone === 'primary'
+                      ? { color: theme.primary }
+                      : dayTypeBadge.tone === 'success'
+                        ? { color: theme.success }
+                        : null,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {dayTypeBadge.label}
+                </Text>
+              </View>
               {latestBodyweightKg != null && latestBodyweightKg > 0 ? (
                 <View style={styles.weightBadge}>
                   <Text style={styles.weightBadgeText} numberOfLines={1}>
@@ -1292,166 +1577,30 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
           closeDuration={MOTION_DURATION.accordionClose}
           contentStyle={styles.expandedBody}
         >
-          {/* A. Daily targets progress well */}
+          {/* A. Daily targets progress (dynamic four-macro + training coupling) */}
           <View style={styles.well}>
-            <View style={styles.wellHeader}>
-              <Text style={styles.eyebrow} numberOfLines={1}>
-                {isZh ? '今日目标进度' : 'Daily Targets'}
-              </Text>
-              <Pressable
-                onPress={() => {
-                  triggerHapticSelection();
-                  setShowTargetSheet(true);
-                }}
-                style={({ pressed }) => [
-                  styles.targetsButton,
-                  pressed && styles.pressed,
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  isZh ? '编辑每日营养目标' : 'Edit daily nutrition targets'
-                }
-              >
-                <Text style={styles.targetsButtonText} numberOfLines={1}>
-                  {isZh ? '目标' : 'Targets'}
-                </Text>
-              </Pressable>
-            </View>
+            <Text style={styles.eyebrow} numberOfLines={1}>
+              {isZh ? '今日目标进度' : 'Daily Targets'}
+            </Text>
 
-            {/* Protein progress */}
-            <View style={styles.progressSection}>
-              <View style={styles.progressLabelRow}>
-                <View style={styles.progressLabelLeft}>
-                  <Text
-                    style={styles.progressLabel}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.8}
-                  >
-                    {isZh ? '蛋白质' : 'Protein'} {totals.protein} /{' '}
-                    {targets.proteinTarget}g
-                  </Text>
-                  {proteinPerKg !== null ? (
-                    <View style={styles.perKgBadge}>
-                      <Text style={styles.perKgBadgeText} numberOfLines={1}>
-                        {proteinPerKg} g/kg
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                <Text
-                  style={[
-                    styles.progressStatus,
-                    proteinHit
-                      ? styles.progressStatusHit
-                      : styles.progressStatusRemaining,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {proteinHit
-                    ? isZh
-                      ? '已达标 ✓'
-                      : 'Goal met ✓'
-                    : isZh
-                      ? `还差 ${proteinRemaining}g`
-                      : `${proteinRemaining}g to go`}
-                </Text>
-              </View>
-
-              <View style={styles.trackProtein}>
-                <View
-                  style={[
-                    styles.fill,
-                    fillTransitionStyle,
-                    {
-                      width: proteinBarWidth,
-                      backgroundColor: proteinHit
-                        ? theme.success
-                        : theme.primary,
-                    },
-                  ]}
-                />
-              </View>
-            </View>
-
-            {/* Calories progress */}
-            <View style={styles.progressSection}>
-              <View style={styles.progressLabelRow}>
-                <Text
-                  style={styles.progressLabel}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.8}
-                >
-                  {isZh ? '热量' : 'Calories'} {totals.calories} /{' '}
-                  {targets.calorieTarget} kcal
-                </Text>
-                <Text style={styles.progressStatus} numberOfLines={1}>
-                  {caloriePct}%
-                </Text>
-              </View>
-
-              <View style={styles.trackCalorie}>
-                <View
-                  style={[
-                    styles.fill,
-                    fillTransitionStyle,
-                    {
-                      width: calorieBarWidth,
-                      backgroundColor: calorieOverLimit
-                        ? theme.warning
-                        : theme.coach,
-                    },
-                  ]}
-                />
-              </View>
-            </View>
-
-            {/* Macro mini cards */}
-            <View style={styles.macroRow}>
-              <View style={styles.macroCard}>
-                <Text style={styles.macroLabel} numberOfLines={1}>
-                  {isZh ? '蛋白质' : 'Protein'}
-                </Text>
-                <Text
-                  style={[styles.macroValue, { color: theme.primary }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                >
-                  {totals.protein}g
-                </Text>
-              </View>
-
-              <View style={styles.macroCard}>
-                <Text style={styles.macroLabel} numberOfLines={1}>
-                  {isZh ? '碳水' : 'Carbs'}
-                </Text>
-                <Text
-                  style={[styles.macroValue, { color: theme.warning }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                >
-                  {totals.carbs}g
-                </Text>
-              </View>
-
-              <View style={styles.macroCard}>
-                <Text style={styles.macroLabel} numberOfLines={1}>
-                  {isZh ? '脂肪' : 'Fat'}
-                </Text>
-                <Text
-                  style={[styles.macroValue, { color: theme.accent }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                >
-                  {totals.fat}g
-                </Text>
-              </View>
-            </View>
+            <DynamicNutritionPanel
+              isZh={isZh}
+              totals={totals}
+              dynamicPlan={dynamicPlan}
+              latestBodyweightKg={latestBodyweightKg}
+              isPartialLog={isPartialLog}
+              onCycleDayTypeOverride={handleCycleDayTypeOverride}
+              onTogglePartialLog={handleTogglePartialLog}
+              onOpenTargetSheet={() => {
+                triggerHapticSelection();
+                setShowTargetSheet(true);
+              }}
+              coachLoading={coachLoading}
+              coachError={coachError}
+              coachData={coachData}
+              onRequestCoach={handleRequestCoach}
+              onDismissCoach={handleDismissCoach}
+            />
 
             {insights.loggedDaysLast7 > 0 ? (
               <Text style={styles.insightLine} numberOfLines={2}>
@@ -2221,6 +2370,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
         isZh={isZh}
         profile={profile}
         latestBodyweightKg={latestBodyweightKg}
+        weeklyTrainingContext={effectiveWeeklyContext}
         onSaveTargets={handleSaveTargets}
         onClose={() => setShowTargetSheet(false)}
       />

@@ -7,6 +7,8 @@ import { buildDailyStrengthAnalysisPrompt } from '../prompts/dailyStrengthAnalys
 import { buildSessionSummaryPrompt } from '../prompts/sessionSummary';
 import { buildWorkoutSuggestionPrompt, buildNutritionTagsPrompt } from '../prompts/workoutSuggestion';
 import { buildNutritionParsePrompt } from '../prompts/nutritionParse';
+import { buildNutritionCoachPrompt } from '../prompts/nutritionCoach';
+import type { NutritionCoachPromptInput } from '../prompts/nutritionCoach';
 import { buildWeeklyReviewPrompt } from '../prompts/weeklyReview';
 import { buildPlanGenerationPrompt } from '../prompts/planGeneration';
 import { buildPlanParsePrompt } from '../prompts/planParse';
@@ -17,6 +19,7 @@ import {
   DEFAULT_GEMINI_FLASH_MODEL,
   DEFAULT_GEMINI_PRO_MODEL,
 } from '../services/gemini';
+import type { ChatMessage } from '../services/gemini';
 
 const createFlashProvider = (apiKey: string, env: Env) =>
   createGeminiProvider(apiKey, {
@@ -138,6 +141,21 @@ const dailyStrengthAnalysisSchema = z.object({
     stress: z.string().optional(),
     painNotes: z.string().optional(),
   }).optional(),
+  recentNutrition: z.object({
+    todayDayType: z.string().max(30).optional(),
+    todayCalories: z.number().optional(),
+    todayCalorieTarget: z.number().optional(),
+    todayProtein: z.number().optional(),
+    todayProteinTarget: z.number().optional(),
+    todayCarbs: z.number().optional(),
+    todayCarbTarget: z.number().optional(),
+    todayFat: z.number().optional(),
+    todayFatTarget: z.number().optional(),
+    todayFatFloor: z.number().optional(),
+    avg3dCalorieDelta: z.number().optional(),
+    lowFatDaysLast3: z.number().optional(),
+    recentTags: z.array(z.string().max(50)).max(20).optional(),
+  }).optional(),
   athleteContext: z.string().max(4000).optional(),
 });
 
@@ -245,6 +263,67 @@ const nutritionParseSchema = z.object({
   { message: 'Either text or imageBase64 is required' },
 );
 
+const nutritionCoachSchema = z.object({
+  date: z.string().min(1).max(30),
+  locale: z.string().max(20).optional(),
+  goal: z.enum(['cut', 'recomp', 'maintain', 'bulk']),
+  dayType: z.enum(['rest', 'training', 'heavy']),
+  cyclingMode: z.enum(['flat', 'training_rest', 'intensity_tiered']),
+  rolloverMode: z.enum(['off', 'gentle_weekly']),
+  bodyweightKg: z.number().min(20).max(400).optional(),
+  todayTotals: z.object({
+    calories: z.number().min(0).max(30000),
+    protein: z.number().min(0).max(1500),
+    carbs: z.number().min(0).max(4000),
+    fat: z.number().min(0).max(1500),
+  }),
+  todayTargets: z.object({
+    calories: z.number().min(0).max(30000),
+    protein: z.number().min(0).max(1500),
+    carbs: z.number().min(0).max(4000),
+    fat: z.number().min(0).max(1500),
+    fatFloor: z.number().min(0).max(1500),
+    fatSoftCap: z.number().min(0).max(1500),
+  }),
+  breakdown: z.object({
+    baseAvgCalories: z.number(),
+    dayTypeDeltaKcal: z.number(),
+    rolloverDeltaKcal: z.number(),
+    priorCumulativeDeviationKcal: z.number(),
+    guardrailsTriggered: z.array(z.string().max(80)).max(20),
+  }),
+  weeklyBudget: z.object({
+    weeklyBudgetCalories: z.number(),
+    weeklyConsumedCalories: z.number(),
+    weeklyRemainingCalories: z.number(),
+  }),
+  todayTrainingSummary: z.object({
+    programDayTitle: z.string().max(160).optional(),
+    hasCompletedWorkout: z.boolean().optional(),
+    hasActiveWorkout: z.boolean().optional(),
+    completedVolume: z.number().min(0).max(1_000_000).optional(),
+    isDeloadWeek: z.boolean().optional(),
+  }).optional(),
+  recentDays: z.array(z.object({
+    date: z.string().min(1).max(30),
+    calories: z.number().min(0).max(30000),
+    protein: z.number().min(0).max(1500),
+    carbs: z.number().min(0).max(4000),
+    fat: z.number().min(0).max(1500),
+    dayType: z.string().max(30).optional(),
+    statusTags: z.array(z.string().max(50)).max(20).optional(),
+    isPartialLog: z.boolean().optional(),
+  })).max(14).optional(),
+  adaptiveTdee: z.object({
+    confidence: z.string().max(40),
+    estimatedTdee: z.number().nullable().optional(),
+    weeklyWeightChangePct: z.number().nullable().optional(),
+    targetWeeklyWeightRatePct: z.number().nullable().optional(),
+  }).optional(),
+  userQuestion: z.string().max(300).optional(),
+  athleteContext: z.string().max(4000).optional(),
+});
+
 const weeklyReviewSchema = z.object({
   sessions: z.array(z.object({
     date: z.string(),
@@ -273,10 +352,35 @@ const weeklyReviewSchema = z.object({
     totalCarbs: z.number().min(0).max(3000).optional(),
     totalFat: z.number().min(0).max(1000).optional(),
     statusTags: z.array(z.string().max(50)).max(20).optional(),
+    dayType: z.enum(['rest', 'training', 'heavy']).optional(),
+    isPartialLog: z.boolean().optional(),
   })).max(31).optional(),
   nutritionTargets: z.object({
     proteinTarget: z.number().min(20).max(500).optional(),
     calorieTarget: z.number().min(500).max(10000).optional(),
+    fatTarget: z.number().min(0).max(1000).optional(),
+    fatFloor: z.number().min(0).max(1000).optional(),
+    carbTarget: z.number().min(0).max(3000).optional(),
+    goal: z.string().max(40).optional(),
+    cyclingMode: z.string().max(40).optional(),
+    rolloverMode: z.string().max(40).optional(),
+    trainingDayCalories: z.number().min(0).max(20000).optional(),
+    restDayCalories: z.number().min(0).max(20000).optional(),
+    weeklyBudgetCalories: z.number().min(0).max(100000).optional(),
+  }).optional(),
+  adaptiveTdeeSummary: z.object({
+    confidence: z.string().max(40),
+    estimatedTdee: z.number().nullable().optional(),
+    currentBaseCalorieTarget: z.number().optional(),
+    recommendedCalorieTarget: z.number().nullable().optional(),
+    recommendedDeltaKcal: z.number().optional(),
+    avgValidDailyCalories: z.number().nullable().optional(),
+    completeNutritionDays: z.number().optional(),
+    weightDaysCount: z.number().optional(),
+    weeklyWeightChangeKg: z.number().nullable().optional(),
+    weeklyWeightChangePct: z.number().nullable().optional(),
+    targetWeeklyWeightRatePct: z.number().nullable().optional(),
+    reasonCode: z.string().max(60).optional(),
   }).optional(),
   muscleGroupSets: z.array(z.object({
     muscle: z.string().max(60),
@@ -356,6 +460,19 @@ const VALID_NUTRITION_TAGS = [
   'irregular',
 ] as const;
 
+const VALID_MEAL_TYPES = [
+  'breakfast',
+  'lunch',
+  'dinner',
+  'snack',
+  'pre_workout',
+  'post_workout',
+] as const;
+
+const VALID_ITEM_CONFIDENCE = ['high', 'medium', 'low'] as const;
+
+const MAX_ITEM_GRAMS = 5000;
+
 const sanitizeNutritionParseResponse = (content: unknown) => {
   const round1 = (n: number) => Math.round(n * 10) / 10;
   const toClampedMacro = (v: unknown, max: number): number => {
@@ -363,6 +480,28 @@ const sanitizeNutritionParseResponse = (content: unknown) => {
     const n = typeof v === 'number' ? v : Number(v);
     if (!Number.isFinite(n) || n < 0) return 0;
     return Math.min(max, n);
+  };
+
+  const toOptionalMealType = (v: unknown): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const normalized = v.trim().toLowerCase();
+    if (!normalized) return undefined;
+    return (VALID_MEAL_TYPES as readonly string[]).includes(normalized) ? normalized : undefined;
+  };
+
+  const toOptionalConfidence = (v: unknown): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const normalized = v.trim().toLowerCase();
+    if (!normalized) return undefined;
+    return (VALID_ITEM_CONFIDENCE as readonly string[]).includes(normalized) ? normalized : undefined;
+  };
+
+  const toOptionalGrams = (v: unknown): number | undefined => {
+    if (v == null || v === '') return undefined;
+    const n = typeof v === 'number' ? v : Number(v);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    const rounded = round1(Math.min(MAX_ITEM_GRAMS, n));
+    return rounded > 0 ? rounded : undefined;
   };
 
   const obj = (content && typeof content === 'object' ? content : {}) as Record<string, unknown>;
@@ -406,7 +545,7 @@ const sanitizeNutritionParseResponse = (content: unknown) => {
           ? Math.min(5000, Math.round(rawCalories))
           : Math.min(5000, Math.round(unitProtein * 4 + unitCarbs * 4 + unitFat * 9));
 
-      return [{
+      const item: Record<string, unknown> = {
         nameZh: zh,
         nameEn: en,
         serving,
@@ -415,7 +554,18 @@ const sanitizeNutritionParseResponse = (content: unknown) => {
         unitProtein,
         unitCarbs,
         unitFat,
-      }];
+      };
+
+      const mealType = toOptionalMealType(r.mealType);
+      if (mealType) item.mealType = mealType;
+
+      const grams = toOptionalGrams(r.grams);
+      if (grams !== undefined) item.grams = grams;
+
+      const confidence = toOptionalConfidence(r.confidence);
+      if (confidence) item.confidence = confidence;
+
+      return [item];
     })
     .slice(0, 12);
 
@@ -430,6 +580,97 @@ const sanitizeNutritionParseResponse = (content: unknown) => {
   }
 
   return { items, suggestedTags };
+};
+
+const VALID_COACH_STATUSES = [
+  'on_track',
+  'adjust_today',
+  'recover_gently',
+  'protect_floor',
+] as const;
+
+type NutritionCoachAction = {
+  timing: string;
+  suggestion: string;
+  approxMacros?: string;
+};
+
+const sanitizeNutritionCoachResponse = (
+  content: unknown,
+  requestData?: z.infer<typeof nutritionCoachSchema>,
+) => {
+  const obj =
+    content && typeof content === 'object' && !Array.isArray(content)
+      ? (content as Record<string, unknown>)
+      : {};
+
+  const toBoundedString = (value: unknown, max: number): string => {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    return trimmed.length > max ? trimmed.slice(0, max).trim() : trimmed;
+  };
+
+  const isEn =
+    typeof requestData?.locale === 'string' &&
+    requestData.locale.trim().toLowerCase().startsWith('en');
+
+  const headline =
+    toBoundedString(obj.headline, 160) || (isEn ? 'Nutrition status assessed' : '今日营养状态已评估');
+
+  const statusRaw = typeof obj.status === 'string' ? obj.status.trim().toLowerCase() : '';
+  const status = (VALID_COACH_STATUSES as readonly string[]).includes(statusRaw)
+    ? statusRaw
+    : 'on_track';
+
+  const diagnosis = toBoundedString(obj.diagnosis, 800);
+
+  const rawPlan = Array.isArray(obj.mealActionPlan) ? obj.mealActionPlan : [];
+  const mealActionPlan: NutritionCoachAction[] = [];
+  for (const raw of rawPlan) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const r = raw as Record<string, unknown>;
+
+    const suggestion = toBoundedString(r.suggestion, 400);
+    if (!suggestion) continue;
+
+    const timing =
+      toBoundedString(r.timing, 60) || (isEn ? 'Today' : '今日剩余餐次');
+
+    const action: NutritionCoachAction = { timing, suggestion };
+
+    const approxMacros = toBoundedString(r.approxMacros, 200);
+    if (approxMacros) action.approxMacros = approxMacros;
+
+    mealActionPlan.push(action);
+    if (mealActionPlan.length >= 4) break;
+  }
+
+  const tomorrowGuidance = toBoundedString(obj.tomorrowGuidance, 500);
+  const guardrailReminder = toBoundedString(obj.guardrailReminder, 300);
+
+  const result: Record<string, unknown> = {
+    headline,
+    status,
+    diagnosis,
+    mealActionPlan,
+    tomorrowGuidance,
+  };
+  if (guardrailReminder) result.guardrailReminder = guardrailReminder;
+
+  return result;
+};
+
+const buildNutritionCoachMessages = (
+  input: z.infer<typeof nutritionCoachSchema>,
+): ChatMessage[] => {
+  const { systemPrompt, userPrompt } = buildNutritionCoachPrompt(
+    input as unknown as NutritionCoachPromptInput,
+  );
+  return [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt },
+  ];
 };
 
 // --- Routes ---
@@ -507,6 +748,21 @@ aiRoutes.post('/nutrition-parse', createAIHandler({
   buildPrompt: buildNutritionParsePrompt,
   chatOptions: { temperature: 0.2, maxTokens: 4096 },
   transformResponse: sanitizeNutritionParseResponse,
+  envKey: 'GEMINI_API_KEY',
+}));
+
+/**
+ * POST /ai/nutrition-coach
+ * Interpret system-computed nutrition targets/rollover/weekly budget and
+ * propose immediately actionable meal adjustments for today.
+ * Provider: Google AI Studio (Gemini Flash)
+ */
+aiRoutes.post('/nutrition-coach', createAIHandler({
+  schema: nutritionCoachSchema,
+  createProvider: createFlashProvider,
+  buildPrompt: buildNutritionCoachMessages,
+  chatOptions: { temperature: 0.35, maxTokens: 2048 },
+  transformResponse: sanitizeNutritionCoachResponse,
   envKey: 'GEMINI_API_KEY',
 }));
 
