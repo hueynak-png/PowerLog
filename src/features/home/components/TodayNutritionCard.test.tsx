@@ -323,12 +323,20 @@ describe('TodayNutritionCard', () => {
     // 标题
     expect(getByText('今日营养')).toBeTruthy();
 
-    // 热量 + 蛋白进度摘要直接来自 initialEntry 的 foodItems，而不是归零
-    expect(getByText(/200 kcal · 蛋白 30\/\d+g/)).toBeTruthy();
-    // 蛋白环显示百分比而非占位符
+    // 折叠态主热量读数与进度百分比来自 initialEntry 的 foodItems
+    expect(getByText('200')).toBeTruthy();
+    expect(getByText(/\/ \d+ kcal/)).toBeTruthy();
     expect(getByText(/^\d+%$/)).toBeTruthy();
 
-    // 连击徽章
+    // 三列中文宏量指标（标签与数值在独立列内展示，不出现英文缩写断行）
+    expect(getByText('蛋白质')).toBeTruthy();
+    expect(getByText('碳水')).toBeTruthy();
+    expect(getByText('脂肪')).toBeTruthy();
+    expect(getByText(/^30\/\d+g$/)).toBeTruthy();
+    expect(getByText(/^10\/\d+g$/)).toBeTruthy();
+    expect(getByText(/^5\/\d+g$/)).toBeTruthy();
+
+    // 连击提示
     expect(getByText('连续 3 天')).toBeTruthy();
 
     // 折叠态下不渲染展开内容
@@ -336,12 +344,13 @@ describe('TodayNutritionCard', () => {
     expect(queryByText(/已记录食物/)).toBeNull();
   });
 
-  it('shows the empty summary and a placeholder ring when nothing is logged yet', async () => {
-    const { getByText } = await renderCard();
+  it('shows the empty summary and target preview when nothing is logged yet', async () => {
+    const { getByText, queryByText } = await renderCard();
 
     expect(getByText('今日营养')).toBeTruthy();
     expect(getByText('还没有记录今日饮食')).toBeTruthy();
-    expect(getByText('—')).toBeTruthy();
+    expect(getByText(/目标 \d+ kcal/)).toBeTruthy();
+    expect(queryByText('蛋白质')).toBeNull();
   });
 
   it('expands on header press and keeps intake tags exclusive while allowing multi-select', async () => {
@@ -406,9 +415,15 @@ describe('TodayNutritionCard', () => {
     fireEvent.press(getByText(/沿用昨日/));
 
     // 370 kcal / 蛋白 16g（300+70 kcal，10+6 g）
-    expect(getByText(/370 kcal · 蛋白 16\/\d+g/)).toBeTruthy();
+    expect(getByText(/^370 \/ \d+ kcal$/)).toBeTruthy();
+    expect(getByText(/^16\/\d+g$/)).toBeTruthy();
     expect(getByText('燕麦粥')).toBeTruthy();
     expect(getByText('鸡蛋')).toBeTruthy();
+
+    // 收起后折叠态同步展示导入后的热量与三列宏量
+    fireEvent.press(getByText('今日营养'));
+    expect(getByText('370')).toBeTruthy();
+    expect(getByText(/^16\/\d+g$/)).toBeTruthy();
   });
 
   it('persists with the local todayDate and full totals, then notifies the parent', async () => {
@@ -547,7 +562,8 @@ describe('TodayNutritionCard', () => {
 
     await waitFor(() => expect(getByText('鸡胸肉')).toBeTruthy());
     expect(getByText('330 kcal')).toBeTruthy();
-    expect(getByText(/330 kcal · 蛋白 62\//)).toBeTruthy();
+    expect(getByText(/^330 \/ \d+ kcal$/)).toBeTruthy();
+    expect(getByText(/^62\/\d+g$/)).toBeTruthy();
     expect(getByTestId('ai-meal-undo-button')).toBeTruthy();
 
     fireEvent.press(getByTestId('ai-meal-undo-button'));

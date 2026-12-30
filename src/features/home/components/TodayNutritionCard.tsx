@@ -16,7 +16,6 @@ import Svg, { Circle, Path } from 'react-native-svg';
 import {
   Button,
   GeminiGlassCard,
-  ProgressRing,
   TextField,
 } from '@/src/components/ui';
 import { AnimatedAccordion } from '@/src/components/ui/AnimatedAccordion';
@@ -481,7 +480,35 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   const proteinRatio =
     targets.proteinTarget > 0 ? totals.protein / targets.proteinTarget : 0;
   const proteinHit = proteinRatio >= 1;
-  const proteinPct = Math.round(proteinRatio * 100);
+
+  const calorieTargetRounded = Math.max(0, Math.round(targets.calorieTarget));
+  const calorieRatio =
+    calorieTargetRounded > 0 ? totals.calories / calorieTargetRounded : 0;
+  const caloriePct = Math.round(calorieRatio * 100);
+  const calorieOverKcal = Math.max(
+    0,
+    Math.round(totals.calories) - calorieTargetRounded,
+  );
+  const isCalorieOver = calorieRatio > 1.1 && calorieOverKcal > 0;
+  const isCalorieInTargetZone = calorieRatio >= 0.9 && calorieRatio <= 1.05;
+
+  const carbsTargetRounded = Math.max(
+    0,
+    Math.round(dynamicPlan.effectiveTargets.carbs),
+  );
+  const fatTargetRounded = Math.max(
+    0,
+    Math.round(dynamicPlan.effectiveTargets.fat),
+  );
+  const proteinTargetRounded = Math.max(0, Math.round(targets.proteinTarget));
+
+  const carbsRatio =
+    carbsTargetRounded > 0 ? totals.carbs / carbsTargetRounded : 0;
+  const fatRatio = fatTargetRounded > 0 ? totals.fat / fatTargetRounded : 0;
+  const isFatBelowFloor =
+    totals.calories > 0 && totals.fat < dynamicPlan.effectiveTargets.fatFloor;
+  const isFatAboveSoftCap =
+    totals.fat > dynamicPlan.effectiveTargets.fatSoftCap;
 
   const insights = useMemo(
     () => computeNutritionInsights(insightEntries, todayDate),
@@ -493,15 +520,10 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   const canRequestAi =
     isAIConfigured() && (foodItems.length > 0 || nutritionNotes.trim().length > 0);
 
-  const summaryText = useMemo(() => {
-    if (totals.calories > 0 || totals.protein > 0) {
-      return `${totals.calories} kcal · ${t('home.protein')} ${totals.protein}/${
-        targets.proteinTarget
-      }g · C ${totals.carbs}/${dynamicPlan.effectiveTargets.carbs} · F ${totals.fat}/${
-        dynamicPlan.effectiveTargets.fat
-      }g`;
-    }
+  const hasLoggedMacros =
+    totals.calories > 0 || totals.protein > 0 || totals.carbs > 0 || totals.fat > 0;
 
+  const emptySummaryText = useMemo(() => {
     if (selectedTags.length > 0) {
       const labels = selectedTags.map((tag) => getStatusTagLabel(tag, isZh));
       const first = labels.slice(0, 2).join(isZh ? '、' : ', ');
@@ -510,40 +532,84 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     }
 
     return t('home.nutritionEmptySummary');
-  }, [
-    dynamicPlan.effectiveTargets.carbs,
-    dynamicPlan.effectiveTargets.fat,
-    isZh,
-    selectedTags,
-    t,
-    targets.proteinTarget,
-    totals.calories,
-    totals.carbs,
-    totals.fat,
-    totals.protein,
-  ]);
+  }, [isZh, selectedTags, t]);
 
-  const statusBadge = useMemo(() => {
-    if (isDirty) {
-      return {
-        text: isZh ? '未保存' : 'Unsaved',
-        color: theme.warning,
-        backgroundColor: theme.warningSoft,
-        borderColor: theme.warningBorder,
-      };
-    }
+  const collapsedMacroCells = useMemo(
+    () => [
+      {
+        key: 'protein',
+        label: isZh ? '蛋白质' : 'Protein',
+        value: Math.round(totals.protein),
+        target: proteinTargetRounded,
+        ratio: Math.min(1, Math.max(0, proteinRatio)),
+        barColor: proteinHit ? theme.success : theme.primary,
+        statusCue: proteinHit ? '✓' : null,
+        statusColor: theme.success,
+      },
+      {
+        key: 'carbs',
+        label: isZh ? '碳水' : 'Carbs',
+        value: Math.round(totals.carbs),
+        target: carbsTargetRounded,
+        ratio: Math.min(1, Math.max(0, carbsRatio)),
+        barColor: theme.primary,
+        statusCue: null,
+        statusColor: theme.textSecondary,
+      },
+      {
+        key: 'fat',
+        label: isZh ? '脂肪' : 'Fat',
+        value: Math.round(totals.fat),
+        target: fatTargetRounded,
+        ratio: Math.min(1, Math.max(0, fatRatio)),
+        barColor:
+          isFatBelowFloor || isFatAboveSoftCap ? theme.warning : theme.primary,
+        statusCue: isFatBelowFloor
+          ? isZh
+            ? '低'
+            : 'Low'
+          : isFatAboveSoftCap
+            ? isZh
+              ? '高'
+              : 'High'
+            : null,
+        statusColor: theme.warning,
+      },
+    ],
+    [
+      carbsRatio,
+      carbsTargetRounded,
+      fatRatio,
+      fatTargetRounded,
+      isFatAboveSoftCap,
+      isFatBelowFloor,
+      isZh,
+      proteinHit,
+      proteinRatio,
+      proteinTargetRounded,
+      theme.primary,
+      theme.success,
+      theme.textSecondary,
+      theme.warning,
+      totals.carbs,
+      totals.fat,
+      totals.protein,
+    ],
+  );
 
-    if (insights.streakDays >= 2) {
-      return {
-        text: isZh ? `连续 ${insights.streakDays} 天` : `${insights.streakDays}d streak`,
-        color: theme.success,
-        backgroundColor: theme.successSoft,
-        borderColor: theme.successBorder,
-      };
-    }
+  const headerAccessibilitySummary = hasLoggedMacros
+    ? isZh
+      ? `${Math.round(totals.calories)} / ${calorieTargetRounded} 千卡，蛋白质 ${Math.round(totals.protein)}/${proteinTargetRounded}克，碳水 ${Math.round(totals.carbs)}/${carbsTargetRounded}克，脂肪 ${Math.round(totals.fat)}/${fatTargetRounded}克`
+      : `${Math.round(totals.calories)} / ${calorieTargetRounded} kcal, Protein ${Math.round(totals.protein)}/${proteinTargetRounded}g, Carbs ${Math.round(totals.carbs)}/${carbsTargetRounded}g, Fat ${Math.round(totals.fat)}/${fatTargetRounded}g`
+    : emptySummaryText;
 
-    return null;
-  }, [insights.streakDays, isDirty, isZh, theme]);
+  const hasBodyweightMeta =
+    latestBodyweightKg != null && latestBodyweightKg > 0;
+  const hasStreakMeta = !isDirty && insights.streakDays >= 2;
+  const showHeaderMetaRow = hasBodyweightMeta || hasStreakMeta;
+
+  const clampedCalorieFill = Math.min(1, Math.max(0, calorieRatio));
+  const calorieBarColor = isCalorieOver ? theme.warning : theme.primary;
 
   /* ------------------------------ helpers -------------------------------- */
 
@@ -1448,104 +1514,105 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
 
   return (
     <>
-      <GeminiGlassCard padding={18} style={styles.sectionBlock}>
+      <GeminiGlassCard padding={16} style={styles.sectionBlock}>
         {/* ------------------------------ header ------------------------------ */}
         <Pressable
           onPress={handleToggleExpanded}
           style={({ pressed }) => [
-            styles.headerRow,
+            styles.headerContainer,
             pressed && styles.headerPressed,
           ]}
           accessibilityRole="button"
           accessibilityState={{ expanded }}
           accessibilityLabel={
-            isZh ? `今日营养，${summaryText}` : `Today's nutrition, ${summaryText}`
+            isZh
+              ? `今日营养，${headerAccessibilitySummary}`
+              : `Today's nutrition, ${headerAccessibilitySummary}`
           }
         >
-          <ProgressRing
-            progress={proteinRatio}
-            size={46}
-            strokeWidth={4.5}
-            color={proteinHit ? theme.success : theme.primary}
-            trackColor={theme.surfaceMuted}
-          >
-            <Text
-              style={[
-                styles.ringLabel,
-                { color: proteinHit ? theme.success : theme.primary },
-              ]}
-              numberOfLines={1}
-            >
-              {totals.protein > 0 ? `${proteinPct}%` : '—'}
-            </Text>
-          </ProgressRing>
-
-          <View style={styles.headerMiddle}>
-            <View style={styles.titleRow}>
-              <Text style={styles.titleText} numberOfLines={1}>
-                {t('home.todaysNutrition')}
-              </Text>
-              <View
-                style={[
-                  styles.weightBadge,
-                  dayTypeBadge.tone === 'primary'
-                    ? { backgroundColor: theme.primarySoft, borderColor: theme.primaryBorder }
-                    : dayTypeBadge.tone === 'success'
-                      ? { backgroundColor: theme.successSoft, borderColor: theme.successBorder }
-                      : null,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.weightBadgeText,
-                    dayTypeBadge.tone === 'primary'
-                      ? { color: theme.primary }
-                      : dayTypeBadge.tone === 'success'
-                        ? { color: theme.success }
-                        : null,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {dayTypeBadge.label}
+          <View style={styles.headerTopRow}>
+            <View style={styles.headerTitleGroup}>
+              <View style={styles.titleRow}>
+                <Text style={styles.titleText} numberOfLines={1}>
+                  {t('home.todaysNutrition')}
                 </Text>
-              </View>
-              {latestBodyweightKg != null && latestBodyweightKg > 0 ? (
-                <View style={styles.weightBadge}>
-                  <Text style={styles.weightBadgeText} numberOfLines={1}>
-                    {isZh
-                      ? `体重 ${formatMacro(latestBodyweightKg)} kg`
-                      : `${formatMacro(latestBodyweightKg)} kg`}
-                  </Text>
-                </View>
-              ) : null}
-              {statusBadge ? (
                 <View
                   style={[
-                    styles.badge,
-                    {
-                      backgroundColor: statusBadge.backgroundColor,
-                      borderColor: statusBadge.borderColor,
-                    },
+                    styles.dayTypeTag,
+                    dayTypeBadge.tone === 'primary'
+                      ? {
+                          backgroundColor: theme.primarySoft,
+                          borderColor: theme.primaryBorder,
+                        }
+                      : dayTypeBadge.tone === 'success'
+                        ? {
+                            backgroundColor: theme.successSoft,
+                            borderColor: theme.successBorder,
+                          }
+                        : null,
                   ]}
                 >
                   <Text
-                    style={[styles.badgeText, { color: statusBadge.color }]}
+                    style={[
+                      styles.dayTypeTagText,
+                      dayTypeBadge.tone === 'primary'
+                        ? { color: theme.primary }
+                        : dayTypeBadge.tone === 'success'
+                          ? { color: theme.success }
+                          : null,
+                    ]}
                     numberOfLines={1}
                   >
-                    {statusBadge.text}
+                    {dayTypeBadge.label}
                   </Text>
+                </View>
+                {isDirty ? (
+                  <View
+                    style={[
+                      styles.badge,
+                      {
+                        backgroundColor: theme.warningSoft,
+                        borderColor: theme.warningBorder,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.badgeText, { color: theme.warning }]}
+                      numberOfLines={1}
+                    >
+                      {isZh ? '未保存' : 'Unsaved'}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              {showHeaderMetaRow ? (
+                <View style={styles.headerMetaRow}>
+                  {hasBodyweightMeta ? (
+                    <Text style={styles.headerMetaText} numberOfLines={1}>
+                      {isZh
+                        ? `体重 ${formatMacro(latestBodyweightKg)} kg`
+                        : `${formatMacro(latestBodyweightKg)} kg`}
+                    </Text>
+                  ) : null}
+                  {hasBodyweightMeta && hasStreakMeta ? (
+                    <Text style={styles.headerMetaDot} aria-hidden>
+                      ·
+                    </Text>
+                  ) : null}
+                  {hasStreakMeta ? (
+                    <Text style={styles.headerStreakText} numberOfLines={1}>
+                      {isZh
+                        ? `连续 ${insights.streakDays} 天`
+                        : `${insights.streakDays}d streak`}
+                    </Text>
+                  ) : null}
                 </View>
               ) : null}
             </View>
 
-            <Text style={styles.summaryText} numberOfLines={2}>
-              {summaryText}
-            </Text>
-          </View>
-
-          <View style={styles.headerRight}>
-            <View style={styles.pill}>
-              <Text style={styles.pillText} numberOfLines={1}>
+            <View style={styles.headerActionControl}>
+              <Text style={styles.headerActionText} numberOfLines={1}>
                 {expanded
                   ? isZh
                     ? '收起'
@@ -1554,20 +1621,145 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
                     ? '记录'
                     : 'Log'}
               </Text>
-            </View>
-            <View style={[styles.arrowWrap, expanded && styles.arrowExpanded]}>
-              <Svg width={12} height={12} viewBox="0 0 12 12">
-                <Path
-                  d="M2.5 4.5L6 8L9.5 4.5"
-                  stroke={theme.textSecondary}
-                  strokeWidth={1.8}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  fill="none"
-                />
-              </Svg>
+              <View style={[styles.arrowWrap, expanded && styles.arrowExpanded]}>
+                <Svg width={12} height={12} viewBox="0 0 12 12">
+                  <Path
+                    d="M2.5 4.5L6 8L9.5 4.5"
+                    stroke={theme.textSecondary}
+                    strokeWidth={1.75}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    fill="none"
+                  />
+                </Svg>
+              </View>
             </View>
           </View>
+
+          {!expanded ? (
+            hasLoggedMacros ? (
+              <View style={styles.collapsedTelemetry}>
+                <View style={styles.collapsedCalorieBlock}>
+                  <View style={styles.collapsedCalorieRow}>
+                    <View style={styles.collapsedCalorieMain}>
+                      <Text
+                        style={styles.collapsedCalorieValue}
+                        numberOfLines={1}
+                      >
+                        {Math.round(totals.calories)}
+                      </Text>
+                      <Text
+                        style={styles.collapsedCalorieUnit}
+                        numberOfLines={1}
+                      >
+                        {`/ ${calorieTargetRounded} kcal`}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.collapsedCalorieStatus,
+                        {
+                          color: isCalorieOver
+                            ? theme.warning
+                            : isCalorieInTargetZone
+                              ? theme.success
+                              : theme.textSecondary,
+                        },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {isCalorieOver
+                        ? isZh
+                          ? `超出 +${calorieOverKcal}`
+                          : `+${calorieOverKcal} over`
+                        : `${caloriePct}%`}
+                    </Text>
+                  </View>
+
+                  <View style={styles.collapsedCalorieTrack}>
+                    {clampedCalorieFill > 0 ? (
+                      <View
+                        style={[
+                          styles.collapsedBarFill,
+                          {
+                            flex: clampedCalorieFill,
+                            backgroundColor: calorieBarColor,
+                          },
+                        ]}
+                      />
+                    ) : null}
+                    <View style={{ flex: Math.max(0, 1 - clampedCalorieFill) }} />
+                  </View>
+                </View>
+
+                <View style={styles.collapsedMacroGrid}>
+                  {collapsedMacroCells.map((cell) => (
+                    <View key={cell.key} style={styles.collapsedMacroCol}>
+                      <View style={styles.collapsedMacroHeader}>
+                        <Text
+                          style={styles.collapsedMacroLabel}
+                          numberOfLines={1}
+                        >
+                          {cell.label}
+                        </Text>
+                        {cell.statusCue ? (
+                          <Text
+                            style={[
+                              styles.collapsedMacroCue,
+                              { color: cell.statusColor },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {cell.statusCue}
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      <Text
+                        style={styles.collapsedMacroValue}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.84}
+                      >
+                        {cell.value}
+                        <Text style={styles.collapsedMacroTarget}>
+                          {`/${cell.target}g`}
+                        </Text>
+                      </Text>
+
+                      <View style={styles.collapsedMacroTrack}>
+                        {cell.ratio > 0 ? (
+                          <View
+                            style={[
+                              styles.collapsedBarFill,
+                              {
+                                flex: cell.ratio,
+                                backgroundColor: cell.barColor,
+                              },
+                            ]}
+                          />
+                        ) : null}
+                        <View style={{ flex: Math.max(0, 1 - cell.ratio) }} />
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : (
+              <View style={styles.collapsedEmptyRow}>
+                <Text style={styles.collapsedEmptyText} numberOfLines={1}>
+                  {emptySummaryText}
+                </Text>
+                {calorieTargetRounded > 0 ? (
+                  <Text style={styles.collapsedEmptyTarget} numberOfLines={1}>
+                    {isZh
+                      ? `目标 ${calorieTargetRounded} kcal`
+                      : `Target ${calorieTargetRounded} kcal`}
+                  </Text>
+                ) : null}
+              </View>
+            )
+          ) : null}
         </Pressable>
 
         {/* ------------------------------ expanded ---------------------------- */}
@@ -2405,23 +2597,24 @@ const createStyles = (theme: ColorPalette) =>
     },
 
     /* Header ------------------------------------------------------------- */
-    headerRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.md,
+    headerContainer: {
+      minHeight: 44,
+      justifyContent: 'center',
     },
     headerPressed: {
       opacity: 0.86,
       transform: [{ scale: 0.996 }],
     },
-    ringLabel: {
-      ...typography.caption,
-      fontWeight: '700',
-      fontVariant: ['tabular-nums'],
+    headerTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.md,
     },
-    headerMiddle: {
+    headerTitleGroup: {
       flex: 1,
       minWidth: 0,
+      gap: spacing.xs,
     },
     titleRow: {
       flexDirection: 'row',
@@ -2436,6 +2629,22 @@ const createStyles = (theme: ColorPalette) =>
       color: theme.textPrimary,
       flexShrink: 1,
     },
+    dayTypeTag: {
+      minHeight: 22,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.xs,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.borderLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    dayTypeTagText: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '500',
+    },
     badge: {
       minHeight: 22,
       paddingHorizontal: spacing.sm,
@@ -2449,61 +2658,173 @@ const createStyles = (theme: ColorPalette) =>
       ...typography.caption,
       fontWeight: '500',
     },
-    weightBadge: {
-      minHeight: 22,
-      paddingHorizontal: spacing.sm,
-      borderRadius: radius.xs,
-      backgroundColor: theme.surfaceMuted,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.borderLight,
+    headerMetaRow: {
+      flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
+      flexWrap: 'wrap',
+      gap: spacing.xs,
     },
-    weightBadgeText: {
+    headerMetaText: {
       ...typography.caption,
-      color: theme.textSecondary,
-      fontWeight: '500',
-      fontVariant: ['tabular-nums'],
-    },
-    summaryText: {
-      ...typography.footnote,
       fontWeight: '400',
-      lineHeight: 18,
       color: theme.textSecondary,
-      marginTop: 3,
-      flexShrink: 1,
       fontVariant: ['tabular-nums'],
     },
-    headerRight: {
+    headerMetaDot: {
+      ...typography.caption,
+      fontWeight: '400',
+      color: theme.textTertiary,
+    },
+    headerStreakText: {
+      ...typography.caption,
+      fontWeight: '500',
+      color: theme.success,
+      fontVariant: ['tabular-nums'],
+    },
+    headerActionControl: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.xs,
-      flexShrink: 0,
-    },
-    pill: {
-      minHeight: 30,
-      paddingHorizontal: spacing.sm,
+      minHeight: 32,
+      paddingHorizontal: spacing.md,
       borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
+      borderColor: theme.borderLight,
+      flexShrink: 0,
     },
-    pillText: {
-      ...typography.caption,
+    headerActionText: {
+      ...typography.footnote,
       fontWeight: '500',
       color: theme.textSecondary,
     },
     arrowWrap: {
-      width: 16,
-      height: 16,
+      width: 14,
+      height: 14,
       alignItems: 'center',
       justifyContent: 'center',
     },
     arrowExpanded: {
       transform: [{ rotate: '180deg' }],
+    },
+
+    /* Collapsed Telemetry ------------------------------------------------ */
+    collapsedTelemetry: {
+      marginTop: spacing.md,
+      gap: spacing.md,
+    },
+    collapsedCalorieBlock: {
+      gap: spacing.sm,
+    },
+    collapsedCalorieRow: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    collapsedCalorieMain: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+      gap: spacing.xs,
+      flexShrink: 1,
+      minWidth: 0,
+    },
+    collapsedCalorieValue: {
+      fontSize: 22,
+      lineHeight: 26,
+      fontWeight: '700',
+      letterSpacing: -0.3,
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    collapsedCalorieUnit: {
+      ...typography.footnote,
+      fontWeight: '400',
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    collapsedCalorieStatus: {
+      ...typography.footnote,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
+      flexShrink: 0,
+    },
+    collapsedCalorieTrack: {
+      height: 4,
+      borderRadius: radius.xs,
+      backgroundColor: theme.surfaceMuted,
+      flexDirection: 'row',
+      overflow: 'hidden',
+    },
+    collapsedBarFill: {
+      height: '100%',
+      borderRadius: radius.xs,
+    },
+    collapsedMacroGrid: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing.md,
+    },
+    collapsedMacroCol: {
+      flex: 1,
+      minWidth: 0,
+      gap: spacing.xs,
+    },
+    collapsedMacroHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.xs,
+    },
+    collapsedMacroLabel: {
+      ...typography.caption,
+      fontWeight: '500',
+      color: theme.textSecondary,
+    },
+    collapsedMacroCue: {
+      fontSize: 11,
+      lineHeight: 14,
+      fontWeight: '600',
+    },
+    collapsedMacroValue: {
+      ...typography.callout,
+      fontWeight: '700',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    collapsedMacroTarget: {
+      ...typography.caption,
+      fontWeight: '400',
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    collapsedMacroTrack: {
+      height: 3,
+      borderRadius: radius.xs,
+      backgroundColor: theme.surfaceMuted,
+      flexDirection: 'row',
+      overflow: 'hidden',
+    },
+    collapsedEmptyRow: {
+      marginTop: spacing.sm,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    collapsedEmptyText: {
+      ...typography.footnote,
+      fontWeight: '400',
+      color: theme.textSecondary,
+      flex: 1,
+      minWidth: 0,
+    },
+    collapsedEmptyTarget: {
+      ...typography.caption,
+      fontWeight: '500',
+      color: theme.textTertiary,
+      fontVariant: ['tabular-nums'],
+      flexShrink: 0,
     },
 
     /* Expanded ----------------------------------------------------------- */
