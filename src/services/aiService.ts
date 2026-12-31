@@ -731,10 +731,35 @@ export interface NutritionParseItem {
   confidence?: NutritionParseConfidence;
 }
 
+export interface NutritionParseExistingItem {
+  id: string;
+  nameZh: string;
+  nameEn?: string;
+  serving: string;
+  quantity: number;
+  totalCalories: number;
+  totalProtein: number;
+  totalCarbs: number;
+  totalFat: number;
+}
+
+export interface NutritionParseUpdate {
+  targetId: string;
+  totalCalories?: number;
+  totalProtein?: number;
+  totalCarbs?: number;
+  totalFat?: number;
+  serving?: string;
+  quantity?: number;
+  reason?: string;
+}
+
 export interface NutritionParseResponse {
   success: boolean;
   data: {
     items: NutritionParseItem[];
+    updates?: NutritionParseUpdate[];
+    removeIds?: string[];
     suggestedTags?: string[];
     mealType?: NutritionMealType;
     confidence?: NutritionParseConfidence;
@@ -961,6 +986,7 @@ export const requestNutritionParse = (data: {
   bodyweight?: number;
   proteinTarget?: number;
   calorieTarget?: number;
+  existingItems?: NutritionParseExistingItem[];
 }): Promise<NutritionParseResponse> =>
   aiRequest('/nutrition-parse', data, { timeout: data.imageBase64 ? 45_000 : 25_000 });
 

@@ -753,4 +753,149 @@ describe('TodayNutritionCard', () => {
     expect(queryByText('已选 1 张照片')).toBeNull();
     expect(queryByText(/已压缩/)).toBeNull();
   });
+
+  it('keeps exact 100g when editing a 230g dish instead of rounding to 92g', async () => {
+    const stirFryItem: NutritionFoodLogItem = {
+      id: 'food-stir-fry',
+      nameZh: '小炒牛肉',
+      nameEn: 'Stir-fried Beef',
+      serving: '230g',
+      quantity: 1,
+      unitCalories: 460,
+      unitProtein: 36,
+      unitCarbs: 10,
+      unitFat: 28,
+      isCustom: true,
+    };
+
+    const { getByText, getByTestId, queryByText } = await renderCard({
+      initialEntry: makeEntry({
+        id: 'entry-today',
+        date: TODAY_DATE,
+        foodItems: [stirFryItem],
+      }),
+    });
+
+    fireEvent.press(getByText('今日营养'));
+    fireEvent.press(getByText('230g'));
+
+    fireEvent.changeText(getByTestId('qty-input-food-stir-fry'), '100');
+    fireEvent.press(getByText('确定'));
+
+    expect(getByText('100g')).toBeTruthy();
+    expect(queryByText('92g')).toBeNull();
+    expect(getByText('200 kcal')).toBeTruthy();
+  });
+
+  it('keeps macro inputs hidden by default and recalculates calories when fat is fine-tuned', async () => {
+    const dishItem: NutritionFoodLogItem = {
+      id: 'food-dish',
+      nameZh: '宫保鸡丁',
+      nameEn: 'Kung Pao Chicken',
+      serving: '230g',
+      quantity: 1,
+      unitCalories: 418,
+      unitProtein: 28,
+      unitCarbs: 18,
+      unitFat: 26,
+      isCustom: true,
+    };
+
+    const { getByText, getByTestId, queryByTestId } = await renderCard({
+      initialEntry: makeEntry({
+        id: 'entry-today',
+        date: TODAY_DATE,
+        foodItems: [dishItem],
+      }),
+    });
+
+    fireEvent.press(getByText('今日营养'));
+    fireEvent.press(getByText('230g'));
+
+    // 默认折叠，不展示蛋白/碳水/脂肪输入框
+    expect(queryByTestId('macro-fat-input-food-dish')).toBeNull();
+
+    // 展开「微调营养素」，将脂肪从 26g 调整为 10g
+    fireEvent.press(getByTestId('macro-editor-toggle-food-dish'));
+    fireEvent.changeText(getByTestId('macro-fat-input-food-dish'), '10');
+    fireEvent.press(getByTestId('macro-editor-apply-food-dish'));
+
+    // 热量自动按 4/4/9 重算：28*4 + 18*4 + 10*9 = 274 kcal
+    expect(getByText('274 kcal')).toBeTruthy();
+    expect(getByText(/F10/)).toBeTruthy();
+  });
+
+  it('lets AI adjust an existing food item fat in place and restores previous totals on undo', async () => {
+    mockedIsAIConfigured.mockReturnValue(true);
+
+    const dishItem: NutritionFoodLogItem = {
+      id: 'food-dish',
+      nameZh: '宫保鸡丁',
+      nameEn: 'Kung Pao Chicken',
+      serving: '230g',
+      quantity: 1,
+      unitCalories: 420,
+      unitProtein: 28,
+      unitCarbs: 18,
+      unitFat: 26,
+      isCustom: true,
+    };
+
+    mockedRequestNutritionParse.mockResolvedValueOnce({
+      data: {
+        items: [],
+        updates: [
+          {
+            targetId: 'food-dish',
+            totalFat: 16,
+            totalCalories: 330,
+            reason: '按少油扣减 10g 脂肪',
+          },
+        ],
+        removeIds: [],
+        suggestedTags: [],
+      },
+    });
+
+    const { getByText, getByTestId, queryAllByText } = await renderCard({
+      initialEntry: makeEntry({
+        id: 'entry-today',
+        date: TODAY_DATE,
+        foodItems: [dishItem],
+      }),
+    });
+
+    fireEvent.press(getByText('今日营养'));
+    fireEvent.changeText(
+      getByTestId('ai-meal-parse-input'),
+      '把宫保鸡丁的脂肪减掉10g，实际少油',
+    );
+    fireEvent.press(getByTestId('ai-meal-parse-button'));
+
+    await waitFor(() => expect(getByText('330 kcal')).toBeTruthy());
+
+    // 确认把当前已记录食物列表传给了后端
+    expect(mockedRequestNutritionParse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: '把宫保鸡丁的脂肪减掉10g，实际少油',
+        existingItems: [
+          expect.objectContaining({
+            id: 'food-dish',
+            nameZh: '宫保鸡丁',
+            totalCalories: 420,
+            totalFat: 26,
+          }),
+        ],
+      }),
+    );
+
+    // 原地更新，未重复添加第二条宫保鸡丁
+    expect(queryAllByText('宫保鸡丁')).toHaveLength(1);
+    expect(getByText(/AI 已调整 1 项（-90 kcal · 脂肪 -10g）/)).toBeTruthy();
+
+    // 点击撤销恢复原始热量和脂肪
+    fireEvent.press(getByTestId('ai-meal-undo-button'));
+    await waitFor(() => expect(getByText('420 kcal')).toBeTruthy());
+    expect(getByText(/F26/)).toBeTruthy();
+  });
 });

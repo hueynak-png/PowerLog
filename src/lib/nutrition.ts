@@ -757,7 +757,7 @@ export const quantityFromGramAmount = (grams: number, baseAmount: number): numbe
   const raw = grams / baseAmount;
   if (!Number.isFinite(raw)) return 0.1;
 
-  const rounded = Math.round(raw * 100) / 100;
+  const rounded = Math.round(raw * 10000) / 10000;
   return Math.min(20, Math.max(0.1, rounded));
 };
 
@@ -864,6 +864,273 @@ export const parseAiMealItems = (rawItems: unknown): NutritionFoodLogItem[] => {
   });
 
   return items;
+};
+
+export interface FoodItemMacroEditInput {
+  totalProtein: number;
+  totalCarbs: number;
+  totalFat: number;
+  /** Optional explicit total calories; auto-derived via 4P + 4C + 9F when omitted. */
+  totalCalories?: number;
+}
+
+/** Update an existing food item's unit macros/calories to match edited total values. */
+export const applyFoodItemMacroEdit = (
+  item: NutritionFoodLogItem,
+  input: FoodItemMacroEditInput,
+): NutritionFoodLogItem => {
+  const safeQty =
+    Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1;
+  const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+  const totalProtein = Math.max(
+    0,
+    Number.isFinite(input.totalProtein) ? input.totalProtein : 0,
+  );
+  const totalCarbs = Math.max(
+    0,
+    Number.isFinite(input.totalCarbs) ? input.totalCarbs : 0,
+  );
+  const totalFat = Math.max(
+    0,
+    Number.isFinite(input.totalFat) ? input.totalFat : 0,
+  );
+  const totalCalories =
+    input.totalCalories !== undefined &&
+    Number.isFinite(input.totalCalories) &&
+    input.totalCalories >= 0
+      ? Math.round(input.totalCalories)
+      : Math.round(totalProtein * 4 + totalCarbs * 4 + totalFat * 9);
+
+  return {
+    ...item,
+    unitCalories: round3(totalCalories / safeQty),
+    unitProtein: round3(totalProtein / safeQty),
+    unitCarbs: round3(totalCarbs / safeQty),
+    unitFat: round3(totalFat / safeQty),
+    isCustom: true,
+  };
+};
+
+export interface AiMealAdjustmentUpdate {
+  targetId: string;
+  totalCalories?: number;
+  totalProtein?: number;
+  totalCarbs?: number;
+  totalFat?: number;
+  serving?: string;
+  quantity?: number;
+  reason?: string;
+}
+
+export interface AiMealParseApplyResult {
+  nextItems: NutritionFoodLogItem[];
+  addedIds: string[];
+  addedCount: number;
+  updatedCount: number;
+  removedCount: number;
+  deltaCalories: number;
+  deltaProtein: number;
+  deltaCarbs: number;
+  deltaFat: number;
+  reasons: string[];
+}
+
+const readOptionalNonNegativeNumber = (
+  record: Record<string, unknown>,
+  key: string,
+): number | undefined => {
+  if (!(key in record) || record[key] == null || record[key] === '') {
+    return undefined;
+  }
+  const value = record[key];
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string'
+        ? Number.parseFloat(value.trim())
+        : Number.NaN;
+  if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+  return parsed;
+};
+
+/** Defensive normalization of the AI `/nutrition-parse` updates payload. */
+export const parseAiMealUpdates = (
+  rawUpdates: unknown,
+): AiMealAdjustmentUpdate[] => {
+  if (!Array.isArray(rawUpdates)) return [];
+
+  const updates: AiMealAdjustmentUpdate[] = [];
+  for (const raw of rawUpdates) {
+    if (updates.length >= MAX_AI_MEAL_ITEMS) break;
+    const record = asRecord(raw);
+    if (!record) continue;
+
+    const targetId = readStringField(record, 'targetId');
+    if (targetId.length === 0) continue;
+
+    const totalCalories = readOptionalNonNegativeNumber(record, 'totalCalories');
+    const totalProtein = readOptionalNonNegativeNumber(record, 'totalProtein');
+    const totalCarbs = readOptionalNonNegativeNumber(record, 'totalCarbs');
+    const totalFat = readOptionalNonNegativeNumber(record, 'totalFat');
+    const quantityRaw = readOptionalNonNegativeNumber(record, 'quantity');
+    const quantity =
+      quantityRaw !== undefined && quantityRaw > 0
+        ? Math.min(20, Math.max(0.1, Math.round(quantityRaw * 10000) / 10000))
+        : undefined;
+    const servingRaw = readStringField(record, 'serving');
+    const serving = servingRaw.length > 0 ? servingRaw : undefined;
+    const reasonRaw = readStringField(record, 'reason');
+    const reason = reasonRaw.length > 0 ? reasonRaw : undefined;
+
+    if (
+      totalCalories === undefined &&
+      totalProtein === undefined &&
+      totalCarbs === undefined &&
+      totalFat === undefined &&
+      quantity === undefined &&
+      serving === undefined
+    ) {
+      continue;
+    }
+
+    updates.push({
+      targetId,
+      ...(totalCalories !== undefined ? { totalCalories } : {}),
+      ...(totalProtein !== undefined ? { totalProtein } : {}),
+      ...(totalCarbs !== undefined ? { totalCarbs } : {}),
+      ...(totalFat !== undefined ? { totalFat } : {}),
+      ...(serving !== undefined ? { serving } : {}),
+      ...(quantity !== undefined ? { quantity } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+
+  return updates;
+};
+
+/** Apply AI additions, in-place updates, and removals to existing logged items. */
+export const applyAiMealParseResult = (
+  currentItems: readonly NutritionFoodLogItem[],
+  payload: {
+    items?: unknown;
+    updates?: unknown;
+    removeIds?: unknown;
+  },
+): AiMealParseApplyResult => {
+  const beforeTotals = calculateFoodTotals(currentItems);
+  const existingIds = new Set(currentItems.map((item) => item.id));
+
+  const parsedUpdates = parseAiMealUpdates(payload.updates);
+  const updateMap = new Map<string, AiMealAdjustmentUpdate>();
+  for (const upd of parsedUpdates) {
+    if (existingIds.has(upd.targetId) && !updateMap.has(upd.targetId)) {
+      updateMap.set(upd.targetId, upd);
+    }
+  }
+
+  const removeSet = new Set<string>();
+  if (Array.isArray(payload.removeIds)) {
+    for (const rawId of payload.removeIds) {
+      if (typeof rawId !== 'string') continue;
+      const trimmed = rawId.trim();
+      if (trimmed.length > 0 && existingIds.has(trimmed) && !updateMap.has(trimmed)) {
+        removeSet.add(trimmed);
+      }
+    }
+  }
+
+  const reasons: string[] = [];
+  let updatedCount = 0;
+  let removedCount = 0;
+  const transformedExisting: NutritionFoodLogItem[] = [];
+
+  for (const item of currentItems) {
+    if (removeSet.has(item.id)) {
+      removedCount += 1;
+      continue;
+    }
+
+    const upd = updateMap.get(item.id);
+    if (!upd) {
+      transformedExisting.push(item);
+      continue;
+    }
+
+    updatedCount += 1;
+    if (upd.reason) reasons.push(upd.reason);
+
+    const nextServing = upd.serving ?? item.serving;
+    const nextQty = upd.quantity ?? item.quantity;
+    const hasMacroOverride =
+      upd.totalCalories !== undefined ||
+      upd.totalProtein !== undefined ||
+      upd.totalCarbs !== undefined ||
+      upd.totalFat !== undefined;
+
+    if (!hasMacroOverride) {
+      transformedExisting.push({
+        ...item,
+        serving: nextServing,
+        quantity: nextQty,
+      });
+      continue;
+    }
+
+    const oldCalories = item.unitCalories * item.quantity;
+    const oldProtein = item.unitProtein * item.quantity;
+    const oldCarbs = item.unitCarbs * item.quantity;
+    const oldFat = item.unitFat * item.quantity;
+
+    const nextProtein = upd.totalProtein ?? oldProtein;
+    const nextCarbs = upd.totalCarbs ?? oldCarbs;
+    const nextFat = upd.totalFat ?? oldFat;
+    const nextCalories =
+      upd.totalCalories !== undefined
+        ? Math.round(upd.totalCalories)
+        : Math.max(
+            0,
+            Math.round(
+              oldCalories +
+                (nextProtein - oldProtein) * 4 +
+                (nextCarbs - oldCarbs) * 4 +
+                (nextFat - oldFat) * 9,
+            ),
+          );
+
+    transformedExisting.push(
+      applyFoodItemMacroEdit(
+        {
+          ...item,
+          serving: nextServing,
+          quantity: nextQty,
+        },
+        {
+          totalProtein: nextProtein,
+          totalCarbs: nextCarbs,
+          totalFat: nextFat,
+          totalCalories: nextCalories,
+        },
+      ),
+    );
+  }
+
+  const addedItems = parseAiMealItems(payload.items);
+  const nextItems = [...transformedExisting, ...addedItems];
+  const afterTotals = calculateFoodTotals(nextItems);
+
+  return {
+    nextItems,
+    addedIds: addedItems.map((item) => item.id),
+    addedCount: addedItems.length,
+    updatedCount,
+    removedCount,
+    deltaCalories: afterTotals.calories - beforeTotals.calories,
+    deltaProtein: Math.round((afterTotals.protein - beforeTotals.protein) * 10) / 10,
+    deltaCarbs: Math.round((afterTotals.carbs - beforeTotals.carbs) * 10) / 10,
+    deltaFat: Math.round((afterTotals.fat - beforeTotals.fat) * 10) / 10,
+    reasons,
+  };
 };
 
 /* -------------------------------------------------------------------------- */

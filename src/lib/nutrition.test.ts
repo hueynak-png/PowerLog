@@ -1,6 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
 
 import {
+  applyAiMealParseResult,
+  applyFoodItemMacroEdit,
   buildNutritionNotesForAI,
   calculateFoodTotals,
   calculateProteinPerKg,
@@ -1108,12 +1110,138 @@ describe('份量基准单位与克数换算', () => {
       expect(quantityFromGramAmount(grams, 100)).toBe(1.8);
     });
 
+    it('非整百基准份量（如 230g / 180g / 350g）改为 100g 后往返精确为 100g', () => {
+      for (const base of [230, 180, 350, 275]) {
+        const qty = quantityFromGramAmount(100, base);
+        expect(gramAmountFromQuantity(qty, base)).toBe(100);
+      }
+    });
+
     it('数量结果钳制在 [0.1, 20]', () => {
       expect(quantityFromGramAmount(1, 100)).toBe(0.1);
       expect(quantityFromGramAmount(0, 100)).toBe(0.1);
       expect(quantityFromGramAmount(-50, 100)).toBe(0.1);
       expect(quantityFromGramAmount(10000, 100)).toBe(20);
       expect(quantityFromGramAmount(5000, 100)).toBe(20);
+    });
+  });
+
+  describe('applyFoodItemMacroEdit', () => {
+    it('按总宏量更新单份数值并自动用 4/4/9 重算热量，保持原份量不变', () => {
+      const dish: NutritionFoodLogItem = {
+        id: 'dish-1',
+        nameZh: '宫保鸡丁',
+        nameEn: 'Kung Pao Chicken',
+        serving: '230g',
+        quantity: quantityFromGramAmount(100, 230),
+        unitCalories: 420,
+        unitProtein: 28,
+        unitCarbs: 18,
+        unitFat: 26,
+      };
+
+      const edited = applyFoodItemMacroEdit(dish, {
+        totalProtein: 12,
+        totalCarbs: 8,
+        totalFat: 5,
+      });
+
+      expect(edited.quantity).toBe(dish.quantity);
+      expect(edited.isCustom).toBe(true);
+      expect(Math.round(edited.unitCalories * edited.quantity)).toBe(
+        12 * 4 + 8 * 4 + 5 * 9,
+      );
+      expect(Math.round(edited.unitFat * edited.quantity * 10) / 10).toBe(5);
+    });
+
+    it('支持手动覆盖热量及 0g 脂肪', () => {
+      const item: NutritionFoodLogItem = {
+        id: 'dish-2',
+        nameZh: '清炒青菜',
+        nameEn: 'Stir-fried greens',
+        serving: '200g',
+        quantity: 1,
+        unitCalories: 160,
+        unitProtein: 4,
+        unitCarbs: 8,
+        unitFat: 12,
+      };
+
+      const edited = applyFoodItemMacroEdit(item, {
+        totalProtein: 4,
+        totalCarbs: 8,
+        totalFat: 0,
+        totalCalories: 55,
+      });
+
+      expect(edited.unitFat).toBe(0);
+      expect(edited.unitCalories).toBe(55);
+    });
+  });
+
+  describe('applyAiMealParseResult', () => {
+    const existingDish: NutritionFoodLogItem = {
+      id: 'food-dish-1',
+      nameZh: '宫保鸡丁',
+      nameEn: 'Kung Pao Chicken',
+      serving: '230g',
+      quantity: 1,
+      unitCalories: 420,
+      unitProtein: 28,
+      unitCarbs: 18,
+      unitFat: 26,
+    };
+
+    const existingRice: NutritionFoodLogItem = {
+      id: 'food-rice-1',
+      nameZh: '白米饭',
+      nameEn: 'White Rice',
+      serving: '1碗/150g',
+      quantity: 1,
+      unitCalories: 195,
+      unitProtein: 4,
+      unitCarbs: 43,
+      unitFat: 0.4,
+    };
+
+    it('支持原地扣减脂肪并按 4/4/9 自动联动热量，不重复新增条目', () => {
+      const result = applyAiMealParseResult([existingDish, existingRice], {
+        items: [],
+        updates: [
+          {
+            targetId: 'food-dish-1',
+            totalFat: 16,
+            reason: '按少油扣减 10g 脂肪',
+          },
+        ],
+        removeIds: [],
+      });
+
+      expect(result.nextItems).toHaveLength(2);
+      expect(result.addedCount).toBe(0);
+      expect(result.updatedCount).toBe(1);
+      expect(result.removedCount).toBe(0);
+      expect(result.deltaFat).toBe(-10);
+      expect(result.deltaCalories).toBe(-90);
+      expect(result.nextItems[0].unitFat).toBe(16);
+      expect(result.nextItems[0].unitCalories).toBe(330);
+    });
+
+    it('支持仅调整份量、移除指定条目并忽略未知 ID', () => {
+      const result = applyAiMealParseResult([existingDish, existingRice], {
+        items: [],
+        updates: [
+          { targetId: 'food-rice-1', quantity: 0.5 },
+          { targetId: 'non-existent-id', totalFat: 1 },
+        ],
+        removeIds: ['food-dish-1', 'ghost-id'],
+      });
+
+      expect(result.nextItems).toHaveLength(1);
+      expect(result.nextItems[0].id).toBe('food-rice-1');
+      expect(result.nextItems[0].quantity).toBe(0.5);
+      expect(result.updatedCount).toBe(1);
+      expect(result.removedCount).toBe(1);
     });
   });
 });

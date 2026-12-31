@@ -59,6 +59,8 @@ import {
   type CompressedImageResult,
 } from '@/src/lib/imageCompression';
 import {
+  applyAiMealParseResult,
+  applyFoodItemMacroEdit,
   buildNutritionNotesForAI,
   calculateFoodTotals,
   calculateProteinPerKg,
@@ -71,7 +73,6 @@ import {
   normalizeStatusTag,
   normalizeStatusTags,
   NUTRITION_STATUS_TAG_DEFS,
-  parseAiMealItems,
   parseAiTagsSafely,
   parseServingBaseUnit,
   quantityFromGramAmount,
@@ -138,6 +139,20 @@ const parseNumericInput = (raw: string): number => {
 
   const parsed = Number.parseFloat(normalized);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
+
+const parseNonNegativeInput = (raw: string): number | null => {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const cleaned = trimmed.replace(',', '.');
+  const parsed = Number.parseFloat(cleaned);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+};
+
+const formatSignedDelta = (value: number): string => {
+  const rounded = Math.round(value * 10) / 10;
+  const formatted = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return rounded > 0 ? `+${formatted}` : formatted;
 };
 
 const GRAM_QUICK_VALUES: readonly number[] = [100, 150, 200, 250];
@@ -221,11 +236,15 @@ const usePrefersReducedMotion = (): boolean => {
 /* -------------------------------------------------------------------------- */
 
 interface LastAiAddedBatch {
-  ids: string[];
-  count: number;
-  calories: number;
-  protein: number;
+  previousItems: NutritionFoodLogItem[];
+  addedCount: number;
+  updatedCount: number;
+  removedCount: number;
+  deltaCalories: number;
+  deltaProtein: number;
+  deltaFat: number;
   fromPhoto?: boolean;
+  reason?: string;
 }
 
 export const TodayNutritionCard = React.memo(function TodayNutritionCard({
@@ -282,9 +301,15 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   const [attachedPhoto, setAttachedPhoto] = useState<CompressedImageResult | null>(null);
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
 
-  /* --- inline quantity editor --- */
+  /* --- inline quantity & optional macro editor --- */
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editAmount, setEditAmount] = useState('');
+  const [showMacroEditor, setShowMacroEditor] = useState(false);
+  const [editProtein, setEditProtein] = useState('');
+  const [editCarbs, setEditCarbs] = useState('');
+  const [editFat, setEditFat] = useState('');
+  const [editCalories, setEditCalories] = useState('');
+  const [macroCaloriesManual, setMacroCaloriesManual] = useState(false);
 
   /* --- meal presets --- */
   const [presets, setPresets] = useState<NutritionPreset[]>([]);
@@ -294,6 +319,8 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
 
   const isMountedRef = useRef(true);
   const todayDateRef = useRef(todayDate);
+  const foodItemsRef = useRef(foodItems);
+  foodItemsRef.current = foodItems;
   const lastSyncKeyRef = useRef('');
   const lastSyncedDateRef = useRef(todayDate);
   const isDirtyRef = useRef(false);
@@ -354,6 +381,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     setJustSaved(false);
     setAiError(null);
     setEditingItemId(null);
+    setShowMacroEditor(false);
     setLastAiAdded(null);
     setAttachedPhoto(null);
   }, [initialEntry, syncKey, todayDate]);
@@ -712,6 +740,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     triggerHapticSelection();
     setFoodItems([]);
     setEditingItemId(null);
+    setShowMacroEditor(false);
     setLastAiAdded(null);
     markDirty();
   }, [foodItems.length, markDirty]);
@@ -721,6 +750,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     const copied = insights.yesterdayFoods.map((item) => ({ ...item }));
     setFoodItems(copied);
     setEditingItemId(null);
+    setShowMacroEditor(false);
     setLastAiAdded(null);
     markDirty();
     triggerHapticSuccess();
@@ -767,7 +797,15 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     [foodItems, markDirty],
   );
 
-  /* ------------------------ inline quantity editing ---------------------- */
+  /* ------------------------ inline quantity & macro editing -------------- */
+
+  const populateMacroDraft = useCallback((item: NutritionFoodLogItem) => {
+    setEditProtein(formatMacro(item.unitProtein * item.quantity));
+    setEditCarbs(formatMacro(item.unitCarbs * item.quantity));
+    setEditFat(formatMacro(item.unitFat * item.quantity));
+    setEditCalories(String(Math.round(item.unitCalories * item.quantity)));
+    setMacroCaloriesManual(false);
+  }, []);
 
   const handleToggleEditQuantity = useCallback(
     (item: NutritionFoodLogItem) => {
@@ -775,6 +813,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
 
       if (editingItemId === item.id) {
         setEditingItemId(null);
+        setShowMacroEditor(false);
         return;
       }
 
@@ -784,9 +823,11 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
           ? String(gramAmountFromQuantity(item.quantity, base.amount))
           : formatQuantity(item.quantity),
       );
+      populateMacroDraft(item);
+      setShowMacroEditor(false);
       setEditingItemId(item.id);
     },
-    [editingItemId],
+    [editingItemId, populateMacroDraft],
   );
 
   const handleCommitQuantity = useCallback(
@@ -798,7 +839,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
       if (!Number.isFinite(value) || value <= 0) return;
 
       const nextQuantity = base
-        ? clampFoodQuantity(quantityFromGramAmount(value, base.amount), 0.1, 20)
+        ? quantityFromGramAmount(value, base.amount)
         : clampFoodQuantity(value, 0.1, 20);
 
       if (!Number.isFinite(nextQuantity) || nextQuantity <= 0) return;
@@ -810,9 +851,84 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
       );
       markDirty();
       setEditingItemId(null);
+      setShowMacroEditor(false);
       triggerHapticSelection();
     },
     [markDirty],
+  );
+
+  const handleToggleMacroEditor = useCallback(
+    (item: NutritionFoodLogItem) => {
+      triggerHapticSelection();
+      setShowMacroEditor((prev) => {
+        if (!prev) {
+          populateMacroDraft(item);
+        }
+        return !prev;
+      });
+    },
+    [populateMacroDraft],
+  );
+
+  const handleMacroFieldChange = useCallback(
+    (field: 'protein' | 'carbs' | 'fat', text: string) => {
+      const nextP = field === 'protein' ? text : editProtein;
+      const nextC = field === 'carbs' ? text : editCarbs;
+      const nextF = field === 'fat' ? text : editFat;
+
+      if (field === 'protein') setEditProtein(text);
+      else if (field === 'carbs') setEditCarbs(text);
+      else setEditFat(text);
+
+      if (!macroCaloriesManual) {
+        const p = parseNonNegativeInput(nextP) ?? 0;
+        const c = parseNonNegativeInput(nextC) ?? 0;
+        const f = parseNonNegativeInput(nextF) ?? 0;
+        setEditCalories(String(Math.round(p * 4 + c * 4 + f * 9)));
+      }
+    },
+    [editCarbs, editFat, editProtein, macroCaloriesManual],
+  );
+
+  const handleMacroCaloriesChange = useCallback((text: string) => {
+    setEditCalories(text);
+    setMacroCaloriesManual(true);
+  }, []);
+
+  const handleCommitMacroEdit = useCallback(
+    (item: NutritionFoodLogItem) => {
+      const p = parseNonNegativeInput(editProtein);
+      const c = parseNonNegativeInput(editCarbs);
+      const f = parseNonNegativeInput(editFat);
+      if (p === null && c === null && f === null) return;
+
+      const totalProtein = p ?? 0;
+      const totalCarbs = c ?? 0;
+      const totalFat = f ?? 0;
+      const parsedCal = parseNonNegativeInput(editCalories);
+      const totalCalories =
+        macroCaloriesManual && parsedCal !== null
+          ? Math.round(parsedCal)
+          : Math.round(totalProtein * 4 + totalCarbs * 4 + totalFat * 9);
+
+      setFoodItems((prev) =>
+        prev.map((entry) =>
+          entry.id === item.id
+            ? applyFoodItemMacroEdit(entry, {
+                totalProtein,
+                totalCarbs,
+                totalFat,
+                totalCalories,
+              })
+            : entry,
+        ),
+      );
+      markDirty();
+      setEditingItemId(null);
+      setShowMacroEditor(false);
+      triggerHapticSuccess();
+    },
+    [editCalories, editCarbs, editFat, editProtein, macroCaloriesManual, markDirty],
   );
 
   /* ------------------------- web photo selection ------------------------- */
@@ -919,6 +1035,22 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     setMealParseError(null);
 
     try {
+      const currentSnapshot = foodItemsRef.current;
+      const existingItemsPayload =
+        currentSnapshot.length > 0
+          ? currentSnapshot.slice(0, 30).map((item) => ({
+              id: item.id,
+              nameZh: item.nameZh || item.nameEn,
+              ...(item.nameEn ? { nameEn: item.nameEn } : {}),
+              serving: item.serving,
+              quantity: item.quantity,
+              totalCalories: Math.round(item.unitCalories * item.quantity),
+              totalProtein: Math.round(item.unitProtein * item.quantity * 10) / 10,
+              totalCarbs: Math.round(item.unitCarbs * item.quantity * 10) / 10,
+              totalFat: Math.round(item.unitFat * item.quantity * 10) / 10,
+            }))
+          : undefined;
+
       const response = await requestNutritionParse({
         text: text.length > 0 ? text : undefined,
         imageBase64: photoSnapshot?.base64,
@@ -927,6 +1059,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
         bodyweight: latestBodyweightKg ?? undefined,
         proteinTarget: targets.proteinTarget,
         calorieTarget: targets.calorieTarget,
+        ...(existingItemsPayload ? { existingItems: existingItemsPayload } : {}),
       });
 
       if (
@@ -937,25 +1070,32 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
         return;
       }
 
-      const parsedItems = parseAiMealItems(response?.data?.items);
+      const latestItems = foodItemsRef.current;
+      const previousItemsSnapshot = latestItems.map((item) => ({ ...item }));
+      const applied = applyAiMealParseResult(latestItems, {
+        items: response?.data?.items,
+        updates: response?.data?.updates,
+        removeIds: response?.data?.removeIds,
+      });
 
-      if (parsedItems.length === 0) {
+      if (
+        applied.addedCount === 0 &&
+        applied.updatedCount === 0 &&
+        applied.removedCount === 0
+      ) {
         setMealParseError(
           photoSnapshot
             ? isZh
               ? '未在照片中识别到清晰食物或营养表，请补一句说明或换张更清晰的照片。'
               : 'No clear food or nutrition label detected in the photo — add a note or try a clearer shot.'
             : isZh
-              ? '未识别到具体食物，可换个说法或手动添加。'
-              : 'No foods recognized — try rephrasing or add them manually.',
+              ? '未识别到具体食物或调整项，可换个说法或手动编辑。'
+              : 'No foods or adjustments recognized — try rephrasing or edit manually.',
         );
         return;
       }
 
-      const addedTotals = calculateFoodTotals(parsedItems);
-      const addedIds = parsedItems.map((item) => item.id);
-
-      setFoodItems((prev) => [...prev, ...parsedItems]);
+      setFoodItems(applied.nextItems);
 
       const suggestedRaw = response?.data?.suggestedTags;
       const suggested = Array.isArray(suggestedRaw)
@@ -971,11 +1111,15 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
       setAttachedPhoto(null);
       setMealParseError(null);
       setLastAiAdded({
-        ids: addedIds,
-        count: parsedItems.length,
-        calories: addedTotals.calories,
-        protein: addedTotals.protein,
+        previousItems: previousItemsSnapshot,
+        addedCount: applied.addedCount,
+        updatedCount: applied.updatedCount,
+        removedCount: applied.removedCount,
+        deltaCalories: applied.deltaCalories,
+        deltaProtein: applied.deltaProtein,
+        deltaFat: applied.deltaFat,
         fromPhoto: Boolean(photoSnapshot),
+        reason: applied.reasons[0],
       });
       triggerHapticSuccess();
     } catch {
@@ -1008,8 +1152,7 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
   const handleUndoAiMeal = useCallback(() => {
     if (!lastAiAdded) return;
     triggerHapticSelection();
-    const idsToRemove = new Set(lastAiAdded.ids);
-    setFoodItems((prev) => prev.filter((item) => !idsToRemove.has(item.id)));
+    setFoodItems(lastAiAdded.previousItems.map((item) => ({ ...item })));
     setLastAiAdded(null);
     markDirty();
   }, [lastAiAdded, markDirty]);
@@ -2149,6 +2292,198 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
                               </Pressable>
                             ))}
                           </View>
+
+                          <Pressable
+                            testID={`macro-editor-toggle-${item.id}`}
+                            onPress={() => handleToggleMacroEditor(item)}
+                            style={({ pressed }) => [
+                              styles.macroDisclosureRow,
+                              pressed && styles.pressed,
+                            ]}
+                            hitSlop={4}
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: showMacroEditor }}
+                            accessibilityLabel={
+                              isZh
+                                ? `微调 ${displayName} 营养素`
+                                : `Fine-tune macros for ${displayName}`
+                            }
+                          >
+                            <Text style={styles.macroDisclosureLabel} numberOfLines={1}>
+                              {isZh ? '微调营养素' : 'Fine-tune macros'}
+                            </Text>
+                            <View style={styles.macroDisclosureRight}>
+                              {!showMacroEditor ? (
+                                <Text
+                                  style={styles.macroDisclosureHint}
+                                  numberOfLines={1}
+                                >
+                                  {isZh ? '蛋白 · 碳水 · 脂肪' : 'P · C · F'}
+                                </Text>
+                              ) : null}
+                              <View
+                                style={[
+                                  styles.arrowWrap,
+                                  showMacroEditor && styles.arrowExpanded,
+                                ]}
+                              >
+                                <Svg width={12} height={12} viewBox="0 0 12 12">
+                                  <Path
+                                    d="M2.5 4.5L6 8L9.5 4.5"
+                                    stroke={theme.textSecondary}
+                                    strokeWidth={1.75}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    fill="none"
+                                  />
+                                </Svg>
+                              </View>
+                            </View>
+                          </Pressable>
+
+                          {showMacroEditor ? (
+                            <View style={styles.macroEditorBody}>
+                              <View style={styles.macroInputGrid}>
+                                <View style={styles.macroInputCol}>
+                                  <Text
+                                    style={styles.macroInputLabel}
+                                    numberOfLines={1}
+                                  >
+                                    {isZh ? '蛋白质 (g)' : 'Protein (g)'}
+                                  </Text>
+                                  <TextInput
+                                    testID={`macro-protein-input-${item.id}`}
+                                    value={editProtein}
+                                    onChangeText={(val) =>
+                                      handleMacroFieldChange('protein', val)
+                                    }
+                                    keyboardType="decimal-pad"
+                                    style={styles.macroInput}
+                                    placeholder="0"
+                                    placeholderTextColor={theme.textTertiary}
+                                    returnKeyType="done"
+                                    onSubmitEditing={() =>
+                                      handleCommitMacroEdit(item)
+                                    }
+                                    accessibilityLabel={
+                                      isZh ? '蛋白质克数' : 'Protein grams'
+                                    }
+                                  />
+                                </View>
+
+                                <View style={styles.macroInputCol}>
+                                  <Text
+                                    style={styles.macroInputLabel}
+                                    numberOfLines={1}
+                                  >
+                                    {isZh ? '碳水 (g)' : 'Carbs (g)'}
+                                  </Text>
+                                  <TextInput
+                                    testID={`macro-carbs-input-${item.id}`}
+                                    value={editCarbs}
+                                    onChangeText={(val) =>
+                                      handleMacroFieldChange('carbs', val)
+                                    }
+                                    keyboardType="decimal-pad"
+                                    style={styles.macroInput}
+                                    placeholder="0"
+                                    placeholderTextColor={theme.textTertiary}
+                                    returnKeyType="done"
+                                    onSubmitEditing={() =>
+                                      handleCommitMacroEdit(item)
+                                    }
+                                    accessibilityLabel={
+                                      isZh ? '碳水克数' : 'Carbs grams'
+                                    }
+                                  />
+                                </View>
+
+                                <View style={styles.macroInputCol}>
+                                  <Text
+                                    style={styles.macroInputLabel}
+                                    numberOfLines={1}
+                                  >
+                                    {isZh ? '脂肪 (g)' : 'Fat (g)'}
+                                  </Text>
+                                  <TextInput
+                                    testID={`macro-fat-input-${item.id}`}
+                                    value={editFat}
+                                    onChangeText={(val) =>
+                                      handleMacroFieldChange('fat', val)
+                                    }
+                                    keyboardType="decimal-pad"
+                                    style={styles.macroInput}
+                                    placeholder="0"
+                                    placeholderTextColor={theme.textTertiary}
+                                    returnKeyType="done"
+                                    onSubmitEditing={() =>
+                                      handleCommitMacroEdit(item)
+                                    }
+                                    accessibilityLabel={
+                                      isZh ? '脂肪克数' : 'Fat grams'
+                                    }
+                                  />
+                                </View>
+                              </View>
+
+                              <View style={styles.macroCalorieRow}>
+                                <View style={styles.macroCalorieInputWrap}>
+                                  <Text
+                                    style={styles.macroInputLabel}
+                                    numberOfLines={1}
+                                  >
+                                    {isZh ? '热量' : 'Calories'}
+                                  </Text>
+                                  <TextInput
+                                    testID={`macro-calories-input-${item.id}`}
+                                    value={editCalories}
+                                    onChangeText={handleMacroCaloriesChange}
+                                    keyboardType="decimal-pad"
+                                    style={styles.macroCalorieInput}
+                                    placeholder="0"
+                                    placeholderTextColor={theme.textTertiary}
+                                    returnKeyType="done"
+                                    onSubmitEditing={() =>
+                                      handleCommitMacroEdit(item)
+                                    }
+                                    accessibilityLabel={
+                                      isZh ? '热量千卡' : 'Calories kcal'
+                                    }
+                                  />
+                                  <Text
+                                    style={styles.qtyEditorUnit}
+                                    numberOfLines={1}
+                                  >
+                                    {macroCaloriesManual
+                                      ? 'kcal'
+                                      : isZh
+                                        ? 'kcal · 自动'
+                                        : 'kcal · auto'}
+                                  </Text>
+                                </View>
+
+                                <Pressable
+                                  testID={`macro-editor-apply-${item.id}`}
+                                  onPress={() => handleCommitMacroEdit(item)}
+                                  style={({ pressed }) => [
+                                    styles.qtyEditorConfirm,
+                                    pressed && styles.pressed,
+                                  ]}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={
+                                    isZh ? '应用营养素微调' : 'Apply macro adjustment'
+                                  }
+                                >
+                                  <Text
+                                    style={styles.qtyEditorConfirmText}
+                                    numberOfLines={1}
+                                  >
+                                    {isZh ? '应用' : 'Apply'}
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            </View>
+                          ) : null}
                         </View>
                       ) : null}
                     </View>
@@ -2312,25 +2647,68 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
             {lastAiAdded ? (
               <View style={styles.aiAddedBanner}>
                 <Text style={styles.aiAddedText} numberOfLines={2}>
-                  {lastAiAdded.fromPhoto
-                    ? isZh
-                      ? `✨ 识图添加 ${lastAiAdded.count} 项（+${lastAiAdded.calories} kcal · +${formatMacro(
-                          lastAiAdded.protein,
-                        )}g 蛋白）`
-                      : `✨ Photo added ${lastAiAdded.count} item${
-                          lastAiAdded.count === 1 ? '' : 's'
-                        } (+${lastAiAdded.calories} kcal · +${formatMacro(
-                          lastAiAdded.protein,
-                        )}g protein)`
-                    : isZh
-                      ? `AI 已添加 ${lastAiAdded.count} 项（+${lastAiAdded.calories} kcal · +${formatMacro(
-                          lastAiAdded.protein,
-                        )}g 蛋白）`
-                      : `AI added ${lastAiAdded.count} item${
-                          lastAiAdded.count === 1 ? '' : 's'
-                        } (+${lastAiAdded.calories} kcal · +${formatMacro(
-                          lastAiAdded.protein,
-                        )}g protein)`}
+                  {lastAiAdded.updatedCount === 0 && lastAiAdded.removedCount === 0
+                    ? lastAiAdded.fromPhoto
+                      ? isZh
+                        ? `✨ 识图添加 ${lastAiAdded.addedCount} 项（+${lastAiAdded.deltaCalories} kcal · +${formatMacro(
+                            lastAiAdded.deltaProtein,
+                          )}g 蛋白）`
+                        : `✨ Photo added ${lastAiAdded.addedCount} item${
+                            lastAiAdded.addedCount === 1 ? '' : 's'
+                          } (+${lastAiAdded.deltaCalories} kcal · +${formatMacro(
+                            lastAiAdded.deltaProtein,
+                          )}g protein)`
+                      : isZh
+                        ? `AI 已添加 ${lastAiAdded.addedCount} 项（+${lastAiAdded.deltaCalories} kcal · +${formatMacro(
+                            lastAiAdded.deltaProtein,
+                          )}g 蛋白）`
+                        : `AI added ${lastAiAdded.addedCount} item${
+                            lastAiAdded.addedCount === 1 ? '' : 's'
+                          } (+${lastAiAdded.deltaCalories} kcal · +${formatMacro(
+                            lastAiAdded.deltaProtein,
+                          )}g protein)`
+                    : (() => {
+                        const parts: string[] = [];
+                        if (lastAiAdded.updatedCount > 0) {
+                          parts.push(
+                            isZh
+                              ? `调整 ${lastAiAdded.updatedCount} 项`
+                              : `updated ${lastAiAdded.updatedCount}`,
+                          );
+                        }
+                        if (lastAiAdded.removedCount > 0) {
+                          parts.push(
+                            isZh
+                              ? `移除 ${lastAiAdded.removedCount} 项`
+                              : `removed ${lastAiAdded.removedCount}`,
+                          );
+                        }
+                        if (lastAiAdded.addedCount > 0) {
+                          parts.push(
+                            isZh
+                              ? `添加 ${lastAiAdded.addedCount} 项`
+                              : `added ${lastAiAdded.addedCount}`,
+                          );
+                        }
+                        const actionSummary = parts.join(isZh ? '、' : ', ');
+                        const macroDetail =
+                          lastAiAdded.deltaFat !== 0
+                            ? isZh
+                              ? ` · 脂肪 ${formatSignedDelta(lastAiAdded.deltaFat)}g`
+                              : ` · Fat ${formatSignedDelta(lastAiAdded.deltaFat)}g`
+                            : lastAiAdded.deltaProtein !== 0
+                              ? isZh
+                                ? ` · 蛋白 ${formatSignedDelta(lastAiAdded.deltaProtein)}g`
+                                : ` · Protein ${formatSignedDelta(lastAiAdded.deltaProtein)}g`
+                              : '';
+                        return isZh
+                          ? `AI 已${actionSummary}（${formatSignedDelta(
+                              lastAiAdded.deltaCalories,
+                            )} kcal${macroDetail}）`
+                          : `AI ${actionSummary} (${formatSignedDelta(
+                              lastAiAdded.deltaCalories,
+                            )} kcal${macroDetail})`;
+                      })()}
                 </Text>
                 <Pressable
                   testID="ai-meal-undo-button"
@@ -2340,7 +2718,9 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
                     pressed && styles.pressed,
                   ]}
                   accessibilityRole="button"
-                  accessibilityLabel={isZh ? '撤销 AI 添加的食物' : 'Undo AI added foods'}
+                  accessibilityLabel={
+                    isZh ? '撤销本次 AI 操作' : 'Undo last AI meal action'
+                  }
                 >
                   <Text style={styles.aiAddedUndoText} numberOfLines={1}>
                     {isZh ? '撤销' : 'Undo'}
@@ -3261,6 +3641,91 @@ const createStyles = (theme: ColorPalette) =>
     qtyQuickButtonText: {
       ...typography.caption,
       fontWeight: '500',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    macroDisclosureRow: {
+      marginTop: spacing.xs,
+      paddingTop: spacing.sm,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
+      minHeight: 36,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    macroDisclosureLabel: {
+      ...typography.caption,
+      fontWeight: '500',
+      color: theme.textSecondary,
+    },
+    macroDisclosureRight: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    macroDisclosureHint: {
+      ...typography.caption,
+      fontWeight: '400',
+      color: theme.textTertiary,
+    },
+    macroEditorBody: {
+      gap: spacing.sm,
+      paddingTop: spacing.xs,
+    },
+    macroInputGrid: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing.sm,
+    },
+    macroInputCol: {
+      flex: 1,
+      minWidth: 0,
+      gap: spacing.xs,
+    },
+    macroInputLabel: {
+      ...typography.caption,
+      fontWeight: '500',
+      color: theme.textSecondary,
+    },
+    macroInput: {
+      minHeight: 40,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+      ...typography.subhead,
+      fontWeight: '600',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    macroCalorieRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    macroCalorieInputWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      flex: 1,
+      minWidth: 0,
+    },
+    macroCalorieInput: {
+      width: 78,
+      minHeight: 40,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+      ...typography.subhead,
+      fontWeight: '600',
       color: theme.textPrimary,
       fontVariant: ['tabular-nums'],
     },

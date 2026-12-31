@@ -242,6 +242,18 @@ const nutritionTagsSchema = z.object({
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/;
 
+const nutritionParseExistingItemSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  nameZh: z.string().trim().max(80),
+  nameEn: z.string().trim().max(80).optional(),
+  serving: z.string().trim().max(40),
+  quantity: z.number().min(0.05).max(50),
+  totalCalories: z.number().min(0).max(15000),
+  totalProtein: z.number().min(0).max(1000),
+  totalCarbs: z.number().min(0).max(2000),
+  totalFat: z.number().min(0).max(1000),
+});
+
 const nutritionParseSchema = z.object({
   text: z.string().trim().max(600).optional(),
   imageBase64: z
@@ -258,6 +270,7 @@ const nutritionParseSchema = z.object({
   bodyweight: z.number().min(20).max(300).optional(),
   proteinTarget: z.number().min(20).max(500).optional(),
   calorieTarget: z.number().min(500).max(10000).optional(),
+  existingItems: z.array(nutritionParseExistingItemSchema).max(30).optional(),
 }).refine(
   (data) => Boolean((data.text && data.text.length > 0) || (data.imageBase64 && data.imageBase64.length > 0)),
   { message: 'Either text or imageBase64 is required' },
@@ -473,7 +486,10 @@ const VALID_ITEM_CONFIDENCE = ['high', 'medium', 'low'] as const;
 
 const MAX_ITEM_GRAMS = 5000;
 
-const sanitizeNutritionParseResponse = (content: unknown) => {
+const sanitizeNutritionParseResponse = (
+  content: unknown,
+  requestData?: z.infer<typeof nutritionParseSchema>,
+) => {
   const round1 = (n: number) => Math.round(n * 10) / 10;
   const toClampedMacro = (v: unknown, max: number): number => {
     if (v == null || v === '') return 0;
@@ -569,6 +585,93 @@ const sanitizeNutritionParseResponse = (content: unknown) => {
     })
     .slice(0, 12);
 
+  const existingById = new Map(
+    (requestData?.existingItems ?? []).map((item) => [item.id, item]),
+  );
+
+  const toOptionalClampedNumber = (v: unknown, max: number): number | undefined => {
+    if (v == null || v === '') return undefined;
+    const n = typeof v === 'number' ? v : Number(v);
+    if (!Number.isFinite(n) || n < 0) return undefined;
+    return Math.min(max, n);
+  };
+
+  const rawUpdates = Array.isArray(obj.updates) ? obj.updates : [];
+  const seenUpdateIds = new Set<string>();
+  const updates: Array<Record<string, unknown>> = [];
+  for (const raw of rawUpdates) {
+    if (updates.length >= 12) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>;
+    const targetId = typeof r.targetId === 'string' ? r.targetId.trim() : '';
+    if (!targetId || seenUpdateIds.has(targetId)) continue;
+    const existing = existingById.get(targetId);
+    if (!existing) continue;
+
+    const totalProteinRaw = toOptionalClampedNumber(r.totalProtein, 1000);
+    const totalCarbsRaw = toOptionalClampedNumber(r.totalCarbs, 2000);
+    const totalFatRaw = toOptionalClampedNumber(r.totalFat, 1000);
+    const totalCaloriesRaw = toOptionalClampedNumber(r.totalCalories, 15000);
+    const quantityRaw = toOptionalClampedNumber(r.quantity, 20);
+    const servingRaw =
+      typeof r.serving === 'string' ? r.serving.trim().slice(0, 30) : '';
+    const reasonRaw =
+      typeof r.reason === 'string' ? r.reason.trim().slice(0, 60) : '';
+
+    const hasMacroEdit =
+      totalProteinRaw !== undefined ||
+      totalCarbsRaw !== undefined ||
+      totalFatRaw !== undefined ||
+      totalCaloriesRaw !== undefined;
+    const hasPortionEdit =
+      (quantityRaw !== undefined && quantityRaw > 0) || servingRaw.length > 0;
+
+    if (!hasMacroEdit && !hasPortionEdit) continue;
+
+    const update: Record<string, unknown> = { targetId };
+    if (totalProteinRaw !== undefined) update.totalProtein = round1(totalProteinRaw);
+    if (totalCarbsRaw !== undefined) update.totalCarbs = round1(totalCarbsRaw);
+    if (totalFatRaw !== undefined) update.totalFat = round1(totalFatRaw);
+
+    if (totalCaloriesRaw !== undefined) {
+      update.totalCalories = Math.round(totalCaloriesRaw);
+    } else if (hasMacroEdit) {
+      const nextP = totalProteinRaw ?? existing.totalProtein;
+      const nextC = totalCarbsRaw ?? existing.totalCarbs;
+      const nextF = totalFatRaw ?? existing.totalFat;
+      const derivedCal = Math.max(
+        0,
+        Math.round(
+          existing.totalCalories +
+            (nextP - existing.totalProtein) * 4 +
+            (nextC - existing.totalCarbs) * 4 +
+            (nextF - existing.totalFat) * 9,
+        ),
+      );
+      update.totalCalories = Math.min(15000, derivedCal);
+    }
+
+    if (servingRaw.length > 0) update.serving = servingRaw;
+    if (quantityRaw !== undefined && quantityRaw > 0) {
+      update.quantity = Math.round(Math.min(20, Math.max(0.1, quantityRaw)) * 10000) / 10000;
+    }
+    if (reasonRaw.length > 0) update.reason = reasonRaw;
+
+    seenUpdateIds.add(targetId);
+    updates.push(update);
+  }
+
+  const rawRemoveIds = Array.isArray(obj.removeIds) ? obj.removeIds : [];
+  const removeIds: string[] = [];
+  for (const rawId of rawRemoveIds) {
+    if (removeIds.length >= 12) break;
+    if (typeof rawId !== 'string') continue;
+    const trimmed = rawId.trim();
+    if (!trimmed || seenUpdateIds.has(trimmed) || removeIds.includes(trimmed)) continue;
+    if (!existingById.has(trimmed)) continue;
+    removeIds.push(trimmed);
+  }
+
   const rawTags = Array.isArray(obj.suggestedTags) ? obj.suggestedTags : [];
   const suggestedTags: string[] = [];
   for (const tag of rawTags) {
@@ -579,7 +682,7 @@ const sanitizeNutritionParseResponse = (content: unknown) => {
     if (suggestedTags.length >= 3) break;
   }
 
-  return { items, suggestedTags };
+  return { items, updates, removeIds, suggestedTags };
 };
 
 const VALID_COACH_STATUSES = [
