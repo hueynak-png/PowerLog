@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
+import { TOTAL_ONBOARDING_STEPS } from '@/src/lib/onboardingSteps';
 import {
   getScopedLocalStorageItem,
   removeScopedLocalStorageItem,
@@ -9,8 +10,8 @@ import {
   setScopedLocalStorageItem,
 } from '@/src/lib/storageNamespace';
 
-export const TOTAL_ONBOARDING_STEPS = 6;
-export const ONBOARDING_STORAGE_KEY = 'ironbase-onboarding-v1';
+export { TOTAL_ONBOARDING_STEPS };
+export const ONBOARDING_STORAGE_KEY = 'ironbase-onboarding-v2';
 
 const DONE_VALUE = 'done';
 
@@ -30,6 +31,7 @@ export interface OnboardingState {
   goToStep: (step: number) => void;
   completeOnboarding: () => Promise<void>;
   dismissOnboarding: () => Promise<void>;
+  dismissForSession: () => void;
   resetOnboarding: () => Promise<void>;
 }
 
@@ -101,6 +103,19 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
       const done = await readPersistedCompletion(scope);
       // Ignore stale result if the active user changed while awaiting AsyncStorage.
       if (scopedStorageKey(ONBOARDING_STORAGE_KEY) !== scope) {
+        return;
+      }
+
+      const latest = get();
+      if (latest.isVisible && latest.mode === 'replay') {
+        set({
+          isHydrated: true,
+          hydratedScope: scope,
+          hasCompleted: done,
+          isVisible: true,
+          mode: 'replay',
+          currentStep: latest.currentStep,
+        });
         return;
       }
 
@@ -185,6 +200,10 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
       return;
     }
 
+    set({ isVisible: false });
+  },
+
+  dismissForSession: () => {
     set({ isVisible: false });
   },
 

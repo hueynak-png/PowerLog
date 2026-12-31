@@ -5,18 +5,13 @@ import Svg, { Path } from 'react-native-svg';
 
 import { Button } from '@/src/components/ui/Button';
 import { triggerHapticSelection } from '@/src/lib/haptics';
+import {
+  ONBOARDING_STEP_KEYS,
+  TOTAL_ONBOARDING_STEPS,
+} from '@/src/lib/onboardingSteps';
 import { useOnboardingStore } from '@/src/stores/useOnboardingStore';
 import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
 import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
-
-const CHAPTER_KEYS = [
-  'welcome',
-  'profile',
-  'programs',
-  'recording',
-  'analytics',
-  'aiCloud',
-] as const;
 
 type RpeRowKey = 'rpe10' | 'rpe89' | 'rpe7' | 'rpe6';
 
@@ -79,14 +74,14 @@ export function GuideAndTutorialSection() {
     <CollapsibleSettingsCard
       title={t('onboarding.settingsCardTitle')}
       summary={t('onboarding.settingsCardSummary')}
-      badge={t('onboarding.settingsCardBadge')}
+      badge={t('onboarding.settingsCardBadge', { count: TOTAL_ONBOARDING_STEPS })}
       badgeTone="primary"
     >
       <Button
         title={t('onboarding.replayWalkthrough')}
         variant="primary"
         size="md"
-        fullWidth
+        style={styles.replayButton}
         onPress={() => handleOpenStep(0)}
         testID="replay-onboarding-button"
       />
@@ -94,7 +89,7 @@ export function GuideAndTutorialSection() {
       <View style={styles.sectionBlock}>
         <Text style={styles.sectionLabel}>{t('onboarding.quickJumpTitle')}</Text>
         <View style={styles.chipsWrap}>
-          {CHAPTER_KEYS.map((key, index) => (
+          {ONBOARDING_STEP_KEYS.map((key, index) => (
             <Pressable
               key={key}
               accessibilityRole="button"
@@ -105,15 +100,17 @@ export function GuideAndTutorialSection() {
                 pressed && styles.chipPressed,
               ]}
             >
-              <Text style={styles.chapterChipIndex}>{index + 1}</Text>
+              <Text style={styles.chapterChipIndex}>
+                {String(index + 1).padStart(2, '0')}
+              </Text>
               <Text style={styles.chapterChipLabel}>
                 {t(`onboarding.steps.${key}.chipLabel`)}
               </Text>
-              <Svg width={12} height={12} viewBox="0 0 24 24" fill="none">
+              <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
                 <Path
                   d="M9 6l6 6-6 6"
                   stroke={theme.textTertiary}
-                  strokeWidth={2.2}
+                  strokeWidth={1.75}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -123,7 +120,7 @@ export function GuideAndTutorialSection() {
         </View>
       </View>
 
-      <View style={styles.rpeCard}>
+      <View style={styles.rpeBlock}>
         <View style={styles.rpeHeader}>
           <Text style={styles.rpeTitle}>{t('onboarding.rpeGuideTitle')}</Text>
           <Text style={styles.rpeSubtitle}>{t('onboarding.rpeGuideSubtitle')}</Text>
@@ -139,7 +136,7 @@ export function GuideAndTutorialSection() {
                 style={[
                   styles.rpeRow,
                   !isLast && {
-                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderBottomWidth: 1,
                     borderBottomColor: theme.divider,
                   },
                 ]}
@@ -182,26 +179,32 @@ export function GuideAndTutorialSection() {
 
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
+    replayButton: {
+      width: '100%',
+      maxWidth: 360,
+      alignSelf: 'flex-start',
+    },
     sectionBlock: {
       gap: spacing.sm,
     },
     sectionLabel: {
       ...typography.caption,
       color: theme.textTertiary,
-      fontWeight: '700',
+      fontWeight: '500',
     },
     chipsWrap: {
       flexDirection: 'row',
       flexWrap: 'wrap',
-      gap: spacing.xs + 2,
+      gap: spacing.sm,
     },
     chapterChip: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      gap: spacing.xs,
+      minHeight: 44,
       paddingHorizontal: spacing.md,
-      paddingVertical: 8,
-      borderRadius: radius.full,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceSecondary,
       borderWidth: 1,
       borderColor: theme.borderLight,
@@ -213,80 +216,82 @@ const createStyles = (theme: ColorPalette) =>
     chapterChipIndex: {
       ...typography.caption,
       color: theme.primary,
-      fontWeight: '800',
+      fontWeight: '600',
       fontVariant: ['tabular-nums'],
     },
     chapterChipLabel: {
       ...typography.footnote,
       color: theme.textPrimary,
-      fontWeight: '600',
+      fontWeight: '500',
     },
-    rpeCard: {
-      borderRadius: radius.lg,
-      backgroundColor: theme.surfaceSecondary,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.borderLight,
-      padding: spacing.md,
-      gap: spacing.sm + 2,
+    rpeBlock: {
+      borderTopWidth: 1,
+      borderTopColor: theme.divider,
+      paddingTop: spacing.lg,
+      gap: spacing.md,
     },
     rpeHeader: {
-      gap: 2,
+      gap: spacing.xs,
     },
     rpeTitle: {
       ...typography.subhead,
       color: theme.textPrimary,
-      fontWeight: '700',
+      fontWeight: '600',
     },
     rpeSubtitle: {
-      ...typography.caption,
+      ...typography.footnote,
       color: theme.textSecondary,
-      lineHeight: 17,
+      fontWeight: '400',
     },
     rpeTable: {
-      gap: 0,
+      borderRadius: radius.md,
+      backgroundColor: theme.surfaceSecondary,
+      borderWidth: 1,
+      borderColor: theme.border,
+      overflow: 'hidden',
     },
     rpeRow: {
       flexDirection: 'row',
       alignItems: 'flex-start',
       gap: spacing.md,
-      paddingVertical: spacing.sm + 2,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.md,
     },
     rpeRowLeft: {
-      width: 86,
+      minWidth: 96,
       alignItems: 'flex-start',
-      gap: 4,
+      gap: spacing.xs,
       flexShrink: 0,
     },
     rpePill: {
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       borderWidth: 1,
       paddingHorizontal: spacing.sm,
-      paddingVertical: 2,
+      paddingVertical: spacing.xs,
     },
     rpePillText: {
       ...typography.caption,
-      fontWeight: '800',
+      fontWeight: '600',
       fontVariant: ['tabular-nums'],
     },
     rirText: {
       ...typography.caption,
-      color: theme.textTertiary,
-      fontWeight: '700',
-      paddingLeft: 2,
+      color: theme.textSecondary,
+      fontWeight: '500',
       fontVariant: ['tabular-nums'],
     },
     rpeRowRight: {
       flex: 1,
-      gap: 2,
+      gap: spacing.xs,
     },
     zoneTitle: {
       ...typography.footnote,
       color: theme.textPrimary,
-      fontWeight: '700',
+      fontWeight: '600',
     },
     zoneDesc: {
-      ...typography.caption,
+      ...typography.footnote,
       color: theme.textSecondary,
-      lineHeight: 17,
+      fontWeight: '400',
     },
   });

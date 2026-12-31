@@ -1072,13 +1072,8 @@
     "searchExerciseHint": "Search by English, 中文, or family",
     "noExercisesFound": "No exercises found.",
     "yyyyMMDD": "YYYY-MM-DD",
-    "tracked": "Tracked",
-    "recoveryKey": "Recovery Key",
-    "backupFailed": "Backup failed",
     "defaultsHint": "Defaults used when creating future sessions.",
     "aiConnectionHint": "Connection used for weekly review and workout analysis.",
-    "cloudSyncSubtitle": "Sync and restore your data across browsers and installed web apps with your Recovery Key.",
-    "dataBackupSubtitle": "Download or import a local database backup file on web.",
     "localBackupRecovery": "Local Backup Recovery",
     "localBackupRecoveryHint": "View and restore automatically saved local snapshots.",
     "localBackupRecoveryDesc": "When you restore from cloud or import a file, IronBase saves the current local database before overwriting it. Use this to recover earlier data.",
@@ -1110,11 +1105,12 @@
     "finish": "Done",
     "stepBadge": "{{current}} / {{total}}",
     "chapterLabel": "Step {{index}}",
+    "keyboardHint": "← → navigate · Esc close",
     "settingsCardTitle": "Guide & Tutorial",
-    "settingsCardSummary": "Replay walkthrough, jump to chapters & RPE / RIR cheat sheet",
-    "settingsCardBadge": "6 steps",
+    "settingsCardSummary": "Replay walkthrough, jump to steps & RPE / RIR cheat sheet",
+    "settingsCardBadge": "{{count}} steps",
     "replayWalkthrough": "Replay Full Walkthrough",
-    "quickJumpTitle": "Quick Jump by Topic",
+    "quickJumpTitle": "Quick Jump by Step",
     "rpeGuideTitle": "RPE / RIR Quick Reference",
     "rpeGuideSubtitle": "Main lifts require RPE so IronBase can track e1RM and autoregulate next sets.",
     "rpeRows": {
@@ -1139,7 +1135,7 @@
       "rpe6": {
         "rpe": "RPE ≤ 6",
         "rir": "4+ RIR",
-        "zone": "Warm-up / Deload",
+        "zone": "Warm-up / Deload & Recovery",
         "desc": "Warm-up sets (excluded from hard sets) or recovery/deload sessions."
       }
     },
@@ -1147,118 +1143,138 @@
       "welcome": {
         "chipLabel": "Core Loop",
         "title": "Welcome to IronBase",
-        "subtitle": "Built for powerlifting and structured training: cycles, live RPE autoregulation, VBT form check, and nutrition reviews.",
+        "subtitle": "Built for powerlifting and periodized strength training: structured cycles, live RPE autoregulation, VBT Form Check, and training-coupled nutrition.",
         "highlights": [
           {
             "title": "3-Step Training Loop",
-            "description": "Pick or import a program → Log weight, reps & RPE with live autoregulation → Review insights & sync."
+            "description": "Pick/import a cycle → log sets with live RPE & VBT → calibrate plan & review weekly."
           },
           {
-            "title": "Offline-First On-Device Storage",
-            "description": "Log sets instantly even in zero-signal gyms; workouts, cycles, and nutrition stay safely stored on-device."
+            "title": "Offline-First Local Storage",
+            "description": "Instant launch and real-time on-device logging even in zero-signal basement gyms."
           },
           {
-            "title": "Add to Home Screen",
-            "description": "Add IronBase to your Home Screen from your browser for a full-screen app shell and rest timer push alerts."
+            "title": "PWA Fullscreen & Shortcuts",
+            "description": "Add to Home Screen for full-screen shell + rest timer push alerts; press ⌘K on desktop for instant command palette."
           }
         ]
       },
       "profile": {
-        "chipLabel": "1RM & Guardrails",
-        "title": "1RM, Bodyweight & Injury Guardrails",
+        "chipLabel": "Baseline & Guardrails",
+        "title": "Big 3 1RM, Bodyweight & Guardrails",
         "subtitle": "Set your baseline numbers and injury rules to unlock smart plate math and safety guardrails.",
         "cta": "Go to Settings",
         "highlights": [
           {
-            "title": "Auto-Load & Plate Rounding",
-            "description": "Setting Squat, Bench, and Deadlift 1RMs plus bodyweight unlocks auto-calculated weights (including 1.25 kg fine bench rounding) and macro targets."
+            "title": "Big 3 1RM & Auto Rounding",
+            "description": "Entering Squat/Bench/Deadlift 1RMs and bodyweight unlocks auto-calculated working weights (including 1.25 kg fine bench rounding) and dynamic nutrition baselines."
           },
           {
             "title": "Injury Guardrails & Blacklist",
-            "description": "Your injury guardrails apply banned exercises and safe alternatives to both AI coaching and local safety warnings."
+            "description": "Banned exercises and safe swaps apply across both local safety warnings and AI coaching."
           },
           {
-            "title": "Themes & Bilingual Support",
-            "description": "Switch between Light, Dark, or System appearance and Chinese / English anytime in Settings."
+            "title": "Light/Dark & Bilingual UI",
+            "description": "Switch Light, Dark, or System appearance and Chinese / English anytime at the top of Settings."
           }
         ]
       },
       "programs": {
-        "chipLabel": "Programs",
-        "title": "Programs & Smart Calendar",
-        "subtitle": "Choose from 11 built-in science templates, parse external AI plans, and reschedule days cleanly.",
+        "chipLabel": "Programs & Calibration",
+        "title": "11 Templates & Dynamic Calibration",
+        "subtitle": "Choose from 11 built-in science templates, parse external AI plans, and calibrate your cycle dynamically.",
         "cta": "Browse Programs",
         "highlights": [
           {
-            "title": "11 Science-Backed Templates",
-            "description": "Includes Spine-Sparing 3d, Cut 3d, Bench Spec, 5/3/1 FSL, True DUP, ULPPL, and Adam Powerlifting 33W with Training Max instantiation."
+            "title": "11 Science Templates & AI Import",
+            "description": "Includes Spine-Sparing 3d, Cut 3d, Bench Spec, 5/3/1 FSL, True DUP, ULPPL, and Adam Powerlifting 33W, plus one-tap free-text AI plan parsing."
           },
           {
-            "title": "External AI Plan Parser",
-            "description": "Paste free-text plans from Gemini or spreadsheets and convert them straight into structured weeks, days, and RPE targets."
+            "title": "Dynamic Plan Calibration",
+            "description": "Monitors completion rate, RPE drift, fatigue, and joint discomfort signals across Program, Summary, and Weekly Review to propose load/deload/TM adjustments with preview & one-tap undo."
           },
           {
             "title": "Rest-Day & Cascade Scheduling",
-            "description": "Mark today as a rest day or shift a missed session—calendar cascade rescheduling keeps your whole block aligned."
+            "description": "Mark today as a rest day or shift a missed session in Calendar to cascade remaining days cleanly."
           }
         ]
       },
       "recording": {
         "chipLabel": "Live RPE",
-        "title": "Live Recording, RPE & Pain Flag",
+        "title": "Live RPE & Joint Guardrails",
         "subtitle": "RTS RPE autoregulation paired with instant joint protection keeps every working set productive.",
         "highlights": [
           {
             "title": "RTS RPE Autoregulation",
-            "description": "Excludes warm-ups, holds conservative loads on deload weeks, and guides accessories with double-progression rep targets."
+            "description": "Excludes warm-ups, applies conservative deload logic, adjusts main-lift loads from RPE drift, and uses double progression for accessories."
           },
           {
-            "title": "Joint Discomfort [PAIN] Flag",
-            "description": "Toggle the per-exercise [PAIN] flag anytime to immediately override add-load advice and suggest safe whitelist swaps."
+            "title": "Joint Discomfort [PAIN] Override",
+            "description": "Toggle [PAIN] on any exercise to immediately override add-load cues and suggest safe whitelist substitutes."
           },
           {
-            "title": "Auto Rest Timer & Plate Visuals",
-            "description": "Completing a set starts your rest countdown automatically, and tapping load opens a visual per-side plate breakdown."
+            "title": "Auto Rest Timer & IPF Plates",
+            "description": "Completing a set starts the rest countdown (with Web Push alerts) and tapping load opens a visual per-side IPF plate breakdown."
           }
         ]
       },
-      "analytics": {
-        "chipLabel": "Analytics",
-        "title": "Nutrition & Analytics",
-        "subtitle": "Track fueling guardrails alongside strength curves, muscle volume, and rolling bodyweight trends.",
+      "formCheck": {
+        "chipLabel": "VBT Form Check",
+        "title": "VBT Form Check & AI Coach",
+        "subtitle": "Analyze replays or live camera sets on Web to quantify bar speed, depth, and bar path.",
+        "cta": "Open VBT",
+        "highlights": [
+          {
+            "title": "Replay & Live Camera Tracking",
+            "description": "Analyze uploaded lift clips or track live on Web with MediaPipe pose & barbell tracking for Squat, Bench, and Deadlift."
+          },
+          {
+            "title": "Velocity, Depth & Form Telemetry",
+            "description": "Measures mean velocity, velocity loss, bar path drift, squat depth pass rate, torso lean, and suggested RPE."
+          },
+          {
+            "title": "Set Linking, AI Coach & Export",
+            "description": "Backfill reps/RPE directly into a workout set, request keyframe-backed AI coaching, and export annotated trajectory clips."
+          }
+        ]
+      },
+      "nutritionAnalytics": {
+        "chipLabel": "Nutrition & Milestones",
+        "title": "Nutrition, Analytics & Milestones",
+        "subtitle": "Track training-coupled nutrition, strength trends, and milestones under one coherent system.",
         "cta": "View Analytics",
         "highlights": [
           {
-            "title": "Today's Nutrition & Presets",
-            "description": "Log via food DB or AI meal parsing across Cut, Recomp, Maintain, or Bulk presets with physiological fat floor and training-day carb alerts."
+            "title": "Training-Coupled Nutrition",
+            "description": "Auto-couples carbs/calories to training vs. rest days with 3-column P/C/F telemetry, low-fat guardrails, inline gram/macro tweaks, and AI text/photo in-place meal edits."
           },
           {
-            "title": "RTS e1RM & Weekly Hard Sets",
-            "description": "Monitor Big 3 RTS e1RM curves, non-warmup Weekly Muscle Hard Sets (1.0 primary / 0.5 synergist), and continuous RPE bands."
+            "title": "RTS e1RM, Hard Sets & Adaptive TDEE",
+            "description": "Tracks Big 3 e1RM trends, weekly muscle hard sets (1.0 primary / 0.5 synergist), 7-day rolling bodyweight, and weekly AI nutrition calibration."
           },
           {
-            "title": "7-Day Rolling Bodyweight Trend",
-            "description": "Smooth daily water fluctuations with a 7-day rolling average to evaluate cut pace or lean gain momentum."
+            "title": "Strength Milestones & 3D Medals",
+            "description": "Automatically derives SBD, DOTS, tonnage, and streak achievements with interactive 3D metal medal inspection and pinned next targets."
           }
         ]
       },
-      "aiCloud": {
+      "aiSync": {
         "chipLabel": "AI & Sync",
-        "title": "AI Reviews & Cloud Backup",
-        "subtitle": "Instant offline coaching rules, injury-aware AI reviews, and automatic cloud snapshots.",
-        "cta": "Configure AI & Sync",
+        "title": "AI Reviews & Auto Cloud Sync",
+        "subtitle": "Instant offline rules, injury-aware AI reviews, and automatic per-account cloud sync.",
+        "cta": "Open Settings",
         "highlights": [
           {
-            "title": "Offline Rules + AI Daily & Weekly Reviews",
-            "description": "Get instant local coaching rules offline, plus post-session and weekly AI reviews that strictly honor your injury guardrails."
+            "title": "Offline Rules & Guardrail AI",
+            "description": "Instant local coaching rules offline, plus AI Post-Session & Weekly Reviews that strictly honor your injury guardrails and cycle goals."
           },
           {
-            "title": "Automatic Cloud Sync & Snapshots",
-            "description": "Automatically syncs with your Recovery Key and keeps the last 10 cloud snapshots for cross-device rollback."
+            "title": "Automatic Per-Account Sync",
+            "description": "Signed-in accounts auto-sync with conflict version comparison and keep the last 10 cloud history snapshots for cross-device rollback."
           },
           {
-            "title": "Google Sheets & Local Safety Backups",
-            "description": "Auto-export logs to Google Sheets, while every restore or file import automatically saves a local safety snapshot first."
+            "title": "Local .sqlite Safety Backups",
+            "description": "Export or import local .sqlite snapshots anytime (every restore saves a safety backup first), with optional Google Sheets archiving for workspace owners."
           }
         ]
       }

@@ -916,7 +916,7 @@
     "programDeleteConfirm": "删除「{{name}}」？此操作不可撤销。",
     "cycleDeactivateConfirm": "结束当前训练周期？",
     "heroSubtitle": "创建、管理并激活你的周期训练计划。",
-    "createNewCycle": "根据你的目标、最大重量和日程创建新的训练周期。",
+    "createNewCycle": "根据你的目标、最大重量和日程创建新周期。",
     "activeBlockHint": "当前生效的训练周期，系统将按此安排训练日与进度。",
     "activeBlock": "当前模块",
     "unknown": "未知",
@@ -925,7 +925,6 @@
     "savedProgram": "个已保存计划",
     "noSavedPrograms": "暂无保存的计划",
     "weeks": "周",
-    "createNewCycle": "根据你的目标、最大重量和日程创建新周期。",
     "configureCycle": "定制训练周期",
     "aiDraftHint": "AI 可以生成包含周数、训练日、主项和辅助动作的结构化训练模块。",
     "pickStartingDay": "选择起始训练日",
@@ -1067,19 +1066,14 @@
     "trainingPrefsSubtitle": "创建未来训练时的默认设置。",
     "aiCoachSubtitle": "用于周报和训练分析的 AI 连接。",
     "cloudSyncSubtitle": "通过恢复密钥在浏览器和主屏幕应用间同步与恢复数据。",
-    "dataBackupSubtitle": "在网页版下载或导入本地数据库备份文件。",
+    "dataBackupSubtitle": "在网页上下载或导入本地数据库备份文件。",
     "kcal": "千卡",
     "powerLogVersion": "IronBase v{{version}}",
     "searchExerciseHint": "按英文、中文或分类搜索",
     "noExercisesFound": "未找到动作。",
     "yyyyMMDD": "YYYY-MM-DD",
-    "tracked": "已记录",
-    "recoveryKey": "恢复密钥",
-    "backupFailed": "备份失败",
     "defaultsHint": "创建新训练时的默认设置。",
     "aiConnectionHint": "用于周报和训练分析的 AI 连接。",
-    "cloudSyncSubtitle": "通过恢复密钥在浏览器和主屏幕应用间同步与恢复数据。",
-    "dataBackupSubtitle": "在网页上下载或导入本地数据库备份文件。",
     "localBackupRecovery": "本地备份恢复",
     "localBackupRecoveryHint": "查看和恢复自动保存的本地快照。",
     "localBackupRecoveryDesc": "从云端恢复或导入文件时，IronBase 会在覆盖前自动保存当前本地数据。可在此恢复之前的数据。",
@@ -1110,12 +1104,13 @@
     "getStarted": "开始使用",
     "finish": "完成",
     "stepBadge": "{{current}} / {{total}}",
-    "chapterLabel": "章节 {{index}}",
+    "chapterLabel": "步骤 {{index}}",
+    "keyboardHint": "← → 切换步骤 · Esc 关闭",
     "settingsCardTitle": "使用指南与快速教程",
-    "settingsCardSummary": "重温引导流程、分章节教程与 RPE / RIR 速查表",
-    "settingsCardBadge": "6 步",
+    "settingsCardSummary": "重温引导流程、分步骤教程与 RPE / RIR 速查表",
+    "settingsCardBadge": "{{count}} 步",
     "replayWalkthrough": "重新播放完整引导",
-    "quickJumpTitle": "快速跳转章节",
+    "quickJumpTitle": "快速跳转步骤",
     "rpeGuideTitle": "RPE / RIR 速查表",
     "rpeGuideSubtitle": "主项组必填 RPE，系统据此自动计算 e1RM 与实时加减重建议。",
     "rpeRows": {
@@ -1148,118 +1143,138 @@
       "welcome": {
         "chipLabel": "核心闭环",
         "title": "欢迎使用 IronBase",
-        "subtitle": "为力量举与周期训练打造：结构化计划、实时 RPE 调节、动作测速与饮食复盘。",
+        "subtitle": "为力量举与周期化力量训练打造：结构化周期、实时 RPE 自调节、VBT 动作测速与训练联动的营养管理。",
         "highlights": [
           {
-            "title": "三步核心闭环",
-            "description": "挑选或导入训练计划 → 实时记录重量/次数/RPE 并接收自调节建议 → 训练后复盘与云端同步。"
+            "title": "3 步训练闭环",
+            "description": "挑选/导入周期 → 记录组次（实时 RPE 与 VBT）→ 校准计划并查看周报。"
           },
           {
-            "title": "断网秒开，本地实时保存",
-            "description": "健身房地下室无信号也能秒开记录；所有组次、计划与营养日志均实时保存在本地设备。"
+            "title": "离线优先本地存储",
+            "description": "无信号地下室健身房也能秒开并实时记录；训练、计划与营养数据保存在本机。"
           },
           {
-            "title": "添加到主屏幕",
-            "description": "浏览器访问时点击「添加到主屏幕」，即可获得全屏原生体验与组间休息推送提醒。"
+            "title": "PWA 全屏与快捷指令",
+            "description": "添加到主屏幕即可获得全屏原生体验与休息倒计时推送；桌面端按 ⌘K 唤起命令面板。"
           }
         ]
       },
       "profile": {
-        "chipLabel": "1RM 与红线",
+        "chipLabel": "基准与红线",
         "title": "三大项 1RM、体重与伤病红线",
         "subtitle": "完善基准数据与伤病规则，解锁精准配片换算与双层安全护栏。",
         "cta": "前往设置",
         "highlights": [
           {
-            "title": "自动配片与宏量基准",
-            "description": "填写蹲/推/拉 1RM 与体重即可自动换算计划重量（支持卧推 1.25 kg 微调配片）及营养目标。"
+            "title": "1RM 与自动配片",
+            "description": "填写深蹲/卧推/硬拉 1RM 与体重，即可解锁自动训练重量（含卧推 1.25 kg 微调配片）与动态营养基准。"
           },
           {
-            "title": "伤病红线与禁用动作",
-            "description": "伤病红线档案会将禁忌动作与推荐平替同时同步给 AI 教练与本地安全提醒，主动避开高风险动作。"
+            "title": "伤病红线与黑名单",
+            "description": "禁用动作与安全替代会同时作用于本地安全提醒与 AI 教练。"
           },
           {
-            "title": "深浅双模与双语切换",
-            "description": "在设置顶部可随时切换浅色、深色或跟随系统主题，以及中英文界面。"
+            "title": "深浅主题与双语界面",
+            "description": "可在设置顶部随时切换浅色、深色或跟随系统外观，以及中英文界面。"
           }
         ]
       },
       "programs": {
-        "chipLabel": "计划与日历",
-        "title": "11 套科学模板与智能日历",
-        "subtitle": "内置循证力量增肌模板，并支持粘贴外部 AI 计划与日历顺延调度。",
+        "chipLabel": "计划与校准",
+        "title": "11 套模板与动态校准",
+        "subtitle": "内置循证力量增肌模板，支持外部 AI 计划与动态校准。",
         "cta": "浏览计划库",
         "highlights": [
           {
-            "title": "11 套开箱即用科学模板",
-            "description": "涵盖脊柱减压 3 天、减脂保强度 3 天、卧推专项、5/3/1 FSL、RTS 真 DUP、ULPPL 与 Adam 33 周大周期，支持 TM 换算。"
+            "title": "11 套科学模板与 AI 导入",
+            "description": "涵盖脊柱减压 3 天、减脂保强度 3 天、卧推专项、5/3/1 FSL、真 DUP、ULPPL 与 Adam 33 周大周期，并支持自由文本 AI 计划一键解析。"
           },
           {
-            "title": "外部 AI 计划一键解析",
-            "description": "把 Gemini 或表格生成的自由文本计划直接粘贴进来，自动结构化为周次、训练日、目标 RPE 与组数。"
+            "title": "动态计划校准引擎",
+            "description": "跨计划、总结与周报监测完成率、RPE 偏离、疲劳与关节不适信号，自动提出调重/减载/TM 校准提案，支持预览应用与一键撤销。"
           },
           {
-            "title": "日历休息日与顺延调度",
-            "description": "今日设为休息日或调整某天安排时，支持一键顺延后续训练课次，周期节奏永不打乱。"
+            "title": "休息日与顺延调度",
+            "description": "在日历中将今天设为休息日或调整漏训课次，剩余训练日会自动顺延对齐。"
           }
         ]
       },
       "recording": {
         "chipLabel": "记录与 RPE",
-        "title": "实时训练记录、RPE 与疼痛标记",
+        "title": "实时记录与 RPE 自调节",
         "subtitle": "结合 RTS 自调节引擎与关节不适保护，让每一组都练在刀刃上。",
         "highlights": [
           {
-            "title": "RTS RPE 智能自调节",
-            "description": "自动排除热身组并识别减载周保守策略；主项按 RPE 偏离动态提示加减重，辅助动作优先双进阶加次数。"
+            "title": "RTS RPE 自调节",
+            "description": "自动排除热身组并识别减载周保守策略，按 RPE 偏离动态提示主项加减重，辅助动作优先双进阶。"
           },
           {
-            "title": "关节不适 [PAIN] 一键拦截",
-            "description": "任意动作标亮关节不适后，系统立即覆盖加重建议并提示降重减组或切换白名单替代动作。"
+            "title": "关节不适 [PAIN] 拦截",
+            "description": "任意动作标亮 [PAIN] 后立即覆盖加重提示，并推荐安全白名单替代动作。"
           },
           {
-            "title": "自动休息计时与杠铃片预览",
-            "description": "勾完一组自动启动组间倒计时（支持推送提醒），点击重量即可展开单边杠铃配片示意图。"
+            "title": "自动休息计时与配片图",
+            "description": "完成一组自动启动休息倒计时（支持 Web 推送），点击重量可查看单侧 IPF 杠铃片分解图。"
           }
         ]
       },
-      "analytics": {
-        "chipLabel": "营养与分析",
-        "title": "今日营养与数据分析",
-        "subtitle": "把饮食恢复与力量趋势放在同一套科学指标体系下追踪。",
+      "formCheck": {
+        "chipLabel": "VBT 动作测速",
+        "title": "VBT 动作测速与 AI 教练",
+        "subtitle": "回放视频或 Web 实时追踪深蹲/卧推/硬拉，量化速度、幅度与轨迹。",
+        "cta": "前往测速",
+        "highlights": [
+          {
+            "title": "回放与实时摄像头追踪",
+            "description": "上传训练视频回放分析，或在 Web 端用 MediaPipe 姿态与杠铃追踪实时分析深蹲、卧推与硬拉。"
+          },
+          {
+            "title": "速度、深度与动作遥测",
+            "description": "测量平均速度、速度衰减、杠铃轨迹偏移、深蹲深度通过率、躯干倾角与建议 RPE。"
+          },
+          {
+            "title": "组次联动、AI 教练与导出",
+            "description": "将次数/RPE 直接回填到训练组，获取关键帧支撑的 AI 教练建议，并导出带标注的轨迹视频。"
+          }
+        ]
+      },
+      "nutritionAnalytics": {
+        "chipLabel": "营养与里程碑",
+        "title": "营养、分析与力量里程碑",
+        "subtitle": "把训练联动营养、力量趋势与里程碑放在同一套科学指标体系下追踪。",
         "cta": "查看分析",
         "highlights": [
           {
-            "title": "营养预设与生理底线",
-            "description": "内置食物库与 AI 饮食解析，提供减脂/重组/维持/增肌四档预设，自动监控脂肪生理底线与训练日碳水。"
+            "title": "训练联动动态营养",
+            "description": "碳水/热量随训练日与休息日自动联动，提供三列 P/C/F 遥测、低脂红线预警、快速克重与宏量微调，以及 AI 文字/拍照解析与就地修正。"
           },
           {
-            "title": "RTS e1RM 与有效组热力",
-            "description": "按 RTS 换算三大项预估 1RM 曲线，统计近 7 天非热身每周肌群有效组（主肌群 1.0 / 协同 0.5）与连续 RPE 区间。"
+            "title": "RTS e1RM、有效组与 TDEE",
+            "description": "追踪三大项 e1RM 趋势、每周肌群有效组（主肌群 1.0 / 协同 0.5）、7 日滚动体重与每周 AI 营养校准。"
           },
           {
-            "title": "7 日滚动体重趋势",
-            "description": "用 7 日均重平滑日常水分波动，客观对照减脂速率或增肌盈余对三大项表现的影响。"
+            "title": "力量里程碑与 3D 勋章",
+            "description": "自动推导 SBD、DOTS、吨位与连续周节律成就，支持交互式 3D 金属勋章检视与置顶下一目标。"
           }
         ]
       },
-      "aiCloud": {
+      "aiSync": {
         "chipLabel": "AI 与云同步",
-        "title": "AI 周报与云端备份",
-        "subtitle": "离线规则即时可用，联网生成贴合伤病档案的 AI 分析与周报，并自动保存云端快照。",
-        "cta": "配置 AI 与云同步",
+        "title": "AI 复盘与自动云同步",
+        "subtitle": "离线规则即时可用，AI 复盘遵循伤病红线，登录账号后自动云同步。",
+        "cta": "前往设置",
         "highlights": [
           {
-            "title": "离线规则 + AI 训练分析与周报",
-            "description": "即使离线也有本地规则总结；联网后 AI 训练后分析与周报会严格遵循你的伤病红线与周期目标。"
+            "title": "离线规则 + 伤病感知 AI 复盘",
+            "description": "离线即时本地规则建议；联网生成 AI 训练后分析与周报，严格遵循你的伤病红线与周期目标。"
           },
           {
-            "title": "云端自动同步与历史快照",
-            "description": "配置恢复密钥后自动同步，云端保留最近 10 份历史快照，随时可跨设备回溯恢复。"
+            "title": "账号自动云同步",
+            "description": "登录账号后自动隔离同步，冲突时支持版本对比择优，并保留最近 10 份云端历史快照随时回溯。"
           },
           {
-            "title": "Google 表格导出与本地安全留底",
-            "description": "支持自动同步至 Google 表格留档；每次云端恢复或导入前都会先在本地保存一份安全快照。"
+            "title": "本地 .sqlite 安全备份",
+            "description": "随时导出/导入本地 .sqlite 快照（恢复前自动留存安全备份），并可选 Google 表格归档。"
           }
         ]
       }

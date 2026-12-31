@@ -1,6 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 
+import {
+  ONBOARDING_STEPS,
+  ONBOARDING_STEP_KEYS,
+} from '../lib/onboardingSteps';
 import { useAuthStore } from './useAuthStore';
 import {
   ONBOARDING_STORAGE_KEY,
@@ -121,8 +125,18 @@ describe('useOnboardingStore', () => {
   });
 
   it('exports the expected step count and storage key constants', () => {
-    expect(TOTAL_ONBOARDING_STEPS).toBe(6);
-    expect(ONBOARDING_STORAGE_KEY).toBe('ironbase-onboarding-v1');
+    expect(TOTAL_ONBOARDING_STEPS).toBe(7);
+    expect(ONBOARDING_STORAGE_KEY).toBe('ironbase-onboarding-v2');
+    expect(ONBOARDING_STEPS.length).toBe(TOTAL_ONBOARDING_STEPS);
+    expect(ONBOARDING_STEP_KEYS).toEqual([
+      'welcome',
+      'profile',
+      'programs',
+      'recording',
+      'formCheck',
+      'nutritionAnalytics',
+      'aiSync',
+    ]);
   });
 
   it('auto-shows first-run walkthrough when no completion flag is persisted (web)', async () => {
@@ -156,6 +170,59 @@ describe('useOnboardingStore', () => {
     expect(state.isHydrated).toBe(true);
     expect(state.hasCompleted).toBe(true);
     expect(state.isVisible).toBe(false);
+  });
+
+  it('upgrades v1 completion flags by auto-showing the v2 onboarding and persisting completion under v2', async () => {
+    const userId = 'user-upgrade';
+    useAuthStore.getState().setAuthSession({
+      userId,
+      email: 'upgrade@example.com',
+      role: 'owner',
+    });
+    webStorageData[`ironbase-onboarding-v1:${userId}`] = 'done';
+
+    await useOnboardingStore.getState().hydrateAndAutoShow();
+
+    let state = useOnboardingStore.getState();
+    expect(state.isHydrated).toBe(true);
+    expect(state.hasCompleted).toBe(false);
+    expect(state.isVisible).toBe(true);
+    expect(state.mode).toBe('first-run');
+    expect(state.currentStep).toBe(0);
+    expect(webStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`]).toBeUndefined();
+
+    await useOnboardingStore.getState().completeOnboarding();
+
+    state = useOnboardingStore.getState();
+    expect(state.hasCompleted).toBe(true);
+    expect(state.isVisible).toBe(false);
+    expect(webStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`]).toBe('done');
+    // Legacy v1 flag is left untouched
+    expect(webStorageData[`ironbase-onboarding-v1:${userId}`]).toBe('done');
+  });
+
+  it('preserves an active replay modal when hydration resolves afterwards', async () => {
+    const userId = 'user-replay';
+    useAuthStore.getState().setAuthSession({
+      userId,
+      email: 'replay@example.com',
+      role: 'owner',
+    });
+    webStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`] = 'done';
+
+    const hydration = useOnboardingStore.getState().hydrateAndAutoShow();
+    // Open the replay modal before hydration resolves
+    useOnboardingStore.getState().openTutorial(3);
+
+    await hydration;
+
+    const state = useOnboardingStore.getState();
+    expect(state.isHydrated).toBe(true);
+    expect(state.hydratedScope).toBe(`${ONBOARDING_STORAGE_KEY}:${userId}`);
+    expect(state.hasCompleted).toBe(true);
+    expect(state.isVisible).toBe(true);
+    expect(state.mode).toBe('replay');
+    expect(state.currentStep).toBe(3);
   });
 
   it('is idempotent per hydrated user when hydrateAndAutoShow is called repeatedly', async () => {
@@ -363,5 +430,83 @@ describe('useOnboardingStore', () => {
     await useOnboardingStore.getState().hydrateAndAutoShow();
     expect(useOnboardingStore.getState().hasCompleted).toBe(true);
     expect(useOnboardingStore.getState().isVisible).toBe(false);
+  });
+
+  it('dismissForSession temporarily hides first-run modal without persisting completion so remaining steps are not lost', async () => {
+    const userId = 'user-quick-action';
+    useAuthStore.getState().setAuthSession({
+      userId,
+      email: 'qa@example.com',
+      role: 'owner',
+    });
+
+    await useOnboardingStore.getState().hydrateAndAutoShow();
+    await useOnboardingStore.getState().nextStep(); // Step 2 (index 1, profile -> Go to Settings)
+    expect(useOnboardingStore.getState().currentStep).toBe(1);
+    expect(useOnboardingStore.getState().mode).toBe('first-run');
+
+    // Earlier-step inline quick action dismisses only for the active session
+    useOnboardingStore.getState().dismissForSession();
+
+    let state = useOnboardingStore.getState();
+    expect(state.isVisible).toBe(false);
+    expect(state.hasCompleted).toBe(false);
+    expect(state.currentStep).toBe(1);
+    expect(state.mode).toBe('first-run');
+    expect(webStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`]).toBeUndefined();
+
+    // Within the same hydrated session, route changes re-calling hydrateAndAutoShow keep it hidden
+    await useOnboardingStore.getState().hydrateAndAutoShow();
+    expect(useOnboardingStore.getState().isVisible).toBe(false);
+    expect(useOnboardingStore.getState().hasCompleted).toBe(false);
+
+    // On a subsequent cold start / fresh app session, first-run onboarding still auto-shows
+    useOnboardingStore.setState({
+      isHydrated: false,
+      hasCompleted: false,
+      isVisible: false,
+      currentStep: 0,
+      mode: 'first-run',
+      hydratedScope: null,
+    });
+    await useOnboardingStore.getState().hydrateAndAutoShow();
+    state = useOnboardingStore.getState();
+    expect(state.isVisible).toBe(true);
+    expect(state.hasCompleted).toBe(false);
+    expect(state.mode).toBe('first-run');
+
+    // Final step CTA or explicit Skip still permanently completes onboarding
+    await useOnboardingStore.getState().completeOnboarding();
+    expect(useOnboardingStore.getState().hasCompleted).toBe(true);
+    expect(useOnboardingStore.getState().isVisible).toBe(false);
+    expect(webStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`]).toBe('done');
+  });
+
+  it('dismissForSession does not write to native AsyncStorage and preserves replay completion state', async () => {
+    setPlatformOS('ios');
+    const userId = 'native-quick-action';
+    useAuthStore.getState().setAuthSession({
+      userId,
+      email: 'native-qa@example.com',
+      role: 'member',
+    });
+
+    await useOnboardingStore.getState().hydrateAndAutoShow();
+    useOnboardingStore.getState().goToStep(2);
+    useOnboardingStore.getState().dismissForSession();
+
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    expect(asyncStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`]).toBeUndefined();
+    expect(useOnboardingStore.getState().isVisible).toBe(false);
+    expect(useOnboardingStore.getState().hasCompleted).toBe(false);
+    expect(useOnboardingStore.getState().currentStep).toBe(2);
+
+    // After permanent completion, replay + dismissForSession keeps hasCompleted: true
+    await useOnboardingStore.getState().completeOnboarding();
+    useOnboardingStore.getState().openTutorial(4);
+    useOnboardingStore.getState().dismissForSession();
+    expect(useOnboardingStore.getState().isVisible).toBe(false);
+    expect(useOnboardingStore.getState().hasCompleted).toBe(true);
+    expect(useOnboardingStore.getState().currentStep).toBe(4);
   });
 });
