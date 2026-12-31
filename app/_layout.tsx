@@ -12,7 +12,6 @@ import { OnboardingGuideModal } from '@/src/components/ui/OnboardingGuideModal';
 import { PwaUpdateBanner } from '@/src/components/ui/PwaUpdateBanner';
 import '@/src/i18n';
 import { useAppStore } from '@/src/stores/useAppStore';
-import { initAI } from '@/src/services/aiService';
 import { initializeAutoSync } from '@/src/services/autoSyncService';
 import { initializePushContextSync } from '@/src/services/webPushService';
 
@@ -68,7 +67,6 @@ function RootLayoutNav() {
 
   useEffect(() => {
     void initialize();
-    void initAI();
   }, [initialize]);
 
   // WebAccessGate only mounts this component after session authentication.

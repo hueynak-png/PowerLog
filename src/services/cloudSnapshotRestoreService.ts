@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 import { getDatabase } from '@/src/db/database';
 import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
 import {
@@ -12,7 +10,7 @@ import {
   type SnapshotValidationResult,
 } from '@/src/db/snapshot';
 
-import { runLocalDatabaseReplacement } from './autoSyncService.web';
+import { runLocalDatabaseReplacement } from './autoSyncService';
 import {
   downloadLatestSnapshot,
   downloadSnapshotById,
@@ -40,8 +38,8 @@ export interface CloudSnapshotRestoreDependencies {
   runLocalReplacement?: LocalReplacementRunner;
 }
 
-const runLocalReplacementOnWeb: LocalReplacementRunner = (replace) =>
-  Platform.OS === 'web' ? runLocalDatabaseReplacement(replace, getDatabase) : replace();
+const runLocalReplacementDefault: LocalReplacementRunner = (replace) =>
+  runLocalDatabaseReplacement(replace, getDatabase);
 
 const defaultDependencies: CloudSnapshotRestoreDependencies = {
   downloadLatestSnapshot,
@@ -53,7 +51,7 @@ const defaultDependencies: CloudSnapshotRestoreDependencies = {
   validateLocalDatabaseSnapshot,
   markSnapshotRestored,
   supportedSchemaVersion: CURRENT_SCHEMA_VERSION,
-  runLocalReplacement: runLocalReplacementOnWeb,
+  runLocalReplacement: runLocalReplacementDefault,
 };
 
 const assertRemoteMetadata = (meta: RemoteSnapshotMeta): void => {
@@ -69,7 +67,7 @@ export const restoreLatestCloudSnapshot = async (
   overrides: Partial<CloudSnapshotRestoreDependencies> = {},
 ): Promise<{ meta: RemoteSnapshotMeta; backupId: string }> => {
   const dependencies = { ...defaultDependencies, ...overrides };
-  const runLocalReplacement = dependencies.runLocalReplacement ?? runLocalReplacementOnWeb;
+  const runLocalReplacement = dependencies.runLocalReplacement ?? runLocalReplacementDefault;
   const { bytes, meta } = await dependencies.downloadLatestSnapshot();
   assertRemoteMetadata(meta);
 

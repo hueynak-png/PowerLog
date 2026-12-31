@@ -108,8 +108,26 @@ const plannedExerciseFixture = {
   notes: null,
 };
 
+const storageMap = new Map<string, string>();
+const originalWindow = globalThis.window;
+
 beforeEach(() => {
   jest.resetAllMocks();
+  storageMap.clear();
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      localStorage: {
+        getItem: (key: string) => storageMap.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storageMap.set(key, value);
+        },
+        removeItem: (key: string) => {
+          storageMap.delete(key);
+        },
+      },
+    },
+  });
   clearPersistedActiveSession();
   useActiveWorkoutStore.setState({ session: null, exercises: [], isActive: false });
   useTimerStore.getState().reset();
@@ -118,6 +136,10 @@ beforeEach(() => {
 afterEach(() => {
   useActiveWorkoutStore.setState({ session: null, exercises: [], isActive: false });
   useTimerStore.getState().reset();
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: originalWindow,
+  });
   clearPersistedActiveSession();
 });
 

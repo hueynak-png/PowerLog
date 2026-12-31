@@ -1,5 +1,4 @@
 import type { PowerLogDatabase as SQLiteDatabase } from '@/src/db/types';
-import { Platform } from 'react-native';
 import { create } from 'zustand';
 
 import type { CyclePhase, Exercise, WorkoutExercise, WorkoutSession, WorkoutSet } from '@/src/domain/types';
@@ -63,8 +62,6 @@ const emptyWorkoutState = {
 };
 
 const ACTIVE_SESSION_KEY = 'powerlog-active-session';
-// Native keeps the ID across route changes; SQLite provides the cold-start fallback.
-let nativeActiveSessionId: string | null = null;
 
 const addingSetFor = new Set<string>();
 
@@ -74,10 +71,6 @@ const getTodayLocalDate = (): string => {
 };
 
 const persistActiveSession = (sessionId: string | null) => {
-  if (Platform.OS !== 'web') {
-    nativeActiveSessionId = sessionId;
-    return;
-  }
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       const storageKey = scopedStorageKey(ACTIVE_SESSION_KEY);
@@ -88,7 +81,6 @@ const persistActiveSession = (sessionId: string | null) => {
 };
 
 export const getPersistedActiveSessionId = (): string | null => {
-  if (Platform.OS !== 'web') return nativeActiveSessionId;
   if (typeof window !== 'undefined' && window.localStorage) {
     try { return window.localStorage.getItem(scopedStorageKey(ACTIVE_SESSION_KEY)); }
     catch { return null; }

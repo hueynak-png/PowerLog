@@ -27,7 +27,7 @@ import {
   loadPersistedDeltaState,
   savePersistedDeltaState,
   syncDeltaWithCloud,
-} from './deltaSyncService.web';
+} from './deltaSyncService';
 
 const CURRENT_DB_KEY = 'powerlog-db';
 const backupKey = 'powerlog-db-backup-2026-07-24T00:00:00.000Z';

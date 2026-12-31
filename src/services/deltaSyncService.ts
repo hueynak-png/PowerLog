@@ -6,7 +6,7 @@ import {
   setScopedLocalStorageItem,
 } from '@/src/lib/storageNamespace';
 
-import { getWebClientId } from './syncService.web';
+import { getWebClientId } from './syncService';
 
 const DELTA_STATE_KEY = 'ironbase-delta-sync-state-v1';
 const API_BASE = '/api/sync/delta';

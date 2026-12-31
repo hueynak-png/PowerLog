@@ -5,8 +5,6 @@
  * fallback) when running on native / SSR.
  */
 
-import { Platform } from 'react-native';
-
 import { getDatabase } from '@/src/db/database';
 import { subscribeToDatabasePersisted } from '@/src/db/persistenceEvents';
 import type { PowerLogDatabase as DatabaseAdapter } from '@/src/db/types';
@@ -128,8 +126,7 @@ const PUSH_API_TIMEOUT_MS = 10_000;
 const PUSH_CONTEXT_SYNC_DEBOUNCE_MS = 5_000;
 const PUSH_CONTEXT_SYNC_INITIAL_DELAY_MS = 1_500;
 
-const isWebRuntime = (): boolean =>
-  Platform.OS === 'web' && typeof window !== 'undefined';
+const isWebRuntime = (): boolean => typeof window !== 'undefined';
 
 const toErrorMessage = (error: unknown): string => {
   if (error instanceof Error && error.message) return error.message;
@@ -208,7 +205,6 @@ export const detectAppLocale = (): 'zh-CN' | 'en' => {
 
 export const getWebPushEnvironment = (): WebPushEnvironment => {
   const isWeb =
-    Platform.OS === 'web' &&
     typeof window !== 'undefined' &&
     typeof navigator !== 'undefined';
 
@@ -335,7 +331,6 @@ const ensureServiceWorkerRegistration = async (): Promise<ServiceWorkerRegistrat
 
 export const getCurrentBrowserSubscription = async (): Promise<PushSubscription | null> => {
   if (
-    Platform.OS !== 'web' ||
     typeof navigator === 'undefined' ||
     !('serviceWorker' in navigator)
   ) {
@@ -521,7 +516,7 @@ export const unsubscribeDeviceFromWebPush = async (): Promise<{
   subscriptionCount?: number;
   error?: string;
 }> => {
-  if (Platform.OS !== 'web') {
+  if (!isWebRuntime()) {
     return { ok: false, error: 'unsupported' };
   }
 
@@ -571,7 +566,7 @@ export const unsubscribeDeviceFromWebPush = async (): Promise<{
 export const savePushPreferences = async (
   updates: Partial<PushPreferences>,
 ): Promise<PushPreferences> => {
-  if (Platform.OS !== 'web') {
+  if (!isWebRuntime()) {
     throw new Error('Web Push is only available on web');
   }
 
@@ -605,7 +600,7 @@ export const savePushPreferences = async (
 };
 
 export const sendTestWebPush = async (): Promise<PushTestResult> => {
-  if (Platform.OS !== 'web') {
+  if (!isWebRuntime()) {
     return {
       sent: 0,
       failed: 0,
@@ -641,7 +636,7 @@ export const sendTestWebPush = async (): Promise<PushTestResult> => {
 // ---------------------------------------------------------------------------
 
 export const isRestTimerPushLikelyActive = (): boolean => {
-  if (Platform.OS !== 'web') return false;
+  if (!isWebRuntime()) return false;
 
   const storedActive = getScopedLocalStorageItem(PUSH_ACTIVE_KEY);
   // Explicitly unsubscribed on this device — never hit the server again.
@@ -713,7 +708,6 @@ const getAudioContextCtor = (): AudioContextCtor | null => {
 };
 
 const ensureRestAudioContext = (): AudioContext | null => {
-  if (Platform.OS !== 'web') return null;
   if (restAudioContext && restAudioContext.state !== 'closed') {
     return restAudioContext;
   }
@@ -728,7 +722,6 @@ const ensureRestAudioContext = (): AudioContext | null => {
 };
 
 export const primeRestAudioContext = (): void => {
-  if (Platform.OS !== 'web') return;
   const ctx = ensureRestAudioContext();
   if (!ctx) return;
   try {
@@ -741,8 +734,6 @@ export const primeRestAudioContext = (): void => {
 };
 
 export const playRestFinishedChime = (): void => {
-  if (Platform.OS !== 'web') return;
-
   const ctx = ensureRestAudioContext();
   if (!ctx) return;
 
@@ -840,8 +831,6 @@ const registerWakeLockVisibilityListener = (): void => {
 };
 
 export const acquireRestWakeLock = async (): Promise<void> => {
-  if (Platform.OS !== 'web') return;
-
   const wakeLock = getWakeLockApi();
   if (!wakeLock) return;
 
@@ -972,7 +961,7 @@ export const syncPushReminderContext = async (
   db: DatabaseAdapter,
   force = false,
 ): Promise<boolean> => {
-  if (Platform.OS !== 'web') return false;
+  if (!isWebRuntime()) return false;
 
   if (!force) {
     // Privacy: personal training/nutrition context may only be uploaded while
@@ -1014,7 +1003,7 @@ export const syncPushReminderContext = async (
 export const syncPushReminderContextFromDb = async (
   force = false,
 ): Promise<boolean> => {
-  if (Platform.OS !== 'web') return false;
+  if (!isWebRuntime()) return false;
 
   try {
     const db = (await getDatabase()) as unknown as DatabaseAdapter | null;
@@ -1028,7 +1017,7 @@ export const syncPushReminderContextFromDb = async (
 let disposePushContextSync: (() => void) | null = null;
 
 export const initializePushContextSync = (): (() => void) => {
-  if (Platform.OS !== 'web' || typeof window === 'undefined') {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
     return () => undefined;
   }
 

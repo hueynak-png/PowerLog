@@ -3,12 +3,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, jest } from '@je
 import { useAuthStore } from '@/src/stores/useAuthStore';
 import {
   downloadLatestSnapshot,
-  getLatestSnapshotMeta,
   getLocalSyncStatus,
+  getSyncStatus,
   SyncConflictError,
   updateCloudBackupStatus,
   uploadSnapshot,
-} from './syncService.web';
+} from './syncService';
 
 const jsonResponse = (body: unknown, status: number) => new Response(JSON.stringify(body), {
   status,
@@ -44,16 +44,18 @@ describe('web snapshot metadata compatibility', () => {
     global.fetch = originalFetch;
   });
 
-  it('converts the explicit no-snapshot 404 from the metadata endpoint into null', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ error: 'No snapshot found' }, 404));
+  it('returns latestSnapshot: null when /status reports no snapshot yet', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ success: true, data: { syncId: 'sync-1', createdAt: '2024-01-01T00:00:00.000Z', latestSnapshot: null } }, 200),
+    );
 
-    await expect(getLatestSnapshotMeta()).resolves.toBeNull();
+    await expect(getSyncStatus()).resolves.toMatchObject({ latestSnapshot: null });
   });
 
-  it.each([401, 403, 500, 502, 503, 504])('does not convert HTTP %i into an empty cloud backup', async (status) => {
+  it.each([401, 403, 500, 502, 503, 504])('rejects HTTP %i from /status instead of treating it as an empty cloud backup', async (status) => {
     fetchMock.mockResolvedValue(jsonResponse({ error: `HTTP ${status}` }, status));
 
-    await expect(getLatestSnapshotMeta()).rejects.toThrow(`HTTP ${status}`);
+    await expect(getSyncStatus()).rejects.toThrow(`HTTP ${status}`);
   });
 
   it('sends client id and expected snapshot hash headers for conditional uploads', async () => {

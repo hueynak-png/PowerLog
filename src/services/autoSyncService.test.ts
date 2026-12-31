@@ -23,7 +23,6 @@ jest.mock('./syncService', () => {
   }
 
   return {
-    getLatestSnapshotMeta: jest.fn(),
     getLocalSyncStatus: () => mockStatus,
     getSyncStatus: jest.fn(),
     isSyncConflictError: (error: unknown) =>
@@ -35,6 +34,7 @@ jest.mock('./syncService', () => {
   };
 });
 jest.mock('@/src/db/persistenceEvents', () => ({
+  getRegisteredActiveDatabase: jest.fn(() => null),
   subscribeToDatabasePersisted: jest.fn(),
 }));
 jest.mock('@/src/lib/storageNamespace', () => ({
@@ -51,11 +51,10 @@ import {
   overwriteCloudWithLocal,
   runLocalDatabaseReplacement,
   scheduleAutoUpload,
-} from './autoSyncService.web';
+} from './autoSyncService';
 
 const mockCreateSnapshotUploadPayload = (jest.requireMock('./snapshotBackupService') as { createSnapshotUploadPayload: any }).createSnapshotUploadPayload;
-const syncServiceMock = jest.requireMock('./syncService') as { getLatestSnapshotMeta: any; getSyncStatus: any; uploadSnapshot: any };
-const mockGetLatestSnapshotMeta = syncServiceMock.getLatestSnapshotMeta;
+const syncServiceMock = jest.requireMock('./syncService') as { getSyncStatus: any; uploadSnapshot: any };
 const mockGetSyncStatus = syncServiceMock.getSyncStatus;
 const mockUploadSnapshot = syncServiceMock.uploadSnapshot;
 const mockSubscribeToDatabasePersisted = (jest.requireMock('@/src/db/persistenceEvents') as { subscribeToDatabasePersisted: any }).subscribeToDatabasePersisted;
@@ -80,7 +79,6 @@ describe('web automatic cloud backup', () => {
     mockGetActiveUserId.mockReset().mockImplementation(() => null);
     mockStatus = { state: 'idle' };
     mockCreateSnapshotUploadPayload.mockReset().mockImplementation(async () => localPayload);
-    mockGetLatestSnapshotMeta.mockReset();
     mockGetSyncStatus.mockReset().mockImplementation(async () => emptyCloudStatus());
     mockUploadSnapshot.mockReset().mockImplementation(async (_bytes: Uint8Array, meta: typeof localPayload.meta, mode: 'manual' | 'auto') => {
       const uploaded = remoteSnapshot(meta.sha256);
@@ -124,7 +122,6 @@ describe('web automatic cloud backup', () => {
     });
 
     expect(mockGetSyncStatus).toHaveBeenCalledTimes(1);
-    expect(mockGetLatestSnapshotMeta).not.toHaveBeenCalled();
   });
 
   it('turns an initial 401 into a stable error state and rejects the check', async () => {

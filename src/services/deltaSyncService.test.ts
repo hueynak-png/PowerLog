@@ -13,7 +13,7 @@ import {
   setScopedLocalStorageItem,
 } from '@/src/lib/storageNamespace';
 
-import { cancelScheduledAutoSync, markSyncDirty, overwriteCloudWithLocal } from './autoSyncService.web';
+import { cancelScheduledAutoSync, markSyncDirty, overwriteCloudWithLocal } from './autoSyncService';
 import { restoreLatestCloudSnapshot, type CloudSnapshotRestoreDependencies } from './cloudSnapshotRestoreService';
 import {
   applyRemoteDeltaOps,
@@ -28,14 +28,14 @@ import {
   savePersistedDeltaState,
   syncDeltaWithCloud,
   type RemoteDeltaOp,
-} from './deltaSyncService.web';
+} from './deltaSyncService';
 import { createSnapshotUploadPayload } from './snapshotBackupService';
-import { getWebClientId, markSnapshotRestored, updateCloudBackupStatus } from './syncService.web';
+import * as syncService from './syncService';
+import { getWebClientId, markSnapshotRestored, updateCloudBackupStatus } from './syncService';
 
 jest.mock('@/src/db/database', () => ({ getDatabase: jest.fn() }));
 jest.mock('@/src/db/snapshot', () => ({}));
 jest.mock('./snapshotBackupService', () => ({ createSnapshotUploadPayload: jest.fn() }));
-jest.mock('./syncService', () => jest.requireActual('./syncService.web'));
 
 const createTestDb = async (): Promise<PowerLogDatabase> => {
   const SQL = await initSqlJs();
@@ -100,7 +100,7 @@ const createTestDb = async (): Promise<PowerLogDatabase> => {
   return db;
 };
 
-describe('deltaSyncService.web', () => {
+describe('deltaSyncService', () => {
   const storageMap = new Map<string, string>();
   const originalWindow = globalThis.window;
 
@@ -897,8 +897,7 @@ describe('deltaSyncService.web', () => {
       bytes: new Uint8Array([1]),
       meta: { sha256: meta.sha256, schemaVersion: 1, appVersion: 'test', platform: 'web' },
     });
-    const upload = jest.spyOn(jest.requireMock('./syncService') as { uploadSnapshot: () => Promise<unknown> }, 'uploadSnapshot')
-      .mockResolvedValue(meta);
+    const upload = jest.spyOn(syncService, 'uploadSnapshot').mockResolvedValue(meta);
     // This device is behind (cursor 2) and the user chose "overwrite cloud with this device".
     // The phone row at seq 3 is exactly what the overwrite discards.
     savePersistedDeltaState({ initialized: true, lastSeq: 2, fingerprints: (await captureTableState(db)).fingerprints });

@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 import initSqlJs from 'sql.js';
 
 import {
@@ -10,7 +9,7 @@ import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
 import { validateDatabaseSnapshot } from '@/src/db/snapshot';
 import { getActiveUserId, scopedStorageKey } from '@/src/lib/storageNamespace';
 
-import { runLocalDatabaseReplacement } from './autoSyncService.web';
+import { runLocalDatabaseReplacement } from './autoSyncService';
 
 const IDB_NAME = 'PowerLogStorage';
 const IDB_STORE = 'databases';
@@ -28,8 +27,8 @@ export interface DatabaseSnapshotMeta {
 }
 
 function assertWeb(): void {
-  if (Platform.OS !== 'web') {
-    throw new Error('backupRecoveryService is only available on web platform.');
+  if (typeof indexedDB === 'undefined') {
+    throw new Error('backupRecoveryService requires IndexedDB in a browser environment.');
   }
 }
 
@@ -189,7 +188,7 @@ export async function restoreFromBackup(
 }
 
 export async function countCompletedWorkouts(): Promise<number> {
-  if (Platform.OS !== 'web') return 0;
+  if (typeof indexedDB === 'undefined') return 0;
   const bytes = await loadFromIndexedDB(getCurrentDbKey());
   if (!bytes) return 0;
 

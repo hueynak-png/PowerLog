@@ -3,7 +3,6 @@ import { type PropsWithChildren } from 'react';
 
 let mockAuthenticated = false;
 const mockInitializeApp = jest.fn();
-const mockInitAI = jest.fn();
 const mockInitializeAutoSync = jest.fn(() => jest.fn());
 
 jest.mock('expo-splash-screen', () => ({ preventAutoHideAsync: jest.fn(), hideAsync: jest.fn() }));
@@ -24,7 +23,6 @@ jest.mock('@/src/features/auth/WebAccessGate', () => {
 });
 jest.mock('@/src/i18n', () => ({}));
 jest.mock('@/src/stores/useAppStore', () => ({ useAppStore: () => mockInitializeApp }));
-jest.mock('@/src/services/aiService', () => ({ initAI: mockInitAI }));
 jest.mock('@/src/services/autoSyncService', () => ({ initializeAutoSync: mockInitializeAutoSync }));
 
 let RootLayout: typeof import('../../app/_layout').default;
@@ -37,7 +35,6 @@ describe('RootLayout cloud backup lifecycle', () => {
   beforeEach(() => {
     mockAuthenticated = false;
     mockInitializeApp.mockClear();
-    mockInitAI.mockClear();
     mockInitializeAutoSync.mockClear();
   });
 

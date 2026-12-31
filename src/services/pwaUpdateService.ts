@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 type UpdateListener = () => void;
 
 const listeners = new Set<UpdateListener>();
@@ -10,7 +8,7 @@ const notify = () => {
   listeners.forEach((listener) => listener());
 };
 
-if (Platform.OS === 'web' && typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('powerlog:update-available', notify);
 }
 
@@ -22,7 +20,7 @@ export const subscribeToPwaUpdates = (listener: UpdateListener): (() => void) =>
 };
 
 export const reloadForPwaUpdate = () => {
-  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  if (typeof window === 'undefined') return;
 
   let dispatched = false;
   try {

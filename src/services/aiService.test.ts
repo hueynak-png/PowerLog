@@ -1,9 +1,4 @@
-jest.mock('react-native', () => ({ Platform: { OS: 'web' } }));
-
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  getAIConfig,
-  initAI,
   isAIConfigured,
   requestNutritionParse,
   requestPlanGeneration,
@@ -11,7 +6,7 @@ import {
   requestWeeklyReview,
 } from './aiService';
 
-describe('Web AI service', () => {
+describe('AI service', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
@@ -22,11 +17,8 @@ describe('Web AI service', () => {
       { status: 200, headers: { 'content-type': 'application/json' } },
     ));
 
-    await initAI();
     const result = await requestPlanParse({ planText: 'Week 1 Day 1: Squat 3x5' });
 
-    expect(AsyncStorage.getItem).not.toHaveBeenCalled();
-    expect(getAIConfig()).toEqual({ baseUrl: '/api/ai', authToken: '' });
     expect(isAIConfigured()).toBe(true);
     expect(result.success).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(
@@ -45,8 +37,6 @@ describe('Web AI service', () => {
       { status: 429, headers: { 'content-type': 'application/json' } },
     ));
 
-    await initAI();
-
     await expect(requestNutritionParse({ text: '2 eggs' })).rejects.toThrow(new Error(message));
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -64,8 +54,6 @@ describe('Web AI service', () => {
       },
     ));
 
-    await initAI();
-
     await expect(requestNutritionParse({ text: '2 eggs' })).rejects.toThrow(
       new Error('AI 教练当前请求较多，请在 45 秒后重试。'),
     );
@@ -82,8 +70,6 @@ describe('Web AI service', () => {
           JSON.stringify({ success: true, data: { items: [], suggestedTags: ['high-protein'] } }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         ));
-
-      await initAI();
 
       const pending = requestNutritionParse({ text: '2 eggs and a bowl of rice' });
 
@@ -108,8 +94,6 @@ describe('Web AI service', () => {
       name: 'AbortError',
       message: 'The user aborted a request.',
     });
-
-    await initAI();
 
     await expect(requestPlanGeneration({
       goalType: 'hypertrophy',
@@ -157,7 +141,6 @@ describe('Web AI service', () => {
     } as unknown as Response);
 
     const progressUpdates: Array<{ chars: number; model?: string }> = [];
-    await initAI();
 
     const result = await requestWeeklyReview(
       { sessions: [], bodyweightEntries: [] },

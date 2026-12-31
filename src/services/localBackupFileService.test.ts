@@ -18,7 +18,7 @@ import {
   loadPersistedDeltaState,
   savePersistedDeltaState,
   syncDeltaWithCloud,
-} from './deltaSyncService.web';
+} from './deltaSyncService';
 import { importBackupFile } from './localBackupFileService';
 
 jest.mock('@/src/db/database', () => ({ getDatabase: jest.fn() }));
@@ -29,7 +29,6 @@ jest.mock('@/src/db/snapshot', () => ({
   validateDatabaseSnapshot: jest.fn(),
 }));
 jest.mock('./snapshotBackupService', () => ({ createSnapshotUploadPayload: jest.fn() }));
-jest.mock('./syncService', () => jest.requireActual('./syncService.web'));
 
 const createTestDb = async (): Promise<PowerLogDatabase> => {
   const SQL = await initSqlJs();

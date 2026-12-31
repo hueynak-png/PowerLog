@@ -25,6 +25,7 @@ const createDependencies = (): CloudSnapshotRestoreDependencies => ({
   validateLocalDatabaseSnapshot: jest.fn(async (_supportedSchemaVersion: number) => ({ schemaVersion: 11 })),
   markSnapshotRestored: jest.fn(),
   supportedSchemaVersion: 11,
+  runLocalReplacement: (replace) => replace(),
 });
 
 describe('cloud snapshot restore', () => {

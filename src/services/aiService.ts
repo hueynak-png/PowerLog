@@ -3,8 +3,6 @@
  * Handles all AI-related API calls with graceful degradation.
  */
 
-import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   getCachedAiResponse,
   hashAiCacheKey,
@@ -33,13 +31,7 @@ import type {
   PeriodicFormLiftTrend,
 } from '@/src/domain/types';
 
-const STORAGE_KEY = 'powerlog-ai-config';
 const WEB_AI_BASE_URL = '/api/ai';
-
-interface AIConfig {
-  baseUrl: string;
-  authToken: string;
-}
 
 const isAbortError = (error: unknown): boolean =>
   typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
@@ -153,32 +145,7 @@ const buildRateLimitMessage = (
   return 'AI 教练当前请求较多或今日额度已用完，请稍后再试。';
 };
 
-const normalizeAIBaseUrl = (baseUrl: string): string =>
-  baseUrl.trim().replace(/\/+$/, '').replace(/\/ai$/i, '');
-
-let config: AIConfig = Platform.OS === 'web'
-  ? { baseUrl: WEB_AI_BASE_URL, authToken: '' }
-  : { baseUrl: '', authToken: '' };
-
-export const initAI = async () => {
-  if (Platform.OS === 'web') {
-    config = { baseUrl: WEB_AI_BASE_URL, authToken: '' };
-    return;
-  }
-
-  try {
-    const stored = await AsyncStorage.getItem(STORAGE_KEY);
-    if (stored) {
-      const parsed = JSON.parse(stored) as AIConfig;
-      config = { ...parsed, baseUrl: normalizeAIBaseUrl(parsed.baseUrl) };
-    }
-  } catch { /* ignore */ }
-};
-
-export const getAIConfig = (): AIConfig => config;
-
-export const isAIConfigured = (): boolean =>
-  Platform.OS === 'web' || (config.baseUrl.length > 0 && config.authToken.length > 0);
+export const isAIConfigured = (): boolean => true;
 
 export interface AIStreamProgress {
   chars: number;
@@ -392,82 +359,12 @@ const aiRequest = async <T>(
   body: unknown,
   options: AIRequestOptions = {},
 ): Promise<T> => {
-  if (!isAIConfigured()) {
-    throw new Error('AI service not configured');
-  }
-
-  const wantsStream = Platform.OS === 'web' && Boolean(options.stream || options.onStreamProgress);
-  const baseEndpointUrl = Platform.OS === 'web'
-    ? `${config.baseUrl}${endpoint}`
-    : `${config.baseUrl}/ai${endpoint}`;
+  const wantsStream = Boolean(options.stream || options.onStreamProgress);
+  const baseEndpointUrl = `${WEB_AI_BASE_URL}${endpoint}`;
   const url = wantsStream ? `${baseEndpointUrl}?stream=1` : baseEndpointUrl;
   const timeoutMs = options.timeout ?? 30000;
   const payload = JSON.stringify(enrichWithAthleteContext(endpoint, body));
 
-  // Use XMLHttpRequest on native (React Native fetch polyfill is unreliable on iOS).
-  // Keep fetch on web where it's natively supported.
-  if (Platform.OS !== 'web') {
-    return new Promise<T>((resolve, reject) => {
-      if (options.signal?.aborted) {
-        reject(new AICancelledError());
-        return;
-      }
-
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', url, true);
-      xhr.setRequestHeader('Content-Type', 'application/json');
-      xhr.setRequestHeader('Authorization', `Bearer ${config.authToken}`);
-      xhr.timeout = timeoutMs;
-
-      const cleanup = () => {
-        options.signal?.removeEventListener('abort', onAbort);
-      };
-
-      const onAbort = () => {
-        cleanup();
-        try {
-          xhr.abort();
-        } catch { /* ignore */ }
-        reject(new AICancelledError());
-      };
-
-      options.signal?.addEventListener('abort', onAbort, { once: true });
-
-      xhr.onload = () => {
-        cleanup();
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            resolve(JSON.parse(xhr.responseText) as T);
-          } catch {
-            reject(new Error('Invalid JSON response'));
-          }
-        } else {
-          let msg = `HTTP ${xhr.status}`;
-          try {
-            const err = JSON.parse(xhr.responseText);
-            msg = err.message ?? err.error ?? msg;
-          } catch { /* use status code */ }
-          reject(new Error(msg));
-        }
-      };
-
-      xhr.onerror = () => {
-        cleanup();
-        reject(new Error(`Network error: could not reach ${config.baseUrl}. Check your connection and AI backend URL.`));
-      };
-      xhr.ontimeout = () => {
-        cleanup();
-        reject(new Error('AI request timed out. Please try again.'));
-      };
-      xhr.onabort = () => {
-        cleanup();
-        reject(new AICancelledError());
-      };
-      xhr.send(payload);
-    });
-  }
-
-  // Web path: fetch with an abortable timeout and same-origin cookies.
   for (let attempt = 0; attempt < 2; attempt++) {
     let isRateLimited = false;
     try {

@@ -1,9 +1,7 @@
-import { Platform } from 'react-native';
-
-export const isWebAccessEnabled = Platform.OS === 'web';
+export const isWebAccessEnabled = true;
 
 export const logoutWebAccess = async (): Promise<void> => {
-  if (!isWebAccessEnabled) return;
+  if (typeof window === 'undefined') return;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);

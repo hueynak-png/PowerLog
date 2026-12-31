@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 import { exportLocalSnapshot, getLocalSnapshotMeta } from '@/src/db/snapshot';
 import { getAppVersion } from './versionService';
 
@@ -21,7 +19,7 @@ export const createSnapshotUploadPayload = async (): Promise<SnapshotUploadPaylo
       sha256: localMeta.sha256,
       schemaVersion: localMeta.schemaVersion,
       appVersion: getAppVersion(),
-      platform: Platform.OS,
+      platform: 'web',
     },
   };
 };

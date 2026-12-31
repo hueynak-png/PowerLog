@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 import { getDatabase } from '@/src/db/database';
 import {
   clearPersistedActiveSession,
@@ -46,7 +44,6 @@ export const resetClientRuntimeAfterRestore = async (
 
   const shouldReloadWeb =
     options?.reloadWeb === true &&
-    Platform.OS === 'web' &&
     (typeof process === 'undefined' || !process.env?.JEST_WORKER_ID) &&
     typeof window !== 'undefined' &&
     typeof window.location?.reload === 'function';
