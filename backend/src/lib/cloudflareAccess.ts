@@ -168,8 +168,13 @@ const resolveLocalDevAuth = (
     return null;
   }
 
+  if (!devEmail.includes('@')) {
+    return { authenticated: false, reason: 'forbidden_email', email: devEmail };
+  }
+
   const allowedEmails = parseAllowedEmails(env.CF_ACCESS_ALLOWED_EMAIL);
-  if (!allowedEmails.includes(devEmail.toLowerCase())) {
+  const allowAnyLocalDevEmail = allowedEmails.includes('*');
+  if (!allowAnyLocalDevEmail && !allowedEmails.includes(devEmail.toLowerCase())) {
     return { authenticated: false, reason: 'forbidden_email', email: devEmail };
   }
 
@@ -328,8 +333,13 @@ export const verifyCloudflareAccessRequest = async (
   }
 
   const email = rawEmail.trim();
+  if (!email.includes('@')) {
+    return { authenticated: false, reason: 'forbidden_email', email };
+  }
 
-  if (!allowedEmails.includes(email.toLowerCase())) {
+  const allowAnyVerifiedAccessEmail = allowedEmails.includes('*');
+
+  if (!allowAnyVerifiedAccessEmail && !allowedEmails.includes(email.toLowerCase())) {
     return { authenticated: false, reason: 'forbidden_email', email };
   }
 

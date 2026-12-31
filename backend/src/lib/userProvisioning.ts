@@ -29,9 +29,12 @@ const sha256Hex = async (input: string): Promise<string> => {
 export const resolveUserRole = (env: Env, rawEmail: string): UserRole => {
   const normalizedEmail = rawEmail.trim().toLowerCase();
   const configuredAdmin = env.ADMIN_EMAIL?.trim().toLowerCase();
-  const ownerEmail = configuredAdmin || parseAllowedEmails(env.CF_ACCESS_ALLOWED_EMAIL)[0];
+  const firstAllowed = parseAllowedEmails(env.CF_ACCESS_ALLOWED_EMAIL).find((entry) => entry !== '*');
+  const ownerEmail = configuredAdmin || firstAllowed;
 
-  return normalizedEmail.length > 0 && ownerEmail === normalizedEmail ? 'owner' : 'member';
+  return normalizedEmail.length > 0 && Boolean(ownerEmail?.includes('@')) && ownerEmail === normalizedEmail
+    ? 'owner'
+    : 'member';
 };
 
 export const resolveOrProvisionUser = async (

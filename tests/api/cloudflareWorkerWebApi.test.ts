@@ -1147,4 +1147,76 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
       ),
     ).toBe(false);
   });
+
+  it('allows any verified Cloudflare Access email with wildcard CF_ACCESS_ALLOWED_EMAIL while preserving owner, tamper, and fail-closed checks', async () => {
+    const env = baseEnv({
+      CF_ACCESS_ALLOWED_EMAIL: '*',
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+    });
+
+    const memberEmail = 'macy.huang@carloha.com.cn';
+    const memberJwt = await signAccessJwt({ email: memberEmail });
+    const memberSession = await app.request(
+      '/api/auth/session',
+      { headers: { 'Cf-Access-Jwt-Assertion': memberJwt } },
+      env,
+    );
+    await expect(memberSession.json()).resolves.toMatchObject({
+      authenticated: true,
+      email: memberEmail,
+      role: 'member',
+    });
+
+    const ownerJwt = await signAccessJwt();
+    const ownerSession = await app.request(
+      '/api/auth/session',
+      { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } },
+      env,
+    );
+    await expect(ownerSession.json()).resolves.toMatchObject({
+      authenticated: true,
+      email: ALLOWED_EMAIL,
+      role: 'owner',
+    });
+
+    const [header, payload, signature] = memberJwt.split('.');
+    const tamperedJwt = `${header}.${payload}.${signature.charAt(0) === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+    const tamperedSession = await app.request(
+      '/api/auth/session',
+      { headers: { 'Cf-Access-Jwt-Assertion': tamperedJwt } },
+      env,
+    );
+    await expect(tamperedSession.json()).resolves.toMatchObject({
+      authenticated: false,
+      reason: 'invalid_token',
+    });
+
+    const unconfiguredEnv = baseEnv({ CF_ACCESS_ALLOWED_EMAIL: '' });
+    const unconfiguredSession = await app.request(
+      '/api/auth/session',
+      { headers: { 'Cf-Access-Jwt-Assertion': memberJwt } },
+      unconfiguredEnv,
+    );
+    await expect(unconfiguredSession.json()).resolves.toMatchObject({
+      authenticated: false,
+      reason: 'not_configured',
+    });
+
+    const localDevEnv = baseEnv({
+      ENVIRONMENT: 'development',
+      LOCAL_DEV_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: '*',
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+    });
+    const localDevSession = await app.request(
+      'http://localhost:8787/api/auth/session',
+      undefined,
+      localDevEnv,
+    );
+    await expect(localDevSession.json()).resolves.toMatchObject({
+      authenticated: true,
+      email: ALLOWED_EMAIL,
+      role: 'owner',
+    });
+  });
 });

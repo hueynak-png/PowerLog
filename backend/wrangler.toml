@@ -15,7 +15,7 @@ not_found_handling = "none"
 ENVIRONMENT = "production"
 CF_ACCESS_TEAM_DOMAIN = "https://polished-shape-8458.cloudflareaccess.com"
 CF_ACCESS_AUD = "783395b3c71273b6f4b7e0384cd55b7ee630befe59cf17ad7a51e70864c9ce86"
-CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com,orangejiang6@gmail.com,elliotwang001104@gmail.com,deepakikgptu@gmail.com,qinjiazhou12@gmail.com"
+CF_ACCESS_ALLOWED_EMAIL = "*"
 ADMIN_EMAIL = "hueynak@gmail.com"
 GEMINI_PRO_MODEL = "gemini-helium"
 GEMINI_FLASH_MODEL = "gemini-4-hydrogen"
@@ -50,7 +50,7 @@ name = "powerlog-backend-preview"
 ENVIRONMENT = "preview"
 CF_ACCESS_TEAM_DOMAIN = "https://polished-shape-8458.cloudflareaccess.com"
 CF_ACCESS_AUD = "783395b3c71273b6f4b7e0384cd55b7ee630befe59cf17ad7a51e70864c9ce86"
-CF_ACCESS_ALLOWED_EMAIL = "hueynak@gmail.com,orangejiang6@gmail.com,elliotwang001104@gmail.com,deepakikgptu@gmail.com,qinjiazhou12@gmail.com"
+CF_ACCESS_ALLOWED_EMAIL = "*"
 ADMIN_EMAIL = "hueynak@gmail.com"
 GEMINI_PRO_MODEL = "gemini-helium"
 GEMINI_FLASH_MODEL = "gemini-4-hydrogen"
@@ -84,8 +84,8 @@ class_name = "RestTimerAlarmDO"
 # Public Cloudflare Access & Model vars (set in [vars] above):
 # - CF_ACCESS_TEAM_DOMAIN         - https://polished-shape-8458.cloudflareaccess.com
 # - CF_ACCESS_AUD                 - Application Audience (AUD) Tag from Zero Trust Access
-# - CF_ACCESS_ALLOWED_EMAIL       - Comma-separated allowlist of Access emails (e.g. "hueynak@gmail.com,colleague@example.com")
-#                                   Add colleague emails here to grant multi-user access without changing code
+# - CF_ACCESS_ALLOWED_EMAIL       - "*" delegates the email allowlist to Cloudflare Zero Trust Access Policy
+#                                   (still enforces RS256 JWT + TEAM_DOMAIN + AUD), or a comma-separated list of emails
 # - ADMIN_EMAIL                   - Owner/admin email receiving privileged notifications and diagnostics
 # - GEMINI_PRO_MODEL              - Deep programming/coaching tier (default: gemini-helium)
 # - GEMINI_FLASH_MODEL            - Fast structured extraction tier (default: gemini-4-hydrogen)
