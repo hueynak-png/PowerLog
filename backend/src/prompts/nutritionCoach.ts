@@ -1,3 +1,5 @@
+import { escapePromptData } from './escapePromptData';
+
 /**
  * Prompts for the on-demand Flash nutrition coach endpoint (/nutrition-coach).
  * Provider: Google AI Studio (Gemini Flash)
@@ -555,7 +557,7 @@ export const buildNutritionCoachPrompt = (
   // ---------------------------------------------------------------------------
   // User question
   // ---------------------------------------------------------------------------
-  const question = input.userQuestion?.trim() ?? '';
+  const question = escapePromptData(input.userQuestion ?? '', 300);
   if (question.length > 0) {
     sections.push(`${t('用户问题', 'User question')}\n${question}`);
   }
@@ -563,7 +565,7 @@ export const buildNutritionCoachPrompt = (
   // ---------------------------------------------------------------------------
   // Athlete context (SSOT)
   // ---------------------------------------------------------------------------
-  const athleteContext = input.athleteContext?.trim() ?? '';
+  const athleteContext = escapePromptData(input.athleteContext ?? '', 4000);
   if (athleteContext.length > 0) {
     sections.push(
       `${t('运动员档案与安全红线（SSOT，最高优先级）', 'Athlete context & safety redlines (SSOT, highest priority)')}\n${athleteContext}`

@@ -851,30 +851,62 @@ export const buildMacroTmProposal = (
     for (const item of matchingSets) {
       const baseLoad = getBaseLoad(item.set);
       const pctNorm = normalizePercent(item.set.targetPercent);
-      let rawNewLoad: number | null = null;
+      let rawNewBaseLoad: number | null = null;
 
       if (!pctNorm.skipped && pctNorm.ratio != null) {
-        rawNewLoad = change.afterOneRm * pctNorm.ratio;
+        rawNewBaseLoad = change.afterOneRm * pctNorm.ratio;
       } else if (change.beforeOneRm > 0 && baseLoad > 0) {
-        rawNewLoad = baseLoad * (change.afterOneRm / change.beforeOneRm);
+        rawNewBaseLoad = baseLoad * (change.afterOneRm / change.beforeOneRm);
       }
 
-      if (rawNewLoad === null || !Number.isFinite(rawNewLoad) || rawNewLoad <= 0) {
+      if (rawNewBaseLoad === null || !Number.isFinite(rawNewBaseLoad) || rawNewBaseLoad <= 0) {
         continue;
       }
 
-      const newLoad = roundToPlateIncrement(rawNewLoad, increment);
-      if (!(newLoad > 0)) continue;
-      if (item.set.targetLoad === newLoad && item.set.baseTargetLoad === newLoad) {
+      const newBaseLoad = roundToPlateIncrement(rawNewBaseLoad, increment);
+      if (!(newBaseLoad > 0)) continue;
+
+      // Preserve any active deload / fatigue adjustment factor on this set so macro TM
+      // recalibration updates baseTargetLoad without wiping out active protective modifiers.
+      let activeFactor = 1;
+      if (
+        typeof item.set.adjustmentFactor === 'number' &&
+        Number.isFinite(item.set.adjustmentFactor) &&
+        item.set.adjustmentFactor > 0 &&
+        Math.abs(item.set.adjustmentFactor - 1) > 0.001 &&
+        item.set.adjustmentSource !== 'plan_adjustment_macro_tm'
+      ) {
+        activeFactor = item.set.adjustmentFactor;
+      } else if (
+        baseLoad > 0 &&
+        typeof item.set.targetLoad === 'number' &&
+        Number.isFinite(item.set.targetLoad) &&
+        item.set.targetLoad > 0 &&
+        Math.abs(item.set.targetLoad - baseLoad) > 0.05
+      ) {
+        activeFactor = round3(item.set.targetLoad / baseLoad);
+      }
+
+      const preservedFactor = round3(activeFactor);
+      const newTargetLoad =
+        Math.abs(preservedFactor - 1) > 0.001
+          ? roundToPlateIncrement(newBaseLoad * preservedFactor, increment)
+          : newBaseLoad;
+      if (!(newTargetLoad > 0)) continue;
+
+      if (
+        item.set.targetLoad === newTargetLoad &&
+        item.set.baseTargetLoad === newBaseLoad &&
+        (item.set.adjustmentFactor ?? 1) === preservedFactor
+      ) {
         continue;
       }
 
-      const factor = baseLoad > 0 ? round3(newLoad / baseLoad) : 1;
       const after: PlannedSet = {
         ...item.set,
-        baseTargetLoad: newLoad,
-        targetLoad: newLoad,
-        adjustmentFactor: 1,
+        baseTargetLoad: newBaseLoad,
+        targetLoad: newTargetLoad,
+        adjustmentFactor: preservedFactor,
         adjustmentReason: change.reasonZh,
         adjustmentSource: 'plan_adjustment_macro_tm',
       };
@@ -883,7 +915,7 @@ export const buildMacroTmProposal = (
         makeUpdateSetOp(
           item,
           after,
-          factor,
+          preservedFactor,
           0,
           change.reasonZh,
           change.reasonEn,
@@ -1149,11 +1181,35 @@ export const enhanceProposalWithAi = async (
       };
     }
 
-    // Preserve any non-set operations (e.g., UpdateWeekPhaseOperation) and merge AI set operations
+    // Preserve any non-set operations (e.g., UpdateWeekPhaseOperation) and surgically merge
+    // AI set operations per plannedSetId so untouched sets keep their deterministic safety/deload ops.
     const nonSetOps = proposal.operations.filter(
       (op) => op.kind !== 'update_set' && op.kind !== 'remove_set',
     );
-    const aiSetOps: PlanAdjustmentOperation[] = [];
+    const futureOrderBySetId = new Map<string, number>();
+    const totalSetsByExercise = new Map<string, number>();
+    const seenCountsByExercise = new Map<string, number>();
+    for (let idx = 0; idx < futureSets.length; idx += 1) {
+      const item = futureSets[idx];
+      const exId = item.set.plannedExerciseId;
+      futureOrderBySetId.set(item.set.id, idx);
+      const nextSeen = (seenCountsByExercise.get(exId) ?? 0) + 1;
+      seenCountsByExercise.set(exId, nextSeen);
+      const declaredTotal = Math.max(item.totalSetsInExercise, nextSeen);
+      totalSetsByExercise.set(
+        exId,
+        Math.max(totalSetsByExercise.get(exId) ?? 0, declaredTotal),
+      );
+    }
+
+    const getMaxRemovableForExercise = (plannedExerciseId: string): number => {
+      const total = totalSetsByExercise.get(plannedExerciseId) ?? 0;
+      return total <= 1 ? 0 : Math.floor(total / 2);
+    };
+
+    const removedByExercise = new Map<string, number>();
+    const aiOpsBySetId = new Map<string, PlanAdjustmentOperation>();
+    const aiHandledSetIds = new Set<string>();
 
     for (const adj of sanitized) {
       const item = setItemById.get(adj.set.id);
@@ -1162,7 +1218,17 @@ export const enhanceProposalWithAi = async (
       if (adj.removeSet === true) {
         // Hard invariant: never remove setNumber === 1
         if (item.set.setNumber === 1) continue;
-        aiSetOps.push(makeRemoveSetOp(item, adj.reason, adj.reason, 'ai'));
+        const exId = item.set.plannedExerciseId;
+        const maxRemovable = getMaxRemovableForExercise(exId);
+        const removedSoFar = removedByExercise.get(exId) ?? 0;
+        if (removedSoFar >= maxRemovable) continue;
+
+        removedByExercise.set(exId, removedSoFar + 1);
+        aiHandledSetIds.add(item.set.id);
+        aiOpsBySetId.set(
+          item.set.id,
+          makeRemoveSetOp(item, adj.reason, adj.reason, 'ai'),
+        );
         continue;
       }
 
@@ -1190,7 +1256,11 @@ export const enhanceProposalWithAi = async (
         adjustmentSource: 'plan_adjustment_ai',
       };
 
-      aiSetOps.push(
+      // Only mark as AI-handled when an actual delta operation is stored, so AI echoing
+      // an unchanged set (1.0x / 0 rpeDelta) never drops deterministic deload/safety ops.
+      aiHandledSetIds.add(item.set.id);
+      aiOpsBySetId.set(
+        item.set.id,
         makeUpdateSetOp(
           item,
           after,
@@ -1204,6 +1274,7 @@ export const enhanceProposalWithAi = async (
       );
     }
 
+    const aiSetOps = Array.from(aiOpsBySetId.values());
     if (aiSetOps.length === 0) {
       return {
         ...proposal,
@@ -1213,23 +1284,63 @@ export const enhanceProposalWithAi = async (
       };
     }
 
-    const mergedOps = [...nonSetOps, ...aiSetOps];
+    // Retain deterministic update_set / remove_set operations for sets NOT touched by AI,
+    // while enforcing the shared per-exercise 50% volume removal safety cap.
+    const retainedRuleSetOps: PlanAdjustmentOperation[] = [];
+    for (const op of proposal.operations) {
+      if (op.kind !== 'update_set' && op.kind !== 'remove_set') continue;
+      if (aiHandledSetIds.has(op.plannedSetId)) continue;
+
+      if (op.kind === 'remove_set') {
+        if (op.setNumber === 1) continue;
+        const maxRemovable = getMaxRemovableForExercise(op.plannedExerciseId);
+        const removedSoFar = removedByExercise.get(op.plannedExerciseId) ?? 0;
+        if (removedSoFar >= maxRemovable) continue;
+        removedByExercise.set(op.plannedExerciseId, removedSoFar + 1);
+      }
+
+      retainedRuleSetOps.push(op);
+    }
+
+    const mergedSetOps = [...aiSetOps, ...retainedRuleSetOps].sort((a, b) => {
+      const aSetId = a.kind === 'update_set' || a.kind === 'remove_set' ? a.plannedSetId : '';
+      const bSetId = b.kind === 'update_set' || b.kind === 'remove_set' ? b.plannedSetId : '';
+      const aIdx = futureOrderBySetId.get(aSetId) ?? Number.MAX_SAFE_INTEGER;
+      const bIdx = futureOrderBySetId.get(bSetId) ?? Number.MAX_SAFE_INTEGER;
+      return aIdx - bIdx;
+    });
+
+    const mergedOps = [...nonSetOps, ...mergedSetOps];
     const mainReason = aiResponse.summary?.mainReason?.trim();
+    const hasRetainedRuleOps = retainedRuleSetOps.length > 0;
+
+    const summaryZh = hasRetainedRuleOps
+      ? mainReason
+        ? `AI 增强校准（AI ${aiSetOps.length} 组 + 规则保留 ${retainedRuleSetOps.length} 组）：${mainReason}`
+        : `AI 增强校准：AI 调整 ${aiSetOps.length} 组，保留本地规则 ${retainedRuleSetOps.length} 组`
+      : mainReason
+        ? `AI 增强校准（${aiSetOps.length} 组）：${mainReason}`
+        : `AI 增强校准：共生成 ${aiSetOps.length} 项安全校验后的调整`;
+
+    const summaryEn = hasRetainedRuleOps
+      ? mainReason
+        ? `AI-enhanced calibration (${aiSetOps.length} AI + ${retainedRuleSetOps.length} rule set(s)): ${mainReason}`
+        : `AI-enhanced calibration: ${aiSetOps.length} AI set op(s) merged with ${retainedRuleSetOps.length} rule set op(s)`
+      : mainReason
+        ? `AI-enhanced calibration (${aiSetOps.length} set(s)): ${mainReason}`
+        : `AI-enhanced calibration: ${aiSetOps.length} sanitized set operation(s)`;
 
     return {
       ...proposal,
       mode: 'ai_enhanced',
       operations: mergedOps,
-      shouldPrompt: mergedOps.length > 0 && proposal.readinessLevel !== 'green',
+      shouldPrompt:
+        mergedOps.length > 0 && (proposal.readinessLevel !== 'green' || aiSetOps.length > 0),
       usedAi: true,
       aiNoteZh: mainReason || '已结合 AI 疲劳分析并经本地安全护栏校验',
       aiNoteEn: mainReason || 'Enhanced with AI fatigue reasoning and sanitized by safety rules',
-      summaryZh: mainReason
-        ? `AI 增强校准（${aiSetOps.length} 组）：${mainReason}`
-        : `AI 增强校准：共生成 ${aiSetOps.length} 项安全校验后的调整`,
-      summaryEn: mainReason
-        ? `AI-enhanced calibration (${aiSetOps.length} set(s)): ${mainReason}`
-        : `AI-enhanced calibration: ${aiSetOps.length} sanitized set operation(s)`,
+      summaryZh,
+      summaryEn,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown AI error';

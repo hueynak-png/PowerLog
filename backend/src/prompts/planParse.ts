@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
+import { escapePromptData } from './escapePromptData';
 
 export const buildPlanParsePrompt = (data: {
   planText: string;
@@ -77,6 +78,8 @@ Return this EXACT JSON structure:
     role: 'user',
     content: `Parse this training plan into the structured JSON format:
 
-${data.planText}`
+<plan_text>
+${escapePromptData(data.planText, 20_000)}
+</plan_text>`
   },
 ];

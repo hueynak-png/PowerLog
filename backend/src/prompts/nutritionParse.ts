@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
+import { escapePromptData } from './escapePromptData';
 
 export interface NutritionParseExistingItem {
   id: string;
@@ -61,8 +62,10 @@ export const buildNutritionParsePrompt = (
 
   if (Array.isArray(input.existingItems) && input.existingItems.length > 0) {
     const existingLines = input.existingItems.slice(0, 30).map((item) => {
-      const label = item.nameZh || item.nameEn || '未命名食物';
-      return `- id="${item.id}" | ${label} (${item.serving} × ${item.quantity}) | 热量 ${Math.round(
+      const label = escapePromptData(item.nameZh || item.nameEn || '未命名食物', 80);
+      const safeId = escapePromptData(item.id, 80);
+      const safeServing = escapePromptData(item.serving, 40);
+      return `- id="${safeId}" | ${label} (${safeServing} × ${item.quantity}) | 热量 ${Math.round(
         item.totalCalories
       )} kcal, 蛋白 ${item.totalProtein}g, 碳水 ${item.totalCarbs}g, 脂肪 ${item.totalFat}g`;
     });
@@ -70,7 +73,7 @@ export const buildNutritionParsePrompt = (
   }
 
   if (hasText) {
-    userLines.push(`<meal_text>${trimmedText}</meal_text>`);
+    userLines.push(`<meal_text>${escapePromptData(trimmedText, 600)}</meal_text>`);
   }
 
   if (hasImage) {

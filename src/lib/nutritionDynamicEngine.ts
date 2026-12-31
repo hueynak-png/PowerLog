@@ -1127,13 +1127,16 @@ export const resolveDynamicNutritionPlan = (
         }
       }
 
-      const restDays = weekAutoSummary.restDaysPerWeek;
+      // Conserve the 7-day weekly calorie budget against the ACTUAL count of non-rest days in
+      // contextDays (rather than anchored preferredTrainingDaysPerWeek on unscheduled weeks).
+      const totalWeekDays = Math.max(7, Object.keys(contextDays).length);
+      const restDays = Math.max(0, totalWeekDays - nonRestDates.length);
       const restKcal =
         restDays <= 0
           ? baseAvgCalories
           : Math.max(
               MIN_REST_DAY_CALORIES,
-              roundTo10((baseAvgCalories * 7 - sumTrainingKcal) / restDays),
+              roundTo10((baseAvgCalories * totalWeekDays - sumTrainingKcal) / restDays),
             );
 
       const nonRestCount = nonRestDates.length;
@@ -1340,8 +1343,25 @@ export const resolveDynamicNutritionPlan = (
   if (effectiveTargets.fatFloor > 0 && effectiveTargets.fat <= effectiveTargets.fatFloor) {
     guardrails.push('fat_floor_protected');
   }
-  if (effectiveTargets.carbs < effectiveTargets.carbFloor) {
-    guardrails.push('carb_floor_protected');
+  if (
+    effectiveTargets.carbFloor > 0 &&
+    effectiveTargets.carbs >= effectiveTargets.carbFloor
+  ) {
+    const hasCustomFatOrCarb =
+      isPositiveFinite(customFatGrams) || isPositiveFinite(customCarbGrams);
+    let fatCompressedForCarbFloor = false;
+    if (!hasCustomFatOrCarb) {
+      const planCaloriesInput = rolloverDeltaKcal === 0 ? baselineCalories : effectiveCalories;
+      const recommendedFat =
+        latestBodyweightKg !== null
+          ? Math.round(latestBodyweightKg * FAT_PER_KG_BY_DAY_TYPE[effectiveDayTypeForMacros])
+          : Math.round((planCaloriesInput * FAT_RATIO_BY_DAY_TYPE[effectiveDayTypeForMacros]) / 9);
+      const unconstrainedFat = Math.max(effectiveTargets.fatFloor, recommendedFat);
+      fatCompressedForCarbFloor = effectiveTargets.fat < unconstrainedFat;
+    }
+    if (fatCompressedForCarbFloor || effectiveTargets.carbs === effectiveTargets.carbFloor) {
+      guardrails.push('carb_floor_protected');
+    }
   }
 
   /* --- macro / calorie conflict ------------------------------------------- */

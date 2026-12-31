@@ -98,23 +98,33 @@ const pruneOldSnapshots = async (
   keepCount = MAX_HISTORY_SNAPSHOTS,
 ): Promise<void> => {
   try {
+    const syncKeyRow = await env.SYNC_DB.prepare(
+      'SELECT latest_sha256 FROM sync_keys WHERE id = ? LIMIT 1',
+    ).bind(syncKeyId).first<{ latest_sha256: string | null }>();
+    const protectedSha256 = syncKeyRow?.latest_sha256?.toLowerCase() ?? null;
+
     const result = await env.SYNC_DB.prepare(
-      `SELECT id, r2_key FROM snapshot_manifests
+      `SELECT id, r2_key, sha256 FROM snapshot_manifests
        WHERE sync_key_id = ?
        ORDER BY created_at DESC, rowid DESC
        LIMIT 100`,
-    ).bind(syncKeyId).all<{ id: string; r2_key: string }>();
+    ).bind(syncKeyId).all<{ id: string; r2_key: string; sha256: string }>();
 
-    const staleSnapshots = (result.results ?? []).slice(keepCount);
-    await Promise.allSettled(
-      staleSnapshots.map(async (row) => {
+    const staleSnapshots = (result.results ?? [])
+      .slice(keepCount)
+      .filter((row) => !protectedSha256 || row.sha256.toLowerCase() !== protectedSha256);
+
+    for (const row of staleSnapshots) {
+      const deleted = await env.SYNC_DB.prepare(
+        'DELETE FROM snapshot_manifests WHERE id = ? AND sync_key_id = ?',
+      )
+        .bind(row.id, syncKeyId)
+        .run()
+        .catch(() => null);
+      if (deleted && (deleted.meta?.changes ?? 0) > 0) {
         await env.SYNC_SNAPSHOTS.delete(row.r2_key).catch(() => undefined);
-        await env.SYNC_DB.prepare('DELETE FROM snapshot_manifests WHERE id = ? AND sync_key_id = ?')
-          .bind(row.id, syncKeyId)
-          .run()
-          .catch(() => undefined);
-      }),
-    );
+      }
+    }
   } catch {
     // best-effort cleanup
   }
@@ -282,35 +292,6 @@ export const uploadSnapshotForKey = async (
     },
   });
 
-  let casResult: D1Result;
-  try {
-    if (expectedSha === 'none') {
-      casResult = await env.SYNC_DB.prepare(
-        'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ? AND latest_sha256 IS NULL',
-      ).bind(actualHash, createdAt, syncKeyId).run();
-    } else if (expectedSha) {
-      casResult = await env.SYNC_DB.prepare(
-        'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ? AND (latest_sha256 = ? OR latest_sha256 IS NULL)',
-      ).bind(actualHash, createdAt, syncKeyId, expectedSha).run();
-    } else {
-      casResult = await env.SYNC_DB.prepare(
-        'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ?',
-      ).bind(actualHash, createdAt, syncKeyId).run();
-    }
-  } catch (error) {
-    await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
-    throw error;
-  }
-
-  if ((casResult.meta?.changes ?? 0) === 0) {
-    await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
-    const latest = await latestSnapshotForKey(env, syncKeyId);
-    return jsonResponse({
-      error: 'Remote snapshot has changed',
-      latestSnapshot: latest ? toSnapshotMeta(latest) : null,
-    }, 409);
-  }
-
   const inserted: SnapshotManifestRow = {
     id: snapshotId,
     sync_key_id: syncKeyId,
@@ -324,30 +305,105 @@ export const uploadSnapshotForKey = async (
     client_id: parsedHeaders.data.clientId ?? null,
   };
 
-  try {
-    await env.SYNC_DB.prepare(
-      `INSERT INTO snapshot_manifests
-        (id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      inserted.id,
-      inserted.sync_key_id,
-      inserted.r2_key,
-      inserted.created_at,
-      inserted.size_bytes,
-      inserted.sha256,
-      inserted.schema_version,
-      inserted.app_version,
-      inserted.platform,
-      inserted.client_id,
-    ).run();
-  } catch (error) {
-    await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
-    await env.SYNC_DB.prepare('UPDATE sync_keys SET latest_sha256 = ? WHERE id = ?')
-      .bind(previousLatestSha256, syncKeyId)
-      .run()
-      .catch(() => undefined);
-    throw error;
+  const casUpdateStmt =
+    expectedSha === 'none'
+      ? env.SYNC_DB.prepare(
+          'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ? AND latest_sha256 IS NULL',
+        ).bind(actualHash, createdAt, syncKeyId)
+      : expectedSha
+        ? env.SYNC_DB.prepare(
+            'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ? AND (latest_sha256 = ? OR latest_sha256 IS NULL)',
+          ).bind(actualHash, createdAt, syncKeyId, expectedSha)
+        : env.SYNC_DB.prepare(
+            'UPDATE sync_keys SET latest_sha256 = ?, last_used_at = ? WHERE id = ?',
+          ).bind(actualHash, createdAt, syncKeyId);
+
+  const conditionalInsertStmt = env.SYNC_DB.prepare(
+    `INSERT INTO snapshot_manifests
+      (id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE (SELECT changes()) = 1`,
+  ).bind(
+    inserted.id,
+    inserted.sync_key_id,
+    inserted.r2_key,
+    inserted.created_at,
+    inserted.size_bytes,
+    inserted.sha256,
+    inserted.schema_version,
+    inserted.app_version,
+    inserted.platform,
+    inserted.client_id,
+  );
+
+  const batchableDb = env.SYNC_DB as D1Database & {
+    batch?: (stmts: D1PreparedStatement[]) => Promise<D1Result[]>;
+  };
+
+  if (typeof batchableDb.batch === 'function') {
+    let batchResults: D1Result[];
+    try {
+      batchResults = await batchableDb.batch([casUpdateStmt, conditionalInsertStmt]);
+    } catch (error) {
+      await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+      throw error;
+    }
+
+    const updateChanges = batchResults[0]?.meta?.changes ?? 0;
+    const insertChanges = batchResults[1]?.meta?.changes ?? 0;
+    if (updateChanges === 0 || insertChanges === 0) {
+      await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+      const latest = await latestSnapshotForKey(env, syncKeyId);
+      return jsonResponse({
+        error: 'Remote snapshot has changed',
+        latestSnapshot: latest ? toSnapshotMeta(latest) : null,
+      }, 409);
+    }
+  } else {
+    let casResult: D1Result;
+    try {
+      casResult = await casUpdateStmt.run();
+    } catch (error) {
+      await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+      throw error;
+    }
+
+    if ((casResult.meta?.changes ?? 0) === 0) {
+      await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+      const latest = await latestSnapshotForKey(env, syncKeyId);
+      return jsonResponse({
+        error: 'Remote snapshot has changed',
+        latestSnapshot: latest ? toSnapshotMeta(latest) : null,
+      }, 409);
+    }
+
+    try {
+      await env.SYNC_DB.prepare(
+        `INSERT INTO snapshot_manifests
+          (id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        inserted.id,
+        inserted.sync_key_id,
+        inserted.r2_key,
+        inserted.created_at,
+        inserted.size_bytes,
+        inserted.sha256,
+        inserted.schema_version,
+        inserted.app_version,
+        inserted.platform,
+        inserted.client_id,
+      ).run();
+    } catch (error) {
+      await env.SYNC_SNAPSHOTS.delete(r2Key).catch(() => undefined);
+      await env.SYNC_DB.prepare(
+        'UPDATE sync_keys SET latest_sha256 = ? WHERE id = ? AND latest_sha256 = ?',
+      )
+        .bind(previousLatestSha256, syncKeyId, actualHash)
+        .run()
+        .catch(() => undefined);
+      throw error;
+    }
   }
 
   if (executionCtx && typeof executionCtx.waitUntil === 'function') {

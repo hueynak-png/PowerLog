@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
+import { escapePromptData } from './escapePromptData';
 
 export interface FatigueAdjustmentPreviewSet {
   plannedSetId: string;
@@ -110,13 +111,13 @@ const formatSetLine = (
   const phase = set.weekPhase ? ` ${set.weekPhase}` : '';
   const day = set.dayNumber != null ? ` D${set.dayNumber}` : '';
   const date = set.scheduledDate ? ` ${set.scheduledDate}` : '';
-  const name = set.exerciseName ?? '未知动作';
-  const taxonomy = [set.liftFamily, set.role].filter(Boolean).join('/') || 'unknown';
-  const label = set.setLabel ? ` ${set.setLabel}` : '';
+  const name = escapePromptData(set.exerciseName ?? '未知动作', 120);
+  const taxonomy = [set.liftFamily, set.role].filter(Boolean).map((v) => escapePromptData(String(v), 40)).join('/') || 'unknown';
+  const label = set.setLabel ? ` ${escapePromptData(set.setLabel, 64)}` : '';
   const rpe = set.targetRpe != null ? ` @ RPE ${set.targetRpe}` : '';
   const load = formatWeight(set.targetLoad, set.targetPercent);
-  const reps = formatReps(set.targetReps, set.targetRepRange);
-  return `${index + 1}. id=${set.plannedSetId} | ${week}${phase}${day}${date} | ${name} [${taxonomy}]${label} | ${load} x ${reps}${rpe}`;
+  const reps = formatReps(set.targetReps, set.targetRepRange ? escapePromptData(set.targetRepRange, 32) : undefined);
+  return `${index + 1}. id=${escapePromptData(set.plannedSetId, 128)} | ${week}${phase}${day}${date} | ${name} [${taxonomy}]${label} | ${load} x ${reps}${rpe}`;
 };
 
 export const buildFatigueAdjustmentPrompt = (
@@ -127,7 +128,7 @@ export const buildFatigueAdjustmentPrompt = (
   sections.push('请根据以下上下文对预览组做疲劳微调，并严格按系统要求只输出 JSON。');
 
   if (input.strategy) {
-    sections.push(`[策略]\n${input.strategy}`);
+    sections.push(`[策略]\n${escapePromptData(input.strategy, 120)}`);
   }
 
   const windowLines: string[] = [];
@@ -168,7 +169,7 @@ export const buildFatigueAdjustmentPrompt = (
       lines.push(`平均RPE: ${signals.avgRpe}`);
     }
     if (signals.painNotes) {
-      lines.push(`疼痛/不适记录: ${signals.painNotes}`);
+      lines.push(`疼痛/不适记录: ${escapePromptData(signals.painNotes, 500)}`);
     }
     if (lines.length > 0) {
       sections.push(`[疲劳信号]\n${lines.join('\n')}`);

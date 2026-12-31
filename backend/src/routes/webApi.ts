@@ -43,18 +43,7 @@ export const webApiRoutes = new Hono<AppEnv>();
 
 const MAX_AI_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_SHEETS_BACKUP_BYTES = 2 * 1024 * 1024;
-
-const AI_ENDPOINTS: readonly string[] = [
-  'session-summary',
-  'daily-strength-analysis',
-  'workout-suggestion',
-  'nutrition-tags',
-  'nutrition-parse',
-  'weekly-review',
-  'generate-plan',
-  'parse-plan',
-  'form-analysis',
-];
+const bodyDecoder = new TextDecoder();
 
 const optionalExecutionCtx = (c: Context<AppEnv>): ExecutionContext | undefined => {
   try {
@@ -217,13 +206,24 @@ webApiRoutes.all('/ai/:endpoint', async (c) => {
 
   const endpoint = c.req.param('endpoint') ?? '';
   const tier = getAiTierForEndpoint(endpoint);
-  if (!AI_ENDPOINTS.includes(endpoint) || !tier) {
+  if (!tier) {
     return jsonResponse({ error: 'Not found' }, 404);
   }
 
   const rawBody = await readBodyWithLimit(c.req.raw, MAX_AI_BODY_BYTES);
   if (!rawBody) {
     return jsonResponse({ error: 'Request is too large' }, 413);
+  }
+
+  // Validate JSON structure before resolving/provisioning user or consuming AI quota.
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(bodyDecoder.decode(rawBody));
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  }
+  if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+    return jsonResponse({ error: 'Invalid request' }, 400);
   }
 
   const user = await resolveOrProvisionUser(c.env, auth.email);

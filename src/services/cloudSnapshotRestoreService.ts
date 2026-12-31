@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 
+import { getDatabase } from '@/src/db/database';
 import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
 import {
   createPreRestoreBackup,
@@ -11,6 +12,7 @@ import {
   type SnapshotValidationResult,
 } from '@/src/db/snapshot';
 
+import { runLocalDatabaseReplacement } from './autoSyncService.web';
 import {
   downloadLatestSnapshot,
   downloadSnapshotById,
@@ -19,6 +21,7 @@ import {
 } from './syncService';
 
 type DownloadedSnapshot = { bytes: Uint8Array; meta: RemoteSnapshotMeta };
+type LocalReplacementRunner = <T>(replace: () => Promise<T>) => Promise<T>;
 
 export interface CloudSnapshotRestoreDependencies {
   downloadLatestSnapshot: () => Promise<DownloadedSnapshot>;
@@ -30,7 +33,15 @@ export interface CloudSnapshotRestoreDependencies {
   validateLocalDatabaseSnapshot: (supportedSchemaVersion: number) => Promise<SnapshotValidationResult>;
   markSnapshotRestored: (meta: RemoteSnapshotMeta) => void;
   supportedSchemaVersion: number;
+  /**
+   * Wraps the local replacement: quiesces automatic sync before it and re-baselines delta sync
+   * after it. Defaults to the web runner (pass-through elsewhere).
+   */
+  runLocalReplacement?: LocalReplacementRunner;
 }
+
+const runLocalReplacementOnWeb: LocalReplacementRunner = (replace) =>
+  Platform.OS === 'web' ? runLocalDatabaseReplacement(replace, getDatabase) : replace();
 
 const defaultDependencies: CloudSnapshotRestoreDependencies = {
   downloadLatestSnapshot,
@@ -42,6 +53,7 @@ const defaultDependencies: CloudSnapshotRestoreDependencies = {
   validateLocalDatabaseSnapshot,
   markSnapshotRestored,
   supportedSchemaVersion: CURRENT_SCHEMA_VERSION,
+  runLocalReplacement: runLocalReplacementOnWeb,
 };
 
 const assertRemoteMetadata = (meta: RemoteSnapshotMeta): void => {
@@ -57,6 +69,7 @@ export const restoreLatestCloudSnapshot = async (
   overrides: Partial<CloudSnapshotRestoreDependencies> = {},
 ): Promise<{ meta: RemoteSnapshotMeta; backupId: string }> => {
   const dependencies = { ...defaultDependencies, ...overrides };
+  const runLocalReplacement = dependencies.runLocalReplacement ?? runLocalReplacementOnWeb;
   const { bytes, meta } = await dependencies.downloadLatestSnapshot();
   assertRemoteMetadata(meta);
 
@@ -68,45 +81,34 @@ export const restoreLatestCloudSnapshot = async (
   // This is intentionally before every IndexedDB write or local status update.
   await dependencies.validateDatabaseSnapshot(bytes, dependencies.supportedSchemaVersion);
 
-  // Keep the exact original bytes in memory as the rollback source while also
-  // retaining the user-visible pre-restore backup.
-  const originalBytes = await dependencies.exportLocalSnapshot();
-  const backup = await dependencies.createPreRestoreBackup(originalBytes);
-
-  let replacementStarted = false;
-  try {
-    replacementStarted = true;
-    await dependencies.replaceLocalSnapshot(bytes);
-    await dependencies.validateLocalDatabaseSnapshot(dependencies.supportedSchemaVersion);
-
-    // Status is intentionally written only after the post-replacement checks.
-    dependencies.markSnapshotRestored(meta);
-  } catch (restoreError) {
-    if (!replacementStarted) throw restoreError;
+  const backup = await runLocalReplacement(async () => {
+    // Read the rollback source only once in-flight sync work has settled, keeping the exact
+    // original bytes in memory while also retaining the user-visible pre-restore backup.
+    const originalBytes = await dependencies.exportLocalSnapshot();
+    const preRestoreBackup = await dependencies.createPreRestoreBackup(originalBytes);
 
     try {
-      await dependencies.replaceLocalSnapshot(originalBytes);
+      await dependencies.replaceLocalSnapshot(bytes);
       await dependencies.validateLocalDatabaseSnapshot(dependencies.supportedSchemaVersion);
-    } catch (rollbackError) {
-      throw new Error(
-        `恢复失败且本地回滚失败。Restore error: ${restoreError instanceof Error ? restoreError.message : 'unknown error'}. Rollback error: ${rollbackError instanceof Error ? rollbackError.message : 'unknown error'}.`,
-      );
+
+      // Status is intentionally written only after the post-replacement checks.
+      dependencies.markSnapshotRestored(meta);
+    } catch (restoreError) {
+      try {
+        await dependencies.replaceLocalSnapshot(originalBytes);
+        await dependencies.validateLocalDatabaseSnapshot(dependencies.supportedSchemaVersion);
+      } catch (rollbackError) {
+        throw new Error(
+          `恢复失败且本地回滚失败。Restore error: ${restoreError instanceof Error ? restoreError.message : 'unknown error'}. Rollback error: ${rollbackError instanceof Error ? rollbackError.message : 'unknown error'}.`,
+        );
+      }
+
+      throw restoreError;
     }
 
-    throw restoreError;
-  }
+    return preRestoreBackup;
+  });
 
-  if (Platform.OS === 'web') {
-    try {
-      const { cancelScheduledAutoSync } = require('./autoSyncService.web') as typeof import('./autoSyncService.web');
-      cancelScheduledAutoSync();
-      const { getDatabase } = require('@/src/db/database') as typeof import('@/src/db/database');
-      const { resetDeltaSyncBaseline } = require('./deltaSyncService.web') as typeof import('./deltaSyncService.web');
-      await resetDeltaSyncBaseline(await getDatabase(), { advanceRemoteCursor: true });
-    } catch {
-      // The validated snapshot is already restored; delta bookkeeping is best effort.
-    }
-  }
   return { meta, backupId: backup.backupId };
 };
 

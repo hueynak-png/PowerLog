@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
+import { escapePromptData } from './escapePromptData';
 
 type TrainingGoal = 'hypertrophy' | 'strength' | 'powerbuilding' | 'fat_loss_maintenance' | 'technique' | 'recovery' | 'unknown';
 
@@ -249,7 +250,7 @@ export const formatRecentNutritionSection = (
   }
 
   const tags = (nutrition.recentTags || [])
-    .map((tag) => (typeof tag === 'string' ? tag.trim() : ''))
+    .map((tag) => (typeof tag === 'string' ? escapePromptData(tag, 50) : ''))
     .filter((tag) => tag.length > 0);
   if (tags.length > 0) {
     lines.push(`- 外食/饮酒标签：${tags.join('、')}`);
@@ -261,7 +262,7 @@ export const formatRecentNutritionSection = (
 };
 
 export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData): ChatMessage[] => {
-  const currentPhase = data.session.currentPhase?.trim() || '未提供';
+  const currentPhase = data.session.currentPhase ? escapePromptData(data.session.currentPhase, 40) || '未提供' : '未提供';
   const weekNumber = typeof data.session.weekNumber === 'number' ? `第${data.session.weekNumber}周` : '未提供';
 
   const sessionInfo = [
@@ -273,27 +274,27 @@ export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData
     data.session.perceivedGoal
       ? `- 用户/系统标记目标：${data.session.perceivedGoal}`
       : '- 用户未明确标记训练目标，请结合周期阶段、动作结构、强度和容量识别目标',
-    ...(data.session.notes ? [`- 训练备注：${data.session.notes}`] : []),
+    ...(data.session.notes ? [`- 训练备注：${escapePromptData(data.session.notes, 2000)}`] : []),
   ].join('\n');
 
   const exerciseSection = data.exercises
     .map((exercise) => {
-      const header = `${exercise.nameZh} (${exercise.nameEn}) [role=${exercise.role}${exercise.liftFamily ? `, family=${exercise.liftFamily}` : ''}${exercise.category ? `, category=${exercise.category}` : ''}]`;
-      const muscleGroups = `目标肌群：${exercise.muscleGroups?.join('、') || '未知'}`;
+      const header = `${escapePromptData(exercise.nameZh, 120)} (${escapePromptData(exercise.nameEn, 120)}) [role=${escapePromptData(exercise.role, 40)}${exercise.liftFamily ? `, family=${escapePromptData(exercise.liftFamily, 40)}` : ''}${exercise.category ? `, category=${escapePromptData(exercise.category, 40)}` : ''}]`;
+      const muscleGroups = `目标肌群：${exercise.muscleGroups?.map((m) => escapePromptData(m, 60)).join('、') || '未知'}`;
       return `${header}\n${muscleGroups}\n${exercise.sets.map(formatSet).join('\n')}`;
     })
     .join('\n\n');
 
   const historySection = data.history && data.history.length > 0
     ? data.history
-        .map((item) => `${item.date} ${item.exerciseNameZh} (${item.exerciseNameEn})：最高 ${item.topWeight ?? '?'}kg × ${item.topReps ?? '?'}次，平均RPE ${item.avgRpe ?? '?'}，完成 ${item.setsCompleted ?? '?'}/${item.setsTotal ?? '?'}${item.notes ? `，备注：${item.notes}` : ''}`)
+        .map((item) => `${escapePromptData(item.date, 30)} ${escapePromptData(item.exerciseNameZh, 120)} (${escapePromptData(item.exerciseNameEn, 120)})：最高 ${item.topWeight ?? '?'}kg × ${item.topReps ?? '?'}次，平均RPE ${item.avgRpe ?? '?'}，完成 ${item.setsCompleted ?? '?'}/${item.setsTotal ?? '?'}${item.notes ? `，备注：${escapePromptData(item.notes, 500)}` : ''}`)
         .join('\n')
     : '暂无历史训练数据，请使用通用力量训练原则做保守判断。';
 
   const formAnalysesSection = formatFormAnalysesSection(data.formAnalyses);
 
   const recoverySection = data.recovery
-    ? `睡眠：${data.recovery.sleepQuality ?? '未知'}；酸痛：${data.recovery.soreness ?? '未知'}；压力：${data.recovery.stress ?? '未知'}；疼痛/不适：${data.recovery.painNotes ?? '无记录'}`
+    ? `睡眠：${data.recovery.sleepQuality ? escapePromptData(data.recovery.sleepQuality, 120) : '未知'}；酸痛：${data.recovery.soreness ? escapePromptData(data.recovery.soreness, 120) : '未知'}；压力：${data.recovery.stress ? escapePromptData(data.recovery.stress, 120) : '未知'}；疼痛/不适：${data.recovery.painNotes ? escapePromptData(data.recovery.painNotes, 500) : '无记录'}`
     : '暂无恢复和疼痛记录。';
 
   const nutritionSection = formatRecentNutritionSection(data.recentNutrition);

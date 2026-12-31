@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import initSqlJs from 'sql.js/dist/sql-asm.js';
 
 import { getDatabase } from '@/src/db/database';
+import { registerActiveDatabaseGetter } from '@/src/db/persistenceEvents';
 import { createTables } from '@/src/db/schema';
 import type { PowerLogDatabase } from '@/src/db/types';
 import {
@@ -12,7 +13,7 @@ import {
   setScopedLocalStorageItem,
 } from '@/src/lib/storageNamespace';
 
-import { cancelScheduledAutoSync, markSyncDirty } from './autoSyncService.web';
+import { cancelScheduledAutoSync, markSyncDirty, overwriteCloudWithLocal } from './autoSyncService.web';
 import { restoreLatestCloudSnapshot, type CloudSnapshotRestoreDependencies } from './cloudSnapshotRestoreService';
 import {
   applyRemoteDeltaOps,
@@ -22,11 +23,13 @@ import {
   DELTA_TRACKED_TABLES,
   diffFingerprintsToOps,
   loadPersistedDeltaState,
+  pullDeltaOpsFromCloud,
   resetDeltaSyncBaseline,
   savePersistedDeltaState,
   syncDeltaWithCloud,
   type RemoteDeltaOp,
 } from './deltaSyncService.web';
+import { createSnapshotUploadPayload } from './snapshotBackupService';
 import { getWebClientId, markSnapshotRestored, updateCloudBackupStatus } from './syncService.web';
 
 jest.mock('@/src/db/database', () => ({ getDatabase: jest.fn() }));
@@ -377,7 +380,7 @@ describe('deltaSyncService.web', () => {
       .toEqual([]);
   });
 
-  it('advances the restored baseline through cloud pages without replaying their ops', async () => {
+  it('advances the restored baseline to the cloud head with one limit=1 lookup without replaying ops', async () => {
     const db = await createTestDb();
     const date = '2026-12-28';
     const timestamp = `${date}T08:00:00.000Z`;
@@ -413,8 +416,7 @@ describe('deltaSyncService.web', () => {
     await resetDeltaSyncBaseline(db, { advanceRemoteCursor: true, fetchImpl });
 
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
-      '/api/sync/delta/pull?sinceSeq=5&limit=200',
-      '/api/sync/delta/pull?sinceSeq=6&limit=200',
+      '/api/sync/delta/pull?sinceSeq=5&limit=1',
     ]);
     expect(await captureTableState(db)).toEqual(restored);
     expect(loadPersistedDeltaState()).toEqual({ initialized: true, lastSeq: 10, fingerprints: restored.fingerprints });
@@ -436,7 +438,10 @@ describe('deltaSyncService.web', () => {
     await resetDeltaSyncBaseline(db, { fetchImpl });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(loadPersistedDeltaState()).toEqual({
-      initialized: true, lastSeq: 5, fingerprints: (await captureTableState(db)).fingerprints,
+      initialized: true,
+      lastSeq: 5,
+      fingerprints: (await captureTableState(db)).fingerprints,
+      pendingCursorAdvance: true,
     });
   });
 
@@ -452,7 +457,15 @@ describe('deltaSyncService.web', () => {
     const uploadTimer = jest.spyOn(globalThis, 'setTimeout');
     const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
     const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
-      data: { ops: [], nextSeq: 0, latestSeq: 12, hasMore: false },
+      data: {
+        ops: [{
+          seq: 12, id: 'remote-head', tableName: 'rest_days', rowId: '2026-01-01',
+          opType: 'delete', payload: null, updatedAt: timestamp, clientId: 'phone',
+        }],
+        nextSeq: 12,
+        latestSeq: 12,
+        hasMore: false,
+      },
     })));
     try {
       updateCloudBackupStatus({ state: 'synced', pending: false, conflict: false });
@@ -563,7 +576,9 @@ describe('deltaSyncService.web', () => {
       pulledOps: 1,
       appliedRemoteOps: 1,
       pushedOps: 1,
-      latestSeq: 5,
+      latestSeq: 4,
+      hasMore: false,
+      deferredOps: 0,
     });
     expect(pushedBodies).toHaveLength(1);
     expect(pushedBodies[0].ops).toHaveLength(1);
@@ -580,10 +595,335 @@ describe('deltaSyncService.web', () => {
     expect(maxRow?.one_rm).toBe(180);
     expect(bwRow?.bodyweight).toBe(82.6);
 
-    // Saved delta state advanced to seq 5 and contains both rows so next diff is empty
+    // The cursor stays at the highest pulled seq (4), not the push response head (5): our own
+    // pushed op comes back once and is skipped by client id, and the next diff is empty.
     const nextState = loadPersistedDeltaState();
-    expect(nextState.lastSeq).toBe(5);
+    expect(nextState.lastSeq).toBe(4);
     const nextDiff = diffFingerprintsToOps(nextState, await captureTableState(db));
     expect(nextDiff).toHaveLength(0);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 0B regressions: pagination, cursor safety, concurrency, FK deferral and overwrite.
+  // ---------------------------------------------------------------------------
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  /** Fake `/api/sync/delta` backed by an in-memory op log (mirrors backend pull/push semantics). */
+  const createCloudLog = (
+    initialOps: RemoteDeltaOp[],
+    options: {
+      pageSize?: number;
+      onPull?: (sinceSeq: number) => Promise<void> | void;
+      onPush?: () => void;
+    } = {},
+  ) => {
+    const log = [...initialOps];
+    const pushes: Array<{ ops: Array<Record<string, unknown>> }> = [];
+    const pageSize = options.pageSize ?? 200;
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost');
+      const head = () => log.reduce((max, op) => Math.max(max, op.seq), 0);
+      if (url.pathname.endsWith('/pull')) {
+        const sinceSeq = Number(url.searchParams.get('sinceSeq') ?? 0);
+        await options.onPull?.(sinceSeq);
+        const rows = log.filter((op) => op.seq > sinceSeq).sort((a, b) => a.seq - b.seq);
+        const page = rows.slice(0, pageSize);
+        return jsonResponse({
+          success: true,
+          data: {
+            ops: page,
+            nextSeq: page.length > 0 ? page[page.length - 1].seq : sinceSeq,
+            latestSeq: head(),
+            hasMore: rows.length > pageSize,
+          },
+        });
+      }
+      if (url.pathname.endsWith('/push')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { ops: Array<Record<string, unknown>> };
+        pushes.push(body);
+        options.onPush?.();
+        const clientId = (init?.headers as Record<string, string> | undefined)?.['X-PowerLog-Client-Id'];
+        for (const op of body.ops) {
+          log.push({ ...(op as unknown as RemoteDeltaOp), seq: head() + 1, clientId });
+        }
+        return jsonResponse({ success: true, data: { accepted: body.ops.length, latestSeq: head() } });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as jest.MockedFunction<typeof fetch>;
+    return { log, pushes, fetchImpl };
+  };
+
+  const bodyweightOp = (seq: number, rowId: string, clientId: string, overrides: Partial<RemoteDeltaOp> = {}): RemoteDeltaOp => ({
+    seq,
+    id: `op-${seq}`,
+    tableName: 'bodyweight_entries',
+    rowId,
+    opType: 'upsert',
+    payload: { id: rowId, date: '2026-12-28', bodyweight: 80 + seq / 10, notes: clientId },
+    updatedAt: `2026-12-28T10:${String(seq % 60).padStart(2, '0')}:00.000Z`,
+    clientId,
+    ...overrides,
+  });
+
+  const pullUrls = (fetchImpl: jest.MockedFunction<typeof fetch>) =>
+    fetchImpl.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/pull'));
+
+  it('drains more than 10 pages when the server keeps reporting hasMore', async () => {
+    const ops = Array.from({ length: 12 }, (_, index) => bodyweightOp(index + 1, `bw-${index + 1}`, 'phone'));
+    const cloud = createCloudLog(ops, { pageSize: 1 });
+
+    const pulled = await pullDeltaOpsFromCloud(0, cloud.fetchImpl);
+
+    expect(pulled.ops.map((op) => op.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(pulled).toMatchObject({ syncedSeq: 12, latestSeq: 12, hasMore: false });
+    expect(pullUrls(cloud.fetchImpl)).toHaveLength(12);
+  });
+
+  it('never reports the cloud head as synced when a drain stops early', async () => {
+    const cloud = createCloudLog(
+      Array.from({ length: 50 }, (_, index) => bodyweightOp(index + 1, `bw-${index + 1}`, 'phone')),
+      { pageSize: 1 },
+    );
+    await expect(pullDeltaOpsFromCloud(0, cloud.fetchImpl, { maxPages: 3 })).resolves.toMatchObject({
+      syncedSeq: 3, latestSeq: 50, hasMore: true,
+    });
+
+    // A page that makes no progress stops the drain without advancing past what was received.
+    const stalled = jest.fn(async () => jsonResponse({
+      data: { ops: [], nextSeq: 99, latestSeq: 99, hasMore: true },
+    })) as unknown as typeof fetch;
+    await expect(pullDeltaOpsFromCloud(7, stalled)).resolves.toEqual({
+      ops: [], syncedSeq: 7, latestSeq: 99, hasMore: true,
+    });
+  });
+
+  it('persists only the received cursor across >10 pages so a later cycle applies every remaining op', async () => {
+    const db = await createTestDb();
+    savePersistedDeltaState({ initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
+    const ops = Array.from({ length: 14 }, (_, index) => bodyweightOp(index + 1, `bw-${index + 1}`, 'phone'));
+    let stallAfter = 11;
+    const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+      const sinceSeq = Number(new URL(String(input), 'http://localhost').searchParams.get('sinceSeq'));
+      // Simulate a server hiccup: after 11 pages it returns an empty page while still claiming hasMore.
+      const page = sinceSeq >= stallAfter ? [] : ops.filter((op) => op.seq === sinceSeq + 1);
+      return jsonResponse({ data: { ops: page, nextSeq: page[0]?.seq ?? sinceSeq, latestSeq: 14, hasMore: sinceSeq + 1 < 14 } });
+    }) as unknown as typeof fetch;
+
+    const first = await syncDeltaWithCloud(db, { fetchImpl, clientId: 'desktop' });
+    expect(first).toMatchObject({ pulledOps: 11, appliedRemoteOps: 11, latestSeq: 11, hasMore: true });
+    expect(loadPersistedDeltaState().lastSeq).toBe(11);
+
+    stallAfter = Number.POSITIVE_INFINITY;
+    const second = await syncDeltaWithCloud(db, { fetchImpl, clientId: 'desktop' });
+    expect(second).toMatchObject({ pulledOps: 3, appliedRemoteOps: 3, latestSeq: 14, hasMore: false });
+    expect(await db.getFirstAsync('SELECT COUNT(*) AS count FROM bodyweight_entries')).toEqual({ count: 14 });
+  });
+
+  it('does not skip another device op that lands between our pull and our push', async () => {
+    const db = await createTestDb();
+    savePersistedDeltaState({ initialized: true, lastSeq: 3, fingerprints: (await captureTableState(db)).fingerprints });
+    await db.runAsync(
+      'INSERT INTO maxes (id, lift_type, one_rm, source, date, notes) VALUES (?, ?, ?, ?, ?, ?)',
+      ['max-local', 'bench', 140, 'manual', '2026-12-28', null],
+    );
+    let tabletPushed = false;
+    const cloud = createCloudLog([bodyweightOp(4, 'bw-phone', 'phone')], {
+      onPush: () => {
+        // The tablet's op reaches the cloud after our pull read the log but before our push lands.
+        if (tabletPushed) return;
+        tabletPushed = true;
+        cloud.log.push(bodyweightOp(5, 'bw-tablet', 'tablet'));
+      },
+    });
+
+    const first = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(first).toMatchObject({ appliedRemoteOps: 1, pushedOps: 1, latestSeq: 4 });
+    expect(cloud.log.map((op) => [op.seq, op.clientId])).toEqual([[4, 'phone'], [5, 'tablet'], [6, 'desktop']]);
+
+    const second = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(second).toMatchObject({ pulledOps: 2, appliedRemoteOps: 1, pushedOps: 0, latestSeq: 6 });
+    expect(await db.getFirstAsync('SELECT notes FROM bodyweight_entries WHERE id = ?', ['bw-tablet']))
+      .toEqual({ notes: 'tablet' });
+  });
+
+  it('keeps local writes made while the pull was in flight dirty instead of swallowing them', async () => {
+    const db = await createTestDb();
+    savePersistedDeltaState({ initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
+    const cloud = createCloudLog([bodyweightOp(1, 'bw-remote', 'phone')], {
+      onPull: async (sinceSeq) => {
+        if (sinceSeq === 0) {
+          await db.runAsync('INSERT INTO rest_days (date, reason, created_at) VALUES (?, ?, ?)', [
+            '2026-12-29', 'written during pull', '2026-12-29T08:00:00.000Z',
+          ]);
+        }
+      },
+    });
+
+    const first = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(first).toMatchObject({ appliedRemoteOps: 1, pushedOps: 0 });
+    const pending = diffFingerprintsToOps(loadPersistedDeltaState(), await captureTableState(db));
+    expect(pending.map((op) => [op.tableName, op.rowId, op.opType])).toEqual([['rest_days', '2026-12-29', 'upsert']]);
+
+    const second = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(second.pushedOps).toBe(1);
+    expect(cloud.pushes[0].ops).toEqual([expect.objectContaining({ tableName: 'rest_days', rowId: '2026-12-29' })]);
+    expect(diffFingerprintsToOps(loadPersistedDeltaState(), await captureTableState(db))).toEqual([]);
+  });
+
+  it('defers remote ops whose FK parent is missing and applies them once the parent arrives', async () => {
+    const db = await createTestDb();
+    await db.execAsync(`
+      INSERT INTO exercises (id, name_en, name_zh, category, lift_family, role, muscle_groups)
+      VALUES ('squat', 'Squat', 'Squat', 'strength', 'squat', 'main', '[]');
+    `);
+    savePersistedDeltaState({ initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
+    const childOp: RemoteDeltaOp = {
+      seq: 1,
+      id: 'child',
+      tableName: 'workout_exercises',
+      rowId: 'we-1',
+      opType: 'upsert',
+      payload: { id: 'we-1', workout_session_id: 's-remote', exercise_id: 'squat', order_index: 1 },
+      updatedAt: '2026-12-28T10:00:00.000Z',
+      clientId: 'phone',
+    };
+    const parentOp: RemoteDeltaOp = {
+      seq: 2,
+      id: 'parent',
+      tableName: 'workout_sessions',
+      rowId: 's-remote',
+      opType: 'upsert',
+      payload: { id: 's-remote', date: '2026-12-28', started_at: '2026-12-28T09:00:00.000Z' },
+      updatedAt: '2026-12-28T10:01:00.000Z',
+      clientId: 'phone',
+    };
+    const cloud = createCloudLog([childOp]);
+
+    const first = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(first).toMatchObject({ appliedRemoteOps: 0, deferredOps: 1, latestSeq: 1, pushedOps: 0 });
+    expect(loadPersistedDeltaState().deferredOps).toEqual([expect.objectContaining({ id: 'child', attempts: 1 })]);
+    expect(await db.getFirstAsync('SELECT id FROM workout_exercises')).toBeNull();
+
+    cloud.log.push(parentOp);
+    const second = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(second).toMatchObject({ appliedRemoteOps: 2, deferredOps: 0, latestSeq: 2, pushedOps: 0 });
+    expect(loadPersistedDeltaState().deferredOps).toBeUndefined();
+    expect(await db.getFirstAsync('SELECT workout_session_id FROM workout_exercises WHERE id = ?', ['we-1']))
+      .toEqual({ workout_session_id: 's-remote' });
+    expect(diffFingerprintsToOps(loadPersistedDeltaState(), await captureTableState(db))).toEqual([]);
+  });
+
+  it('does not swallow a local write made while the reset fetches the cloud cursor', async () => {
+    const db = await createTestDb();
+    const cloud = createCloudLog([bodyweightOp(1, 'bw-old', 'phone'), bodyweightOp(2, 'bw-old-2', 'phone')], {
+      onPull: async () => {
+        await db.runAsync('INSERT INTO rest_days (date, reason, created_at) VALUES (?, ?, ?)', [
+          '2026-12-30', 'written during reset', '2026-12-30T08:00:00.000Z',
+        ]).catch(() => undefined);
+      },
+    });
+
+    await resetDeltaSyncBaseline(db, { advanceRemoteCursor: true, fetchImpl: cloud.fetchImpl });
+    expect(loadPersistedDeltaState().lastSeq).toBe(2);
+    expect(await db.getFirstAsync('SELECT id FROM bodyweight_entries')).toBeNull();
+
+    const result = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(result).toMatchObject({ appliedRemoteOps: 0, pushedOps: 1 });
+    expect(cloud.pushes[0].ops).toEqual([expect.objectContaining({ tableName: 'rest_days', rowId: '2026-12-30' })]);
+  });
+
+  it('jumps to the cloud head on the next sync when the reset could not reach the cloud', async () => {
+    const db = await createTestDb();
+    await db.runAsync('INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)', [
+      'bw-restored', '2026-12-01', 82, 'restored',
+    ]);
+    savePersistedDeltaState({ initialized: true, lastSeq: 2, fingerprints: {} as never });
+    const offline = jest.fn<typeof fetch>().mockRejectedValue(new TypeError('Failed to fetch'));
+    await resetDeltaSyncBaseline(db, { advanceRemoteCursor: true, fetchImpl: offline });
+    expect(loadPersistedDeltaState()).toMatchObject({ initialized: true, lastSeq: 2, pendingCursorAdvance: true });
+
+    // Ops 3-4 predate the restore; replaying them would clobber the restored row.
+    const cloud = createCloudLog([
+      bodyweightOp(3, 'bw-restored', 'phone', { opType: 'delete', payload: null }),
+      bodyweightOp(4, 'bw-stale', 'phone'),
+    ]);
+    const result = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+
+    expect(pullUrls(cloud.fetchImpl)).toEqual([
+      '/api/sync/delta/pull?sinceSeq=2&limit=1',
+      '/api/sync/delta/pull?sinceSeq=4&limit=200',
+    ]);
+    expect(result).toMatchObject({ pulledOps: 0, appliedRemoteOps: 0, pushedOps: 0, latestSeq: 4 });
+    expect(await db.getAllAsync('SELECT id FROM bodyweight_entries')).toEqual([{ id: 'bw-restored' }]);
+    expect(loadPersistedDeltaState().pendingCursorAdvance).toBeUndefined();
+  });
+
+  it('does not let a remote op overwrite a row edited locally while the pull was in flight', async () => {
+    const db = await createTestDb();
+    await db.runAsync('INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)', [
+      'bw-shared', '2026-12-28', 82, 'v1',
+    ]);
+    savePersistedDeltaState({ initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
+    const cloud = createCloudLog(
+      [bodyweightOp(1, 'bw-shared', 'phone', { payload: { id: 'bw-shared', date: '2026-12-28', bodyweight: 82, notes: 'remote' } })],
+      {
+        onPull: async (sinceSeq) => {
+          if (sinceSeq === 0) {
+            await db.runAsync('UPDATE bodyweight_entries SET notes = ? WHERE id = ?', ['local during pull', 'bw-shared']);
+          }
+        },
+      },
+    );
+
+    const first = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(first).toMatchObject({ appliedRemoteOps: 0, pushedOps: 0, latestSeq: 1 });
+    expect(await db.getFirstAsync('SELECT notes FROM bodyweight_entries WHERE id = ?', ['bw-shared']))
+      .toEqual({ notes: 'local during pull' });
+
+    const second = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+    expect(second.pushedOps).toBe(1);
+    expect(cloud.pushes[0].ops).toEqual([
+      expect.objectContaining({ rowId: 'bw-shared', payload: expect.objectContaining({ notes: 'local during pull' }) }),
+    ]);
+  });
+
+  it('forced cloud overwrite re-baselines at the cloud head instead of replaying historical remote ops', async () => {
+    const db = await createTestDb();
+    registerActiveDatabaseGetter(() => db);
+    const meta = { id: 'forced', createdAt: '2026-12-28T12:00:00.000Z', sizeBytes: 1, sha256: 'c'.repeat(64), schemaVersion: 1 };
+    jest.mocked(createSnapshotUploadPayload).mockResolvedValue({
+      bytes: new Uint8Array([1]),
+      meta: { sha256: meta.sha256, schemaVersion: 1, appVersion: 'test', platform: 'web' },
+    });
+    const upload = jest.spyOn(jest.requireMock('./syncService') as { uploadSnapshot: () => Promise<unknown> }, 'uploadSnapshot')
+      .mockResolvedValue(meta);
+    // This device is behind (cursor 2) and the user chose "overwrite cloud with this device".
+    // The phone row at seq 3 is exactly what the overwrite discards.
+    savePersistedDeltaState({ initialized: true, lastSeq: 2, fingerprints: (await captureTableState(db)).fingerprints });
+    const cloud = createCloudLog([
+      bodyweightOp(1, 'bw-ancient', 'phone'),
+      bodyweightOp(3, 'bw-discarded', 'phone'),
+      bodyweightOp(4, 'bw-discarded-2', 'phone'),
+    ]);
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(cloud.fetchImpl);
+
+    try {
+      await expect(overwriteCloudWithLocal()).resolves.toEqual(meta);
+      expect(upload).toHaveBeenCalledWith(expect.any(Uint8Array), expect.any(Object), 'manual', { force: true });
+      expect(pullUrls(fetchSpy as unknown as jest.MockedFunction<typeof fetch>)).toEqual([
+        '/api/sync/delta/pull?sinceSeq=2&limit=1',
+      ]);
+      expect(loadPersistedDeltaState()).toEqual({
+        initialized: true, lastSeq: 4, fingerprints: (await captureTableState(db)).fingerprints,
+      });
+
+      const next = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
+      expect(next).toMatchObject({ pulledOps: 0, appliedRemoteOps: 0, pushedOps: 0 });
+      expect(await db.getAllAsync('SELECT id FROM bodyweight_entries')).toEqual([]);
+    } finally {
+      registerActiveDatabaseGetter(() => null);
+    }
   });
 });

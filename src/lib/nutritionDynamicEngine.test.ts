@@ -1196,4 +1196,141 @@ describe('plan-driven auto training-day calorie boost', () => {
     const total7 = plans7.reduce((sum, p) => sum + p.dayBaselineTargets.calories, 0);
     expect(Math.abs(total7 - 2500 * 7)).toBeLessThanOrEqual(20);
   });
+
+  it('conserves 7-day weekly calories on unscheduled weeks when fewer workouts are logged than preferredTrainingDaysPerWeek', () => {
+    // User prefers 4 days/week, has NO active program schedule, and only logged 1 workout so far
+    const unscheduledWeekCtx = buildWeeklyTrainingNutritionContext(
+      WEEK_DATES[3],
+      [
+        {
+          date: WEEK_DATES[0],
+          hasExplicitRestDay: false,
+          sessionsOnDate: [
+            makeSession(WEEK_DATES[0], {
+              endedAt: `${WEEK_DATES[0]}T11:30:00`,
+              durationSeconds: 5400,
+              totalVolume: 9500,
+            }),
+          ],
+        },
+        ...WEEK_DATES.slice(1).map((date) => ({
+          date,
+          hasExplicitRestDay: false,
+        })),
+      ],
+      4,
+    );
+
+    expect(unscheduledWeekCtx.hasActiveProgramSchedule).toBe(false);
+
+    const baseAvg = 2250;
+    const profile = createProfile({
+      nutritionGoal: 'maintain',
+      calorieTarget: baseAvg,
+      proteinTargetGrams: 175,
+      nutritionCyclingMode: 'intensity_tiered',
+      nutritionRolloverMode: 'off',
+      trainingDayCalorieBoostPct: 0, // auto-boost mode
+      preferredTrainingDaysPerWeek: 4,
+    });
+
+    const dayPlans = WEEK_DATES.map((date) =>
+      resolveDynamicNutritionPlan({
+        date,
+        profile,
+        latestBodyweightKg: 82,
+        weeklyTrainingContext: unscheduledWeekCtx,
+        weekNutritionEntries: [],
+      }),
+    );
+
+    // Training day (Monday) gets boosted above 2250, while the 6 rest days each stay slightly below 2250
+    expect(dayPlans[0].dayBaselineTargets.calories).toBeGreaterThan(baseAvg);
+    for (let i = 1; i < 7; i += 1) {
+      expect(dayPlans[i].dayBaselineTargets.calories).toBeLessThan(baseAvg);
+    }
+
+    // Total 7-day baseline calories must conserve 2250 * 7 = 15750 kcal within roundTo10 (<= 5 kcal * 6 rest days) + 4/4/9 macro closure (<= 2 kcal/day)
+    const totalPlannedKcal = dayPlans.reduce(
+      (sum, plan) => sum + plan.dayBaselineTargets.calories,
+      0,
+    );
+    expect(Math.abs(totalPlannedKcal - baseAvg * 7)).toBeLessThanOrEqual(45);
+  });
+
+  it('triggers carb_floor_protected only when fat is compressed or carbs land at >= carbFloor, never when carbs fall below carbFloor', () => {
+    const trainingWeekCtx = buildContextFromKinds([
+      'training',
+      'rest',
+      'training',
+      'rest',
+      'training',
+      'training',
+      'rest',
+    ]);
+
+    // 90kg lifter in flat mode (rest macro ratios):
+    // protein = 189g (756 kcal), fatFloor = 63g (567 kcal), recommendedFat = 90g (810 kcal), carbFloor = 135g (540 kcal).
+    // 1) Moderate tightness (2000 kcal): unconstrained fat (90g) would drop carbs to ~109g < 135g,
+    //    so buildMacroDayPlan squeezes fat down (~78g >= 63g) to protect carbs at >= 135g.
+    const protectedPlan = resolveDynamicNutritionPlan({
+      date: WEEK_DATES[0],
+      profile: createProfile({
+        nutritionGoal: 'cut',
+        calorieTarget: 2000,
+        proteinTargetGrams: 189,
+        nutritionCyclingMode: 'flat',
+        nutritionRolloverMode: 'off',
+      }),
+      latestBodyweightKg: 90,
+      weeklyTrainingContext: trainingWeekCtx,
+      weekNutritionEntries: [],
+    });
+
+    expect(protectedPlan.effectiveTargets.carbs).toBeGreaterThanOrEqual(
+      protectedPlan.effectiveTargets.carbFloor,
+    );
+    expect(protectedPlan.effectiveTargets.fat).toBeLessThan(90);
+    expect(protectedPlan.breakdown.guardrailsTriggered).toContain('carb_floor_protected');
+
+    // 2) Abundant calories (2700 kcal): unconstrained fat (90g) leaves plenty of carbs (> 135g) -> NOT triggered
+    const abundantPlan = resolveDynamicNutritionPlan({
+      date: WEEK_DATES[0],
+      profile: createProfile({
+        nutritionGoal: 'maintain',
+        calorieTarget: 2700,
+        proteinTargetGrams: 189,
+        nutritionCyclingMode: 'flat',
+        nutritionRolloverMode: 'off',
+      }),
+      latestBodyweightKg: 90,
+      weeklyTrainingContext: trainingWeekCtx,
+      weekNutritionEntries: [],
+    });
+    expect(abundantPlan.effectiveTargets.carbs).toBeGreaterThan(
+      abundantPlan.effectiveTargets.carbFloor + 50,
+    );
+    expect(abundantPlan.breakdown.guardrailsTriggered).not.toContain('carb_floor_protected');
+
+    // 3) Extreme deficit (1700 kcal): even with fat at fatFloor (63g), carbs fall below carbFloor (~94g < 135g).
+    //    Fat floor won priority; carb floor could NOT be held at >= carbFloor, so carb_floor_protected must NOT fire!
+    const extremeDeficitPlan = resolveDynamicNutritionPlan({
+      date: WEEK_DATES[0],
+      profile: createProfile({
+        nutritionGoal: 'cut',
+        calorieTarget: 1700,
+        proteinTargetGrams: 189,
+        nutritionCyclingMode: 'flat',
+        nutritionRolloverMode: 'off',
+      }),
+      latestBodyweightKg: 90,
+      weeklyTrainingContext: trainingWeekCtx,
+      weekNutritionEntries: [],
+    });
+    expect(extremeDeficitPlan.effectiveTargets.carbs).toBeLessThan(
+      extremeDeficitPlan.effectiveTargets.carbFloor,
+    );
+    expect(extremeDeficitPlan.breakdown.guardrailsTriggered).toContain('fat_floor_protected');
+    expect(extremeDeficitPlan.breakdown.guardrailsTriggered).not.toContain('carb_floor_protected');
+  });
 });

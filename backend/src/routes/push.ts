@@ -72,28 +72,61 @@ type JsonBodyResult =
   | { ok: false; response: Response };
 
 const MAX_PUSH_BODY_BYTES = 64 * 1024;
-const PUSH_TEST_WINDOW_MS = 60_000;
+const PUSH_RATE_WINDOW_MS = 60_000;
+const PUSH_TEST_RATE_OFFSET = 10_000_000_000;
 const PUSH_TEST_MAX_PER_WINDOW = 5;
-const pushTestRateMap = new Map<string, number[]>();
+const PUSH_REST_TIMER_RATE_OFFSET = 20_000_000_000;
+const PUSH_REST_TIMER_MAX_PER_WINDOW = 20;
 
-const checkPushTestRateLimit = (userId: string): { allowed: true } | { allowed: false; retryAfterSeconds: number } => {
-  const now = Date.now();
-  const windowStart = now - PUSH_TEST_WINDOW_MS;
-  const recent = (pushTestRateMap.get(userId) ?? []).filter((ts) => ts > windowStart);
+const checkAndConsumePushRateLimit = async (
+  db: PushDb,
+  userId: string,
+  namespaceOffset: number,
+  maxPerWindow: number,
+  nowMs = Date.now(),
+): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> => {
+  const windowMinute = Math.floor(nowMs / PUSH_RATE_WINDOW_MS);
+  const windowKey = namespaceOffset + windowMinute;
 
-  if (recent.length >= PUSH_TEST_MAX_PER_WINDOW) {
-    const oldest = recent[0] ?? now;
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + PUSH_TEST_WINDOW_MS - now) / 1000));
-    pushTestRateMap.set(userId, recent);
-    return { allowed: false, retryAfterSeconds };
+  try {
+    await db
+      .prepare(
+        'INSERT OR IGNORE INTO ai_rate_windows (user_id, window_start, request_count) VALUES (?, ?, 0)',
+      )
+      .bind(userId, windowKey)
+      .run();
+
+    const updateRes = await db
+      .prepare(
+        'UPDATE ai_rate_windows SET request_count = request_count + 1 WHERE user_id = ? AND window_start = ? AND request_count < ?',
+      )
+      .bind(userId, windowKey, maxPerWindow)
+      .run();
+
+    if ((updateRes.meta?.changes ?? 0) === 0) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((PUSH_RATE_WINDOW_MS - (nowMs % PUSH_RATE_WINDOW_MS)) / 1000),
+      );
+      return { allowed: false, retryAfterSeconds };
+    }
+
+    await db
+      .prepare(
+        'DELETE FROM ai_rate_windows WHERE user_id = ? AND window_start >= ? AND window_start < ?',
+      )
+      .bind(userId, namespaceOffset, windowKey - 5)
+      .run()
+      .catch(() => undefined);
+
+    return { allowed: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    if (/no such table:\s*ai_rate_windows/i.test(message)) {
+      return { allowed: true };
+    }
+    throw error;
   }
-
-  recent.push(now);
-  if (pushTestRateMap.size > 1000) {
-    pushTestRateMap.clear();
-  }
-  pushTestRateMap.set(userId, recent);
-  return { allowed: true };
 };
 
 const readJsonBody = async (request: Request): Promise<JsonBodyResult> => {
@@ -687,6 +720,24 @@ pushRoutes.post('/rest-timer', async (c) => {
   const { user, db } = ctx;
 
   const nowMs = Date.now();
+  const rateLimit = await checkAndConsumePushRateLimit(
+    db,
+    user.id,
+    PUSH_REST_TIMER_RATE_OFFSET,
+    PUSH_REST_TIMER_MAX_PER_WINDOW,
+    nowMs,
+  );
+  if (!rateLimit.allowed) {
+    return jsonResponse(
+      {
+        error: 'Too many rest timer push requests. Please wait a moment and try again.',
+        retryAfterSeconds: rateLimit.retryAfterSeconds,
+      },
+      429,
+      { 'Retry-After': String(rateLimit.retryAfterSeconds) },
+    );
+  }
+
   const raw = await readJsonBody(c.req.raw);
   if (!raw.ok) return raw.response;
 
@@ -799,7 +850,12 @@ pushRoutes.post('/test', async (c) => {
   if (ctx instanceof Response) return ctx;
   const { user, db } = ctx;
 
-  const rateLimit = checkPushTestRateLimit(user.id);
+  const rateLimit = await checkAndConsumePushRateLimit(
+    db,
+    user.id,
+    PUSH_TEST_RATE_OFFSET,
+    PUSH_TEST_MAX_PER_WINDOW,
+  );
   if (!rateLimit.allowed) {
     return jsonResponse(
       {

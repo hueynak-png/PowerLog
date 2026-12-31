@@ -109,11 +109,18 @@ const createMemoryD1 = (): D1Database => {
       return makeStatement(sql);
     },
     async batch(statements: D1PreparedStatement[]) {
-      const out = [];
-      for (const stmt of statements) {
-        out.push(await stmt.run());
+      db.exec('BEGIN;');
+      try {
+        const out = [];
+        for (const stmt of statements) {
+          out.push(await stmt.run());
+        }
+        db.exec('COMMIT;');
+        return out;
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
       }
-      return out;
     },
     async exec(sql: string) {
       db.exec(sql);
@@ -1218,5 +1225,207 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
       email: ALLOWED_EMAIL,
       role: 'owner',
     });
+  });
+
+  it('serves /api/ai/nutrition-coach and /api/ai/fatigue-adjustment and rejects invalid JSON before consuming AI quota', async () => {
+    const db = createMemoryD1();
+    const { bucket } = createMemoryR2();
+    const env = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: ALLOWED_EMAIL,
+      AI_RATE_LIMIT_PER_MIN: '10',
+      AI_DAILY_FLASH_LIMIT: '10',
+    });
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        if (url.includes('nutrition-coach')) {
+          return new Response(
+            JSON.stringify({
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ status: 'on_track', diagnosis: 'ok', adjustments: [] }) }] } }],
+              modelVersion: 'gemini-2.5-flash',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                parts: [{
+                  text: JSON.stringify({
+                    status: 'on_track',
+                    diagnosis: 'ok',
+                    headline: 'ok',
+                    adjustments: [],
+                    summary: { overallReadiness: 'normal', setsAdjusted: 0, averageAdjustment: 0 },
+                  }),
+                }],
+              },
+            }],
+            modelVersion: 'gemini-2.5-flash',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const ownerJwt = await signAccessJwt({ email: ALLOWED_EMAIL });
+
+    // Malformed JSON and non-object JSON must return 400 without consuming quota
+    const badJsonRes = await app.request(
+      '/api/ai/nutrition-tags',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': ownerJwt, 'Content-Type': 'application/json' },
+        body: '{not-valid-json',
+      },
+      env,
+    );
+    expect(badJsonRes.status).toBe(400);
+
+    const arrayJsonRes = await app.request(
+      '/api/ai/nutrition-tags',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': ownerJwt, 'Content-Type': 'application/json' },
+        body: '[]',
+      },
+      env,
+    );
+    expect(arrayJsonRes.status).toBe(400);
+
+    const statusBefore = await app.request(
+      '/api/ai/status',
+      { headers: { 'Cf-Access-Jwt-Assertion': ownerJwt } },
+      env,
+    );
+    await expect(statusBefore.json()).resolves.toMatchObject({
+      quota: { flashUsed: 0, proUsed: 0 },
+    });
+
+    const coachRes = await app.request(
+      '/api/ai/nutrition-coach',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': ownerJwt, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          date: '2026-12-31',
+          goal: 'maintain',
+          dayType: 'training',
+          cyclingMode: 'training_rest',
+          rolloverMode: 'gentle_weekly',
+          todayTotals: { calories: 1800, protein: 140, carbs: 200, fat: 50 },
+          todayTargets: { calories: 2500, protein: 160, carbs: 300, fat: 70, fatFloor: 50, fatSoftCap: 90 },
+          breakdown: {
+            baseAvgCalories: 2400,
+            dayTypeDeltaKcal: 100,
+            rolloverDeltaKcal: 0,
+            priorCumulativeDeviationKcal: 0,
+            guardrailsTriggered: [],
+          },
+          weeklyBudget: {
+            weeklyBudgetCalories: 16800,
+            weeklyConsumedCalories: 10000,
+            weeklyRemainingCalories: 6800,
+          },
+        }),
+      },
+      env,
+    );
+    expect(coachRes.status).toBe(200);
+
+    const fatigueRes = await app.request(
+      '/api/ai/fatigue-adjustment',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': ownerJwt, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plannedSetsPreview: [{ plannedSetId: 'set-1', exerciseName: 'Squat', targetLoad: 100, targetReps: 5 }],
+        }),
+      },
+      env,
+    );
+    expect(fatigueRes.status).toBe(200);
+  });
+
+  it('keeps snapshot manifests consistent with R2 and does not leave orphan rows on CAS conflict or pruning', async () => {
+    const db = createMemoryD1();
+    const { bucket, objects } = createMemoryR2();
+    const env = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+    });
+    const jwt = await signAccessJwt();
+
+    const v1 = encoder.encode('snap-1');
+    const r1 = await uploadSnapshotRequest(env, jwt, v1, { 'X-PowerLog-Expected-Sha256': 'none' });
+    expect(r1.status).toBe(201);
+
+    // Stale CAS must not leave an orphan manifest row or R2 object
+    const v2 = encoder.encode('snap-2');
+    const conflict = await uploadSnapshotRequest(env, jwt, v2, { 'X-PowerLog-Expected-Sha256': 'b'.repeat(64) });
+    expect(conflict.status).toBe(409);
+
+    const manifestCount = await db.prepare('SELECT COUNT(*) AS cnt FROM snapshot_manifests').first<{ cnt: number }>();
+    expect(Number(manifestCount?.cnt)).toBe(1);
+    expect(objects.size).toBe(1);
+  });
+
+  it('handles ADMIN_EMAIL rotation cleanly when IRONBASE_SYNC_RECOVERY_KEY is already bound to a prior owner', async () => {
+    const db = createMemoryD1();
+    const { bucket } = createMemoryR2();
+    const recoveryKey = 'IRONBASE-ROTATION-KEY-123';
+    const keyHash = await sha256Hex(recoveryKey);
+    const legacySyncKeyId = 'legacy-sync-key-1';
+    await db
+      .prepare('INSERT INTO sync_keys (id, key_hash, created_at) VALUES (?, ?, ?)')
+      .bind(legacySyncKeyId, keyHash, '2026-01-01T00:00:00.000Z')
+      .run();
+
+    // First owner binds legacySyncKeyId
+    const env1 = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: 'owner1@example.com',
+      CF_ACCESS_ALLOWED_EMAIL: '*',
+      IRONBASE_SYNC_RECOVERY_KEY: recoveryKey,
+    });
+    const jwt1 = await signAccessJwt({ email: 'owner1@example.com' });
+    const res1 = await app.request('/api/auth/session', { headers: { 'Cf-Access-Jwt-Assertion': jwt1 } }, env1);
+    expect(res1.status).toBe(200);
+    await expect(res1.json()).resolves.toMatchObject({ authenticated: true, role: 'owner' });
+
+    // Rotated ADMIN_EMAIL must provision a fresh sync_key cleanly instead of 500 UNIQUE error
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const env2 = baseEnv({
+        SYNC_DB: db,
+        SYNC_SNAPSHOTS: bucket,
+        ADMIN_EMAIL: 'owner2@example.com',
+        CF_ACCESS_ALLOWED_EMAIL: '*',
+        IRONBASE_SYNC_RECOVERY_KEY: recoveryKey,
+      });
+      const jwt2 = await signAccessJwt({ email: 'owner2@example.com' });
+      const res2 = await app.request('/api/auth/session', { headers: { 'Cf-Access-Jwt-Assertion': jwt2 } }, env2);
+      expect(res2.status).toBe(200);
+      await expect(res2.json()).resolves.toMatchObject({ authenticated: true, role: 'owner', email: 'owner2@example.com' });
+      expect(warnSpy).toHaveBeenCalledWith('owner_recovery_key_already_bound', expect.objectContaining({
+        syncKeyId: legacySyncKeyId,
+        newOwnerEmail: 'owner2@example.com',
+      }));
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

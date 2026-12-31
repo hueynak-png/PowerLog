@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
+import { escapePromptData } from './escapePromptData';
 
 /**
  * Prompt for in-workout AI suggestion.
@@ -40,8 +41,8 @@ export const buildWorkoutSuggestionPrompt = (data: {
   },
   {
     role: 'user',
-    content: `当前动作：${data.exerciseNameZh} (${data.exerciseNameEn}) [${data.exerciseRole}]
-${data.currentPhase ? `当前阶段：${data.currentPhase}` : ''}
+    content: `当前动作：${escapePromptData(data.exerciseNameZh, 120)} (${escapePromptData(data.exerciseNameEn, 120)}) [${escapePromptData(data.exerciseRole, 40)}]
+${data.currentPhase ? `当前阶段：${escapePromptData(data.currentPhase, 40)}` : ''}
 计划：${data.plannedWeight ?? '?'}kg × ${data.plannedReps ?? '?'} @ RPE ${data.plannedRpe ?? '?'}
 
 已完成组数：
@@ -72,8 +73,8 @@ export const buildNutritionTagsPrompt = (data: {
   },
   {
     role: 'user',
-    content: `饮食状态标签：${data.statusTags.join('、')}
+    content: `饮食状态标签：${data.statusTags.map((tag) => escapePromptData(tag, 64)).join('、')}
 ${data.bodyweight ? `今日体重：${data.bodyweight}kg` : ''}
-饮食备注：${data.notes}`
+饮食备注：${escapePromptData(data.notes, 2000)}`
   }
 ];

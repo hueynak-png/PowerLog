@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
+import { escapePromptData } from './escapePromptData';
 
 export const buildPlanGenerationPrompt = (data: {
   goalType: 'hypertrophy' | 'strength' | 'maintenance' | 'powerbuilding';
@@ -154,14 +155,14 @@ Include deload: ${data.includesDeload ? 'Yes' : 'No'}
 Volume tolerance: ${data.volumeTolerance ?? 'medium'}
 Intensity preference: ${data.intensityPreference ?? 'moderate'}
 Progression style: ${progressionStyle}
-Weak points / priorities: ${data.weakPoints?.length ? data.weakPoints.join(', ') : 'Not specified'}
-Available equipment: ${data.availableEquipment?.length ? data.availableEquipment.join(', ') : 'Full gym assumed'}
-Limitations / injuries / avoid patterns: ${data.limitations?.length ? data.limitations.join(', ') : 'None specified'}
+Weak points / priorities: ${data.weakPoints?.length ? data.weakPoints.map((w) => escapePromptData(w, 120)).join(', ') : 'Not specified'}
+Available equipment: ${data.availableEquipment?.length ? data.availableEquipment.map((e) => escapePromptData(e, 120)).join(', ') : 'Full gym assumed'}
+Limitations / injuries / avoid patterns: ${data.limitations?.length ? data.limitations.map((l) => escapePromptData(l, 200)).join(', ') : 'None specified'}
 
 ${maxesBlock}
 ${skipBigThree ? `${skipBigThreeLine}\n` : ''}${data.currentBodyweight ? `Bodyweight: ${data.currentBodyweight}kg` : ''}
-${data.avoidExercises?.length ? `Avoid: ${data.avoidExercises.join(', ')}` : ''}
-${data.includeExercises?.length ? `Include: ${data.includeExercises.join(', ')}` : ''}`,
+${data.avoidExercises?.length ? `Avoid: ${data.avoidExercises.map((e) => escapePromptData(e, 120)).join(', ')}` : ''}
+${data.includeExercises?.length ? `Include: ${data.includeExercises.map((e) => escapePromptData(e, 120)).join(', ')}` : ''}`,
     },
   ];
 };

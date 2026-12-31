@@ -59,9 +59,9 @@ export const aiRoutes = new Hono<{ Bindings: Env }>();
 
 const sessionSummarySchema = z.object({
   exercises: z.array(z.object({
-    nameEn: z.string(),
-    nameZh: z.string(),
-    role: z.string(),
+    nameEn: z.string().max(120),
+    nameZh: z.string().max(120),
+    role: z.string().max(40),
     sets: z.array(z.object({
       plannedWeight: z.number().optional(),
       actualWeight: z.number().optional(),
@@ -70,8 +70,8 @@ const sessionSummarySchema = z.object({
       plannedRpe: z.number().optional(),
       actualRpe: z.number().optional(),
       completed: z.boolean(),
-    })),
-  })),
+    })).max(50),
+  })).max(50),
   durationSeconds: z.number(),
   totalVolume: z.number(),
   completionRate: z.number(),
@@ -83,17 +83,17 @@ const dailyStrengthAnalysisSchema = z.object({
     totalVolume: z.number(),
     completionRate: z.number(),
     perceivedGoal: z.enum(['hypertrophy', 'strength', 'powerbuilding', 'fat_loss_maintenance', 'technique', 'recovery', 'unknown']).optional(),
-    notes: z.string().optional(),
+    notes: z.string().max(2000).optional(),
     currentPhase: z.string().max(40).optional(),
     weekNumber: z.number().int().positive().max(100).optional(),
   }),
   exercises: z.array(z.object({
-    nameEn: z.string(),
-    nameZh: z.string(),
-    category: z.string().optional(),
-    liftFamily: z.string().optional(),
-    role: z.string(),
-    muscleGroups: z.array(z.string()).optional(),
+    nameEn: z.string().max(120),
+    nameZh: z.string().max(120),
+    category: z.string().max(40).optional(),
+    liftFamily: z.string().max(40).optional(),
+    role: z.string().max(40),
+    muscleGroups: z.array(z.string().max(60)).max(20).optional(),
     sets: z.array(z.object({
       setNumber: z.number(),
       plannedWeight: z.number().optional(),
@@ -105,24 +105,24 @@ const dailyStrengthAnalysisSchema = z.object({
       rir: z.number().optional(),
       completed: z.boolean(),
       isWarmup: z.boolean().optional(),
-      notes: z.string().optional(),
-    })),
-  })),
+      notes: z.string().max(500).optional(),
+    })).max(50),
+  })).max(50),
   history: z.array(z.object({
-    date: z.string(),
-    exerciseNameEn: z.string(),
-    exerciseNameZh: z.string(),
+    date: z.string().max(30),
+    exerciseNameEn: z.string().max(120),
+    exerciseNameZh: z.string().max(120),
     topWeight: z.number().optional(),
     topReps: z.number().optional(),
     avgRpe: z.number().optional(),
     setsCompleted: z.number().optional(),
     setsTotal: z.number().optional(),
-    notes: z.string().optional(),
-  })).optional(),
+    notes: z.string().max(500).optional(),
+  })).max(100).optional(),
   formAnalyses: z.array(z.object({
-    exerciseNameEn: z.string(),
-    exerciseNameZh: z.string(),
-    liftFamily: z.string(),
+    exerciseNameEn: z.string().max(120),
+    exerciseNameZh: z.string().max(120),
+    liftFamily: z.string().max(40),
     setNumber: z.number().nullable().optional(),
     weightKg: z.number().nullable().optional(),
     repCount: z.number(),
@@ -133,13 +133,16 @@ const dailyStrengthAnalysisSchema = z.object({
     actualRpeAtSave: z.number().nullable().optional(),
     depthPassRate: z.number().nullable().optional(),
     avgTorsoLeanDeg: z.number().nullable().optional(),
-    flagSummary: z.record(z.string(), z.number()).optional(),
+    flagSummary: z.record(z.string().max(64), z.number()).refine(
+      (obj) => Object.keys(obj).length <= 32,
+      { message: 'flagSummary has too many entries' },
+    ).optional(),
   })).max(50).optional(),
   recovery: z.object({
-    sleepQuality: z.string().optional(),
-    soreness: z.string().optional(),
-    stress: z.string().optional(),
-    painNotes: z.string().optional(),
+    sleepQuality: z.string().max(120).optional(),
+    soreness: z.string().max(120).optional(),
+    stress: z.string().max(120).optional(),
+    painNotes: z.string().max(500).optional(),
   }).optional(),
   recentNutrition: z.object({
     todayDayType: z.string().max(30).optional(),
@@ -156,50 +159,50 @@ const dailyStrengthAnalysisSchema = z.object({
     lowFatDaysLast3: z.number().optional(),
     recentTags: z.array(z.string().max(50)).max(20).optional(),
   }).optional(),
-  athleteContext: z.string().max(4000).optional(),
+  athleteContext: z.string().max(8000).optional(),
 });
 
 const workoutSuggestionSchema = z.object({
-  exerciseNameEn: z.string(),
-  exerciseNameZh: z.string(),
-  exerciseRole: z.string(),
+  exerciseNameEn: z.string().max(120),
+  exerciseNameZh: z.string().max(120),
+  exerciseRole: z.string().max(40),
   completedSets: z.array(z.object({
     setNumber: z.number(),
     weight: z.number(),
     reps: z.number(),
     rpe: z.number(),
-  })),
+  })).max(50),
   plannedWeight: z.number().optional(),
   plannedReps: z.number().optional(),
   plannedRpe: z.number().optional(),
-  currentPhase: z.string().optional(),
-  athleteContext: z.string().max(4000).optional(),
+  currentPhase: z.string().max(40).optional(),
+  athleteContext: z.string().max(8000).optional(),
 });
 
 const fatigueAdjustmentPreviewSetSchema = z.object({
-  plannedSetId: z.string().min(1),
+  plannedSetId: z.string().min(1).max(128),
   weekNumber: z.number().optional(),
-  weekPhase: z.string().optional(),
+  weekPhase: z.string().max(40).optional(),
   dayNumber: z.number().optional(),
-  scheduledDate: z.string().optional(),
-  exerciseName: z.string().optional(),
-  liftFamily: z.string().optional(),
-  role: z.string().optional(),
-  setLabel: z.string().optional(),
+  scheduledDate: z.string().max(30).optional(),
+  exerciseName: z.string().max(120).optional(),
+  liftFamily: z.string().max(40).optional(),
+  role: z.string().max(40).optional(),
+  setLabel: z.string().max(64).optional(),
   targetReps: z.number().optional(),
-  targetRepRange: z.string().optional(),
+  targetRepRange: z.string().max(32).optional(),
   targetLoad: z.number().optional(),
   targetRpe: z.number().optional(),
   targetPercent: z.number().optional(),
 });
 
 const fatigueAdjustmentSchema = z.object({
-  programId: z.string().optional(),
-  templateKey: z.string().optional(),
-  strategy: z.string().optional(),
+  programId: z.string().max(128).optional(),
+  templateKey: z.string().max(128).optional(),
+  strategy: z.string().max(120).optional(),
   adjustmentWindow: z.object({
-    startDate: z.string().optional(),
-    endDate: z.string().optional(),
+    startDate: z.string().max(30).optional(),
+    endDate: z.string().max(30).optional(),
     startWeek: z.number().optional(),
     weeksToAdjust: z.number().optional(),
   }).optional(),
@@ -213,11 +216,11 @@ const fatigueAdjustmentSchema = z.object({
     recentRpeDeviation: z.number().optional(),
     lastDeloadWeeksAgo: z.number().optional(),
     avgRpe: z.number().optional(),
-    painNotes: z.string().optional(),
+    painNotes: z.string().max(500).optional(),
   }).optional(),
   plannedSetsPreview: z.array(fatigueAdjustmentPreviewSetSchema).max(120).optional(),
   previewSets: z.array(fatigueAdjustmentPreviewSetSchema).max(120).optional(),
-  athleteContext: z.string().max(4000).optional(),
+  athleteContext: z.string().max(8000).optional(),
 }).refine(
   (data) => {
     const sets =
@@ -235,8 +238,8 @@ const fatigueAdjustmentSchema = z.object({
 );
 
 const nutritionTagsSchema = z.object({
-  notes: z.string(),
-  statusTags: z.array(z.string()),
+  notes: z.string().max(2000),
+  statusTags: z.array(z.string().max(64)).max(30),
   bodyweight: z.number().optional(),
 });
 
@@ -334,30 +337,30 @@ const nutritionCoachSchema = z.object({
     targetWeeklyWeightRatePct: z.number().nullable().optional(),
   }).optional(),
   userQuestion: z.string().max(300).optional(),
-  athleteContext: z.string().max(4000).optional(),
+  athleteContext: z.string().max(8000).optional(),
 });
 
 const weeklyReviewSchema = z.object({
   sessions: z.array(z.object({
-    date: z.string(),
+    date: z.string().max(30),
     durationSeconds: z.number(),
     totalVolume: z.number(),
     completionRate: z.number(),
     mainLifts: z.array(z.object({
-      nameEn: z.string(),
-      nameZh: z.string(),
+      nameEn: z.string().max(120),
+      nameZh: z.string().max(120),
       topWeight: z.number(),
       topReps: z.number(),
       avgRpe: z.number(),
       role: z.string().max(40).optional(),
       workingSets: z.number().int().nonnegative().max(100).optional(),
       plannedRpe: z.number().min(1).max(10).optional(),
-    })),
-  })),
+    })).max(40),
+  })).max(60),
   bodyweightEntries: z.array(z.object({
-    date: z.string(),
+    date: z.string().max(30),
     bodyweight: z.number(),
-  })),
+  })).max(120),
   nutritionEntries: z.array(z.object({
     date: z.string().max(30),
     totalCalories: z.number().min(0).max(20000).optional(),
@@ -367,7 +370,7 @@ const weeklyReviewSchema = z.object({
     statusTags: z.array(z.string().max(50)).max(20).optional(),
     dayType: z.enum(['rest', 'training', 'heavy']).optional(),
     isPartialLog: z.boolean().optional(),
-  })).max(31).optional(),
+  })).max(60).optional(),
   nutritionTargets: z.object({
     proteinTarget: z.number().min(20).max(500).optional(),
     calorieTarget: z.number().min(500).max(10000).optional(),
@@ -418,9 +421,9 @@ const weeklyReviewSchema = z.object({
       count: z.number().int().nonnegative(),
     })).max(10),
   })).max(20).optional(),
-  currentPhase: z.string().optional(),
+  currentPhase: z.string().max(40).optional(),
   weekNumber: z.number().optional(),
-  athleteContext: z.string().max(4000).optional(),
+  athleteContext: z.string().max(8000).optional(),
 });
 
 const formAnalysisSchema = z.object({
@@ -444,11 +447,27 @@ const formAnalysisSchema = z.object({
     depthPassRate: z.number().nullable(),
     avgTorsoLeanDeg: z.number().nullable(),
     maxBarDriftNorm: z.number().nullable(),
-    flagSummary: z.record(z.string(), z.number()),
+    flagSummary: z.record(z.string().max(64), z.number().finite()).refine(
+      (obj) => Object.keys(obj).length <= 32,
+      { message: 'flagSummary has too many entries' },
+    ),
     avgConfidence: z.number(),
     calibrated: z.boolean(),
-    reps: z.array(z.record(z.string(), z.unknown())).max(50),
-    warnings: z.array(z.string()).max(20),
+    reps: z.array(
+      z.record(
+        z.string().max(64),
+        z.union([
+          z.string().max(200),
+          z.number().finite(),
+          z.boolean(),
+          z.null(),
+          z.array(z.string().max(64)).max(20),
+        ]),
+      ).refine((obj) => Object.keys(obj).length <= 32, {
+        message: 'Rep entry has too many fields',
+      }),
+    ).max(50),
+    warnings: z.array(z.string().max(300)).max(20),
   }),
   keyframes: z.array(z.object({
     tag: z.enum(['setup', 'bottom', 'sticking_point', 'lockout']),
@@ -900,25 +919,25 @@ aiRoutes.post('/form-analysis', createAIHandler({
 const planGenerationSchema = z.object({
   goalType: z.enum(['hypertrophy', 'strength', 'maintenance', 'powerbuilding']),
   experienceLevel: z.enum(['beginner', 'intermediate', 'advanced']).optional(),
-  trainingDaysPerWeek: z.number(),
-  maxSessionDuration: z.number(),
-  durationWeeks: z.number(),
+  trainingDaysPerWeek: z.number().int().min(1).max(14),
+  maxSessionDuration: z.number().min(10).max(360),
+  durationWeeks: z.number().int().min(1).max(52),
   includesDeload: z.boolean(),
-  squatMax: z.number().nonnegative().nullable().optional(),
-  benchMax: z.number().nonnegative().nullable().optional(),
-  deadliftMax: z.number().nonnegative().nullable().optional(),
+  squatMax: z.number().nonnegative().max(1000).nullable().optional(),
+  benchMax: z.number().nonnegative().max(1000).nullable().optional(),
+  deadliftMax: z.number().nonnegative().max(1000).nullable().optional(),
   unknownMaxes: z.boolean().optional(),
   skipBigThree: z.boolean().optional(),
-  weakPoints: z.array(z.string()).optional(),
-  availableEquipment: z.array(z.string()).optional(),
-  limitations: z.array(z.string()).optional(),
+  weakPoints: z.array(z.string().max(120)).max(30).optional(),
+  availableEquipment: z.array(z.string().max(120)).max(40).optional(),
+  limitations: z.array(z.string().max(200)).max(30).optional(),
   volumeTolerance: z.enum(['low', 'medium', 'high']).optional(),
   intensityPreference: z.enum(['conservative', 'moderate', 'aggressive']).optional(),
   progressionStyle: z.enum(['rpe', 'percentage', 'double_progression']).optional(),
-  currentBodyweight: z.number().optional(),
-  avoidExercises: z.array(z.string()).optional(),
-  includeExercises: z.array(z.string()).optional(),
-  athleteContext: z.string().max(4000).optional(),
+  currentBodyweight: z.number().positive().max(400).optional(),
+  avoidExercises: z.array(z.string().max(120)).max(60).optional(),
+  includeExercises: z.array(z.string().max(120)).max(60).optional(),
+  athleteContext: z.string().max(8000).optional(),
   locale: z.enum(['zh-CN', 'en']).optional(),
 });
 
@@ -1201,7 +1220,7 @@ aiRoutes.post('/generate-plan', createAIHandler({
 // --- Plan Parsing ---
 
 const planParseSchema = z.object({
-  planText: z.string().min(10),
+  planText: z.string().min(10).max(30_000),
 });
 
 /**

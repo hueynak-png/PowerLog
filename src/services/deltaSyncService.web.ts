@@ -11,7 +11,15 @@ import { getWebClientId } from './syncService.web';
 const DELTA_STATE_KEY = 'ironbase-delta-sync-state-v1';
 const API_BASE = '/api/sync/delta';
 const DELTA_TIMEOUT_MS = 12_000;
-const MAX_PULL_PAGES = 10;
+// Safety cap for a single drain (200 ops/page -> 100k ops) so a misbehaving server cannot loop us
+// forever. Hitting it never skips ops: the cursor only advances to the highest seq actually
+// received and the next cycle continues from there.
+const MAX_PULL_PAGES = 500;
+// Remote ops SQLite rejects (typically a missing FK parent) are retried on later cycles.
+const APPLY_RETRY_PASSES = 3;
+const MAX_DEFERRED_OPS = 200;
+const MAX_DEFERRED_ATTEMPTS = 10;
+const ROW_LOOKUP_CHUNK = 200;
 const PUSH_BATCH_SIZE = 200;
 
 export const DELTA_TRACKED_TABLES = [
@@ -227,10 +235,26 @@ export interface RemoteDeltaOp extends DeltaOpInput {
   createdAt?: string;
 }
 
+export interface DeferredDeltaOp extends RemoteDeltaOp {
+  attempts: number;
+}
+
 export interface PersistedDeltaState {
   initialized: boolean;
   lastSeq: number;
   fingerprints: Record<DeltaTableName, Record<string, string>>;
+  /** Remote ops pulled earlier that could not be applied yet; retried every cycle. Omitted when empty. */
+  deferredOps?: DeferredDeltaOp[];
+  /**
+   * Set when a restore/overwrite re-baselined while the cloud was unreachable: the next sync first
+   * jumps the cursor to the cloud head so superseded remote ops are never replayed. Omitted when false.
+   */
+  pendingCursorAdvance?: boolean;
+}
+
+export interface DeltaRowKey {
+  tableName: DeltaTableName;
+  rowId: string;
 }
 
 export interface CapturedTableState {
@@ -244,13 +268,32 @@ export interface ApplyDeltaResult {
   appliedDeletes: number;
   appliedTotal: number;
   skippedOwnOps: number;
+  /** Rows written by remote ops; their post-apply fingerprints become the new baseline. */
+  appliedRows: DeltaRowKey[];
+  /** Winning remote ops that still failed after every retry pass (e.g. missing FK parent). */
+  failedOps: RemoteDeltaOp[];
+}
+
+export interface DeltaPullResult {
+  ops: RemoteDeltaOp[];
+  /** Highest seq actually received: the only value that is safe to persist as the next cursor. */
+  syncedSeq: number;
+  /** Cloud head reported by the server (informational; it may include ops not pulled yet). */
+  latestSeq: number;
+  /** True when the drain stopped before the server reported the end of the log. */
+  hasMore: boolean;
 }
 
 export interface DeltaSyncCycleResult {
   pulledOps: number;
   appliedRemoteOps: number;
   pushedOps: number;
+  /** Cursor persisted by this cycle. */
   latestSeq: number;
+  /** True when more remote ops remain to be pulled by a following cycle. */
+  hasMore: boolean;
+  /** Remote ops kept for retry because they could not be applied yet. */
+  deferredOps: number;
 }
 
 const createEmptyTableRecords = <T>(): Record<DeltaTableName, Record<string, T>> =>
@@ -286,6 +329,20 @@ export const canonicalRowFingerprint = (
   return JSON.stringify(ordered);
 };
 
+const isDeferredDeltaOp = (value: unknown): value is DeferredDeltaOp => {
+  if (!value || typeof value !== 'object') return false;
+  const op = value as Partial<DeferredDeltaOp>;
+  return (
+    typeof op.id === 'string' &&
+    typeof op.rowId === 'string' &&
+    typeof op.seq === 'number' &&
+    typeof op.updatedAt === 'string' &&
+    (op.opType === 'upsert' || op.opType === 'delete') &&
+    typeof op.tableName === 'string' &&
+    (DELTA_TRACKED_TABLES as readonly string[]).includes(op.tableName)
+  );
+};
+
 export const loadPersistedDeltaState = (): PersistedDeltaState => {
   const raw = getScopedLocalStorageItem(DELTA_STATE_KEY);
   if (!raw) {
@@ -303,6 +360,12 @@ export const loadPersistedDeltaState = (): PersistedDeltaState => {
         fingerprints[table] = storedTable as Record<string, string>;
       }
     }
+    const deferredOps = Array.isArray(parsed.deferredOps)
+      ? parsed.deferredOps.filter(isDeferredDeltaOp).map((op) => ({
+        ...op,
+        attempts: Number.isFinite(op.attempts) ? op.attempts : 0,
+      }))
+      : [];
     return {
       initialized: Boolean(parsed.initialized),
       lastSeq:
@@ -310,15 +373,30 @@ export const loadPersistedDeltaState = (): PersistedDeltaState => {
           ? parsed.lastSeq
           : 0,
       fingerprints,
+      ...(deferredOps.length > 0 ? { deferredOps } : {}),
+      ...(parsed.pendingCursorAdvance === true ? { pendingCursorAdvance: true } : {}),
     };
   } catch {
     return { initialized: false, lastSeq: 0, fingerprints: createEmptyTableRecords<string>() };
   }
 };
 
-export const savePersistedDeltaState = ({ initialized, lastSeq, fingerprints }: PersistedDeltaState): void => {
+export const savePersistedDeltaState = ({
+  initialized,
+  lastSeq,
+  fingerprints,
+  deferredOps,
+  pendingCursorAdvance,
+}: PersistedDeltaState): void => {
   try {
-    setScopedLocalStorageItem(DELTA_STATE_KEY, JSON.stringify({ version: 1, initialized, lastSeq, rowHashes: fingerprints }));
+    setScopedLocalStorageItem(DELTA_STATE_KEY, JSON.stringify({
+      version: 1,
+      initialized,
+      lastSeq,
+      rowHashes: fingerprints,
+      ...(deferredOps && deferredOps.length > 0 ? { deferredOps } : {}),
+      ...(pendingCursorAdvance ? { pendingCursorAdvance: true } : {}),
+    }));
   } catch {
     // Best-effort persistence (quota or SSR).
   }
@@ -432,11 +510,58 @@ const runInTransactionIfSupported = async <T>(
   return fn();
 };
 
+const deltaRowKey = (tableName: string, rowId: string): string => `${tableName}:${rowId}`;
+
+/** Returns how many rows count as applied; throws when SQLite rejects the write (e.g. FK). */
+const applyUpsertOp = async (db: PowerLogDatabase, op: RemoteDeltaOp): Promise<number> => {
+  const { payload } = op;
+  if (!payload || typeof payload !== 'object') return 0;
+  const table = op.tableName;
+  const allowedColumns = DELTA_TABLE_COLUMNS[table];
+  const pkCol = DELTA_TABLE_PRIMARY_KEY[table];
+  const presentCols = allowedColumns.filter((col) => col in payload || col === pkCol);
+  const updateCols = presentCols.filter((col) => col !== pkCol);
+  const pkValue = payload[pkCol] ?? op.rowId;
+
+  if (updateCols.length === 0) {
+    const result = await db.runAsync(`INSERT OR IGNORE INTO ${table} (${pkCol}) VALUES (?)`, [pkValue]);
+    return result.changes;
+  }
+
+  // SQLite checks NOT NULL constraints on the INSERT before resolving the PK
+  // conflict. Update existing rows directly when a partial payload omits fields.
+  if (presentCols.length < allowedColumns.length) {
+    const result = await db.runAsync(
+      `UPDATE ${table} SET ${updateCols.map((col) => `${col} = ?`).join(', ')} WHERE ${pkCol} = ?`,
+      [...updateCols.map((col) => payload[col] ?? null), pkValue],
+    );
+    if (result.changes > 0) return 1;
+  }
+
+  const placeholders = presentCols.map(() => '?').join(', ');
+  const values = presentCols.map((col) => (col === pkCol ? pkValue : payload[col] ?? null));
+  await db.runAsync(
+    `INSERT INTO ${table} (${presentCols.join(', ')}) VALUES (${placeholders})
+     ON CONFLICT(${pkCol}) DO UPDATE SET ${updateCols.map((col) => `${col} = excluded.${col}`).join(', ')}`,
+    values,
+  );
+  return 1;
+};
+
+const applyDeleteOp = async (db: PowerLogDatabase, op: RemoteDeltaOp): Promise<number> => {
+  await db.runAsync(`DELETE FROM ${op.tableName} WHERE ${DELTA_TABLE_PRIMARY_KEY[op.tableName]} = ?`, [op.rowId]);
+  return 1;
+};
+
 /**
  * Applies remote delta ops from other clients cleanly using Last-Write-Wins per (tableName, rowId).
  * Any row present in `protectedLocalKeys` (`${tableName}:${rowId}`) that was mutated locally
  * since the last sync baseline is preserved (local wins on same-row simultaneous edit while
  * non-overlapping rows across both devices merge cleanly).
+ *
+ * Writes SQLite rejects (typically a missing FK parent) are retried in later passes inside the
+ * same transaction. Ops that still fail are returned in `failedOps` so the caller can defer them
+ * instead of silently dropping them while the cursor moves past their seq.
  */
 export const applyRemoteDeltaOps = async (
   db: PowerLogDatabase,
@@ -453,7 +578,7 @@ export const applyRemoteDeltaOps = async (
       continue;
     }
     if (!DELTA_TABLE_COLUMNS[op.tableName]) continue;
-    const key = `${op.tableName}:${op.rowId}`;
+    const key = deltaRowKey(op.tableName, op.rowId);
     if (protectedLocalKeys.has(key)) continue;
 
     const existing = latestByRow.get(key);
@@ -467,83 +592,47 @@ export const applyRemoteDeltaOps = async (
   }
 
   if (latestByRow.size === 0) {
-    return { appliedUpserts: 0, appliedDeletes: 0, appliedTotal: 0, skippedOwnOps };
+    return { appliedUpserts: 0, appliedDeletes: 0, appliedTotal: 0, skippedOwnOps, appliedRows: [], failedOps: [] };
   }
 
-  const upsertsByTable = new Map<DeltaTableName, RemoteDeltaOp[]>();
-  const deletesByTable = new Map<DeltaTableName, RemoteDeltaOp[]>();
-
-  for (const op of latestByRow.values()) {
-    const targetMap = op.opType === 'delete' ? deletesByTable : upsertsByTable;
-    const bucket = targetMap.get(op.tableName) ?? [];
-    bucket.push(op);
-    targetMap.set(op.tableName, bucket);
-  }
+  const winners = [...latestByRow.values()];
+  // Upserts run parent-before-child and deletes child-before-parent so FK constraints stay valid.
+  let pendingUpserts = UPSERT_ORDER.flatMap((table) =>
+    winners.filter((op) => op.tableName === table && op.opType !== 'delete'));
+  let pendingDeletes = DELETE_ORDER.flatMap((table) =>
+    winners.filter((op) => op.tableName === table && op.opType === 'delete'));
 
   let appliedUpserts = 0;
   let appliedDeletes = 0;
+  const appliedRows: DeltaRowKey[] = [];
 
   await runInTransactionIfSupported(db, async () => {
-    // 1. Apply upserts in parent-before-child order so FK constraints stay valid.
-    for (const table of UPSERT_ORDER) {
-      const tableOps = upsertsByTable.get(table);
-      if (!tableOps || tableOps.length === 0) continue;
-      const allowedColumns = DELTA_TABLE_COLUMNS[table];
-      const pkCol = DELTA_TABLE_PRIMARY_KEY[table];
+    for (let pass = 0; pass < APPLY_RETRY_PASSES; pass += 1) {
+      const failedUpserts: RemoteDeltaOp[] = [];
+      const failedDeletes: RemoteDeltaOp[] = [];
 
-      for (const op of tableOps) {
-        const { payload } = op;
-        if (!payload || typeof payload !== 'object') continue;
-        const presentCols = allowedColumns.filter((col) => col in payload || col === pkCol);
-        const updateCols = presentCols.filter((col) => col !== pkCol);
-        const pkValue = payload[pkCol] ?? op.rowId;
-        const placeholders = presentCols.map(() => '?').join(', ');
-        const values = presentCols.map((col) => col === pkCol ? pkValue : payload[col] ?? null);
-
+      for (const op of pendingUpserts) {
         try {
-          if (updateCols.length === 0) {
-            const result = await db.runAsync(`INSERT OR IGNORE INTO ${table} (${pkCol}) VALUES (?)`, [pkValue]);
-            appliedUpserts += result.changes;
-            continue;
-          }
-
-          // SQLite checks NOT NULL constraints on the INSERT before resolving the PK
-          // conflict. Update existing rows directly when a partial payload omits fields.
-          if (presentCols.length < allowedColumns.length) {
-            const result = await db.runAsync(
-              `UPDATE ${table} SET ${updateCols.map((col) => `${col} = ?`).join(', ')} WHERE ${pkCol} = ?`,
-              [...updateCols.map((col) => payload[col] ?? null), pkValue],
-            );
-            if (result.changes > 0) {
-              appliedUpserts += 1;
-              continue;
-            }
-          }
-          await db.runAsync(
-            `INSERT INTO ${table} (${presentCols.join(', ')}) VALUES (${placeholders})
-             ON CONFLICT(${pkCol}) DO UPDATE SET ${updateCols.map((col) => `${col} = excluded.${col}`).join(', ')}`,
-            values,
-          );
-          appliedUpserts += 1;
+          appliedUpserts += await applyUpsertOp(db, op);
+          appliedRows.push({ tableName: op.tableName, rowId: op.rowId });
         } catch {
-          // Skip rows whose parent FK does not exist locally (e.g. parent deleted).
+          failedUpserts.push(op);
         }
       }
-    }
-
-    // 2. Apply deletes in child-before-parent order.
-    for (const table of DELETE_ORDER) {
-      const tableOps = deletesByTable.get(table);
-      if (!tableOps || tableOps.length === 0) continue;
-      const pkCol = DELTA_TABLE_PRIMARY_KEY[table];
-      for (const op of tableOps) {
+      for (const op of pendingDeletes) {
         try {
-          await db.runAsync(`DELETE FROM ${table} WHERE ${pkCol} = ?`, [op.rowId]);
-          appliedDeletes += 1;
+          appliedDeletes += await applyDeleteOp(db, op);
+          appliedRows.push({ tableName: op.tableName, rowId: op.rowId });
         } catch {
-          // Ignore individual FK failure if already cascaded.
+          failedDeletes.push(op);
         }
       }
+
+      const progressed =
+        failedUpserts.length + failedDeletes.length < pendingUpserts.length + pendingDeletes.length;
+      pendingUpserts = failedUpserts;
+      pendingDeletes = failedDeletes;
+      if (!progressed || pendingUpserts.length + pendingDeletes.length === 0) break;
     }
   });
 
@@ -552,6 +641,8 @@ export const applyRemoteDeltaOps = async (
     appliedDeletes,
     appliedTotal: appliedUpserts + appliedDeletes,
     skippedOwnOps,
+    appliedRows,
+    failedOps: [...pendingUpserts, ...pendingDeletes],
   };
 };
 
@@ -572,15 +663,25 @@ const fetchWithTimeout = async (
   }
 };
 
+/**
+ * Drains remote ops after `sinceSeq` page by page until the server reports the end of the log.
+ * `syncedSeq` only ever advances to the highest seq actually received; when the drain stops
+ * early (safety cap or a page that makes no progress) `hasMore` stays true and the caller must
+ * persist `syncedSeq`, never the reported cloud head, so no unpulled op is ever skipped.
+ */
 export const pullDeltaOpsFromCloud = async (
   sinceSeq: number,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ ops: RemoteDeltaOp[]; latestSeq: number }> => {
+  options: { maxPages?: number } = {},
+): Promise<DeltaPullResult> => {
+  const maxPages = Math.max(1, Math.floor(options.maxPages ?? MAX_PULL_PAGES));
+  const startSeq = Math.max(0, Math.floor(sinceSeq));
   const allOps: RemoteDeltaOp[] = [];
-  let cursor = Math.max(0, Math.floor(sinceSeq));
-  let latestSeq = cursor;
+  let cursor = startSeq;
+  let reportedHead: number | null = null;
+  let hasMore = false;
 
-  for (let page = 0; page < MAX_PULL_PAGES; page += 1) {
+  for (let page = 0; page < maxPages; page += 1) {
     const response = await fetchWithTimeout(
       `${API_BASE}/pull?sinceSeq=${cursor}&limit=200`,
       { credentials: 'same-origin' },
@@ -598,20 +699,54 @@ export const pullDeltaOpsFromCloud = async (
       };
     };
     const data = json.data;
-    if (!data) break;
+    if (!data) {
+      hasMore = false;
+      break;
+    }
 
     const batch = Array.isArray(data.ops) ? data.ops : [];
     allOps.push(...batch);
-    if (typeof data.latestSeq === 'number' && data.latestSeq > latestSeq) {
-      latestSeq = data.latestSeq;
+    if (typeof data.latestSeq === 'number' && Number.isFinite(data.latestSeq)) {
+      reportedHead = Math.max(reportedHead ?? 0, data.latestSeq);
     }
-    if (typeof data.nextSeq === 'number' && data.nextSeq > cursor) {
-      cursor = data.nextSeq;
+
+    const previousCursor = cursor;
+    for (const op of batch) {
+      if (typeof op.seq === 'number' && Number.isFinite(op.seq) && op.seq > cursor) cursor = op.seq;
     }
-    if (!data.hasMore || batch.length === 0) break;
+    hasMore = Boolean(data.hasMore);
+    if (!hasMore) break;
+    if (cursor <= previousCursor) break; // No progress: stop, keep hasMore so nothing is skipped.
   }
 
-  return { ops: allOps, latestSeq };
+  // The cloud log restarted below our cursor (e.g. server data reset): resume from its head so
+  // new ops are not hidden behind a stale, higher cursor.
+  const serverWasReset =
+    !hasMore && allOps.length === 0 && reportedHead !== null && reportedHead < startSeq;
+  const syncedSeq = serverWasReset ? (reportedHead as number) : cursor;
+
+  return { ops: allOps, syncedSeq, latestSeq: reportedHead ?? syncedSeq, hasMore };
+};
+
+/**
+ * Reads the cloud log head (`latestSeq`) with a single `limit=1` page instead of draining the log.
+ * Only used to deliberately skip every op currently in the cloud (restore / forced overwrite).
+ */
+const fetchDeltaHead = async (sinceSeq: number, fetchImpl: typeof fetch): Promise<number> => {
+  const response = await fetchWithTimeout(
+    `${API_BASE}/pull?sinceSeq=${Math.max(0, Math.floor(sinceSeq))}&limit=1`,
+    { credentials: 'same-origin' },
+    fetchImpl,
+  );
+  if (!response.ok) {
+    throw new Error(`Delta head lookup failed (HTTP ${response.status})`);
+  }
+  const json = (await response.json()) as { data?: { latestSeq?: number } };
+  const head = json.data?.latestSeq;
+  if (typeof head !== 'number' || !Number.isFinite(head) || head < 0) {
+    throw new Error('Delta head lookup returned no latestSeq');
+  }
+  return Math.floor(head);
 };
 
 export const pushDeltaOpsToCloud = async (
@@ -655,12 +790,97 @@ export const pushDeltaOpsToCloud = async (
   return { accepted: totalAccepted, latestSeq };
 };
 
+type FingerprintPatch = Map<DeltaTableName, Map<string, string | null>>;
+
+/** Reads current fingerprints for specific rows (`null` when the row no longer exists). */
+const readRowFingerprints = async (
+  db: PowerLogDatabase,
+  rows: readonly DeltaRowKey[],
+): Promise<FingerprintPatch> => {
+  const idsByTable = new Map<DeltaTableName, Set<string>>();
+  for (const { tableName, rowId } of rows) {
+    const ids = idsByTable.get(tableName) ?? new Set<string>();
+    ids.add(rowId);
+    idsByTable.set(tableName, ids);
+  }
+
+  const patch: FingerprintPatch = new Map();
+  for (const [table, idSet] of idsByTable) {
+    const pkCol = DELTA_TABLE_PRIMARY_KEY[table];
+    const columns = DELTA_TABLE_COLUMNS[table];
+    const ids = [...idSet];
+    const fingerprints = new Map<string, string | null>(ids.map((id) => [id, null]));
+    for (let i = 0; i < ids.length; i += ROW_LOOKUP_CHUNK) {
+      const chunk = ids.slice(i, i + ROW_LOOKUP_CHUNK);
+      const found = await db.getAllAsync<Record<string, unknown>>(
+        `SELECT ${columns.join(', ')} FROM ${table} WHERE ${pkCol} IN (${chunk.map(() => '?').join(', ')})`,
+        chunk,
+      );
+      for (const row of found) {
+        const rowId = String(row[pkCol] ?? '');
+        if (fingerprints.has(rowId)) fingerprints.set(rowId, canonicalRowFingerprint(row, columns));
+      }
+    }
+    patch.set(table, fingerprints);
+  }
+  return patch;
+};
+
+const overlayFingerprints = (
+  base: PersistedDeltaState['fingerprints'],
+  patch: FingerprintPatch,
+): PersistedDeltaState['fingerprints'] => {
+  const next = { ...base };
+  for (const [table, rows] of patch) {
+    const tableFingerprints = { ...(next[table] ?? {}) };
+    for (const [rowId, fingerprint] of rows) {
+      if (fingerprint === null) delete tableFingerprints[rowId];
+      else tableFingerprints[rowId] = fingerprint;
+    }
+    next[table] = tableFingerprints;
+  }
+  return next;
+};
+
+const nextDeferredOps = (
+  previous: readonly DeferredDeltaOp[],
+  failed: readonly RemoteDeltaOp[],
+): DeferredDeltaOp[] => {
+  const attemptsById = new Map(previous.map((op) => [op.id, op.attempts]));
+  const kept: DeferredDeltaOp[] = [];
+  for (const op of failed) {
+    const attempts = (attemptsById.get(op.id) ?? 0) + 1;
+    if (attempts > MAX_DEFERRED_ATTEMPTS) {
+      console.warn('[deltaSync] Dropping a remote op that still cannot be applied', {
+        tableName: op.tableName,
+        rowId: op.rowId,
+        seq: op.seq,
+      });
+      continue;
+    }
+    kept.push({ ...op, attempts });
+  }
+  kept.sort((a, b) => a.seq - b.seq);
+  if (kept.length <= MAX_DEFERRED_OPS) return kept;
+  console.warn('[deltaSync] Too many deferred remote ops; dropping the oldest', {
+    dropped: kept.length - MAX_DEFERRED_OPS,
+  });
+  return kept.slice(-MAX_DEFERRED_OPS);
+};
+
 /**
  * Full row-level delta sync cycle:
- * 1. Capture current local rows and diff against saved baseline to identify local dirty rows.
- * 2. Pull remote delta ops since `lastSeq` and apply non-conflicting remote changes.
- * 3. Push local dirty ops (~1 KB JSON) to D1 `sync_delta_ops`.
- * 4. Persist refreshed local fingerprint baseline and updated `lastSeq`.
+ * 1. Capture local rows and diff against the saved baseline to find local dirty rows.
+ * 2. Drain remote ops since `lastSeq`, retry deferred ops and apply non-conflicting remote changes.
+ * 3. Persist the advanced cursor plus fingerprints of the rows written by remote ops.
+ * 4. Push local dirty ops (~1 KB JSON) to D1 `sync_delta_ops`, then persist them as acknowledged.
+ *
+ * The baseline is never refreshed wholesale from a capture taken after a network await: rows not
+ * touched by remote ops keep their pre-pull fingerprint, so local writes made while the pull or
+ * push was in flight stay dirty and are pushed by the next cycle. The cursor only advances to the
+ * highest seq actually pulled (never to the push response or server head), so another device's op
+ * that lands between our pull and push is pulled next time instead of being skipped; our own
+ * pushed ops come back once and are ignored by client id.
  */
 export const syncDeltaWithCloud = async (
   db: PowerLogDatabase,
@@ -668,79 +888,136 @@ export const syncDeltaWithCloud = async (
 ): Promise<DeltaSyncCycleResult> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const clientId = options.clientId ?? getWebClientId();
+  const userId = getActiveUserId();
+  const assertSameUser = (): void => {
+    if (getActiveUserId() !== userId) throw new Error('Delta sync aborted: the active user changed.');
+  };
+
   const prevState = loadPersistedDeltaState();
   const beforeCapture = await captureTableState(db);
   const localDirtyOps = diffFingerprintsToOps(prevState, beforeCapture);
-  const protectedLocalKeys = new Set(
-    localDirtyOps.map((op) => `${op.tableName}:${op.rowId}`),
-  );
+  const protectedLocalKeys = new Set(localDirtyOps.map((op) => deltaRowKey(op.tableName, op.rowId)));
 
-  // 1. Pull remote ops since last known seq.
-  const pulled = await pullDeltaOpsFromCloud(prevState.lastSeq, fetchImpl);
-  let latestSeq = Math.max(prevState.lastSeq, pulled.latestSeq);
+  // 1. Pull remote ops since the last cursor (draining every page). After a restore/overwrite that
+  //    could not reach the cloud, first jump to the head so superseded ops are never replayed.
+  let sinceSeq = prevState.lastSeq;
+  if (prevState.pendingCursorAdvance) {
+    sinceSeq = await fetchDeltaHead(sinceSeq, fetchImpl);
+    assertSameUser();
+  }
+  const pulled = await pullDeltaOpsFromCloud(sinceSeq, fetchImpl);
+  assertSameUser();
 
-  // 2. Merge remote ops into local SQLite cleanly.
-  const applyRes = await applyRemoteDeltaOps(
-    db,
-    pulled.ops,
-    clientId,
-    protectedLocalKeys,
-  );
+  // Rows a remote op would overwrite that changed locally while the pull was in flight are
+  // protected as well (local wins, pushed next cycle) instead of being silently overwritten.
+  const previousDeferred = prevState.deferredOps ?? [];
+  const incomingOps = [...previousDeferred, ...pulled.ops];
+  const candidateRows = incomingOps
+    .filter((op) =>
+      Boolean(DELTA_TABLE_COLUMNS[op.tableName]) &&
+      !beforeCapture.unavailableTables?.has(op.tableName) &&
+      op.clientId !== clientId &&
+      !protectedLocalKeys.has(deltaRowKey(op.tableName, op.rowId)))
+    .map((op) => ({ tableName: op.tableName, rowId: op.rowId }));
+  for (const [table, rows] of await readRowFingerprints(db, candidateRows)) {
+    for (const [rowId, fingerprint] of rows) {
+      if (fingerprint !== (beforeCapture.fingerprints[table][rowId] ?? null)) {
+        protectedLocalKeys.add(deltaRowKey(table, rowId));
+      }
+    }
+  }
 
-  // 3. Push local dirty ops (if baseline was already initialized and rows changed).
+  // 2. Merge deferred + newly pulled remote ops into local SQLite.
+  const applyRes = await applyRemoteDeltaOps(db, incomingOps, clientId, protectedLocalKeys);
+  const appliedFingerprints = await readRowFingerprints(db, applyRes.appliedRows);
+  const deferredOps = nextDeferredOps(previousDeferred, applyRes.failedOps);
+  assertSameUser();
+
+  // 3. Remote ops are applied: advance the cursor and baseline only the rows they touched.
+  //    Before the first baseline exists, the pre-pull capture becomes the baseline.
+  const baseFingerprints = prevState.initialized ? prevState.fingerprints : beforeCapture.fingerprints;
+  const pulledFingerprints = overlayFingerprints(baseFingerprints, appliedFingerprints);
+  const persist = (fingerprints: PersistedDeltaState['fingerprints']): void =>
+    savePersistedDeltaState({
+      initialized: true,
+      lastSeq: pulled.syncedSeq,
+      fingerprints,
+      ...(deferredOps.length > 0 ? { deferredOps } : {}),
+    });
+  persist(pulledFingerprints);
+
+  // 4. Push local dirty ops; once accepted, their pushed values become the baseline.
   let pushedOps = 0;
   if (localDirtyOps.length > 0) {
     const pushRes = await pushDeltaOpsToCloud(localDirtyOps, clientId, fetchImpl);
     pushedOps = pushRes.accepted;
-    if (pushRes.latestSeq > latestSeq) {
-      latestSeq = pushRes.latestSeq;
+    assertSameUser();
+    const acknowledged: FingerprintPatch = new Map();
+    for (const op of localDirtyOps) {
+      const rows = acknowledged.get(op.tableName) ?? new Map<string, string | null>();
+      rows.set(
+        op.rowId,
+        op.opType === 'delete' ? null : beforeCapture.fingerprints[op.tableName][op.rowId] ?? null,
+      );
+      acknowledged.set(op.tableName, rows);
     }
+    persist(overlayFingerprints(pulledFingerprints, acknowledged));
   }
-
-  // 4. Refresh baseline fingerprints from the post-merge DB state.
-  const afterCapture =
-    applyRes.appliedTotal > 0 ? await captureTableState(db) : beforeCapture;
-  for (const table of afterCapture.unavailableTables ?? []) {
-    afterCapture.fingerprints[table] = prevState.fingerprints[table];
-  }
-
-  savePersistedDeltaState({
-    initialized: true,
-    lastSeq: latestSeq,
-    fingerprints: afterCapture.fingerprints,
-  });
 
   return {
     pulledOps: pulled.ops.length,
     appliedRemoteOps: applyRes.appliedTotal,
     pushedOps,
-    latestSeq,
+    latestSeq: pulled.syncedSeq,
+    hasMore: pulled.hasMore,
+    deferredOps: deferredOps.length,
   };
 };
 
 /**
- * Resets the local delta baseline to match the current DB (used after full cloud snapshot restore
- * or initial cloud backup) and advances `lastSeq` to the cloud's latest sequence number.
+ * Resets the local delta baseline to match the current DB (used after a full snapshot restore,
+ * a local backup/file restore or a forced cloud overwrite) and, by default, moves `lastSeq` to the
+ * cloud head so every remote op currently in the log is skipped (one `limit=1` lookup; the log is
+ * never downloaded). If the head cannot be read (offline / sync unavailable) the cursor is kept
+ * and `pendingCursorAdvance` is set, so the next sync jumps to the head before pulling anything.
+ *
+ * The local capture is taken BEFORE awaiting the network: local writes made while the head is
+ * being fetched therefore stay outside the baseline and are pushed by the next sync instead of
+ * being swallowed. When no database is available (or the capture fails) the baseline is marked
+ * uninitialised, so the next sync records a fresh baseline without emitting synthetic bulk ops.
+ * Deferred ops are dropped because they belong to the replaced database.
  */
 export const resetDeltaSyncBaseline = async (
-  db: PowerLogDatabase,
+  db: PowerLogDatabase | null,
   options: { advanceRemoteCursor?: boolean; fetchImpl?: typeof fetch } = {},
 ): Promise<void> => {
   const userId = getActiveUserId();
-  let lastSeq = loadPersistedDeltaState().lastSeq;
-  const capture = await captureTableState(db);
+  const previous = loadPersistedDeltaState();
+
+  let fingerprints: PersistedDeltaState['fingerprints'] | null = null;
+  if (db) {
+    try {
+      fingerprints = (await captureTableState(db)).fingerprints;
+    } catch {
+      fingerprints = null;
+    }
+  }
+
+  let lastSeq = previous.lastSeq;
+  let pendingCursorAdvance = false;
   if (options.advanceRemoteCursor !== false) {
     try {
-      const pulled = await pullDeltaOpsFromCloud(lastSeq, options.fetchImpl ?? fetch);
-      lastSeq = pulled.latestSeq;
+      lastSeq = await fetchDeltaHead(lastSeq, options.fetchImpl ?? fetch);
     } catch {
-      // Keep the previous cursor if the cloud head cannot be fetched.
+      pendingCursorAdvance = true;
     }
   }
   if (getActiveUserId() !== userId) return;
+
   savePersistedDeltaState({
-    initialized: true,
+    initialized: fingerprints !== null,
     lastSeq,
-    fingerprints: capture.fingerprints,
+    fingerprints: fingerprints ?? createEmptyTableRecords<string>(),
+    ...(pendingCursorAdvance ? { pendingCursorAdvance: true } : {}),
   });
 };

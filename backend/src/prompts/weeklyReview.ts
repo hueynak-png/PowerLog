@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
+import { escapePromptData } from './escapePromptData';
 
 type NutritionEntry = {
   date: string;
@@ -564,7 +565,7 @@ export const buildWeeklyReviewPrompt = (data: WeeklyReviewInput): ChatMessage[] 
   const sections: string[] = [];
 
   const headerParts: string[] = [];
-  if (data.currentPhase) headerParts.push(`当前阶段：${data.currentPhase}`);
+  if (data.currentPhase) headerParts.push(`当前阶段：${escapePromptData(data.currentPhase, 40)}`);
   if (typeof data.weekNumber === 'number' && Number.isFinite(data.weekNumber)) {
     headerParts.push(`第 ${data.weekNumber} 周`);
   }

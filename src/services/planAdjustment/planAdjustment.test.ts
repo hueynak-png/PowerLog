@@ -1230,4 +1230,218 @@ describe('Plan Adjustment Engine (microcycle & macrocycle)', () => {
     // 112.5 * 0.95 = 106.875 -> 107.5kg
     expect(benchOp?.kind === 'update_set' && benchOp.after.targetLoad).toBe(107.5);
   });
+
+  it('surgically merges AI set patches per plannedSetId without discarding untouched deterministic safety/deload ops', async () => {
+    const db = await createMigratedDb();
+    const fixture = await seedTestProgram(db);
+
+    // Trigger early_deload on Week 2 (global high fatigue across 3 sessions -> Week 2 Squat & Bench both get deload ops)
+    for (let i = 1; i <= 3; i += 1) {
+      await logCompletedSession(db, {
+        id: `ws-merge-deload-${i}`,
+        date: `2026-05-0${i + 1}`,
+        exercises: [
+          {
+            id: `we-msq-${i}`,
+            exerciseId: fixture.squatExId,
+            sets: [
+              { id: `wm-sq-${i}-1`, setNumber: 1, actualWeight: 165, plannedReps: 5, actualReps: 4, plannedRpe: 7.5, actualRpe: 9.5 },
+              { id: `wm-sq-${i}-2`, setNumber: 2, actualWeight: 165, plannedReps: 5, actualReps: 4, plannedRpe: 7.5, actualRpe: 9.5 },
+            ],
+          },
+          {
+            id: `we-mbp-${i}`,
+            exerciseId: fixture.benchExId,
+            sets: [
+              { id: `wm-bp-${i}-1`, setNumber: 1, actualWeight: 115, plannedReps: 5, actualReps: 5, plannedRpe: 8, actualRpe: 9.5 },
+            ],
+          },
+        ],
+      });
+    }
+
+    const w2SquatSets = await getPlannedSets(db, fixture.w2d1SquatPeId);
+    const w2BenchSets = await getPlannedSets(db, fixture.w2d2BenchPeId);
+
+    // Deterministic baseline has update_week_phase + Squat ops + Bench ops
+    mockIsAIConfigured.mockReturnValue(false);
+    const detProposal = await evaluateNextWeekAdjustment(
+      db,
+      fixture.programId,
+      undefined,
+      { referenceDate: '2026-05-08' },
+    );
+    expect(detProposal.operations.some((op) => op.kind === 'update_week_phase')).toBe(true);
+    expect(
+      detProposal.operations.some(
+        (op) =>
+          (op.kind === 'update_set' || op.kind === 'remove_set') &&
+          op.plannedExerciseId === fixture.w2d2BenchPeId,
+      ),
+    ).toBe(true);
+
+    // Now enable AI: AI patches Squat Set 1 (-15%, 0.85x), ECHOES Bench Set 1 unchanged
+    // (action: 'adjust_load', loadMultiplier: 1.0 -> zero delta vs current DB 115kg), and omits remaining sets.
+    mockIsAIConfigured.mockReturnValue(true);
+    mockRequestFatigueAdjustment.mockResolvedValueOnce({
+      adjustments: [
+        {
+          plannedSetId: w2SquatSets[0].id,
+          action: 'adjust_load',
+          loadMultiplier: 0.85,
+          reason: 'AI 针对深蹲首组深度减载',
+        },
+        {
+          plannedSetId: w2BenchSets[0].id,
+          action: 'adjust_load',
+          loadMultiplier: 1.0,
+          reason: 'AI 回显未修改组次',
+        },
+      ],
+      summary: {
+        overallReadiness: 'fatigued',
+        mainReason: '深蹲神经疲劳显著，深蹲加深减载并保留其余保护项',
+        setsAdjusted: 1,
+        averageAdjustment: -15,
+      },
+    });
+
+    const mergedProposal = await evaluateNextWeekAdjustment(
+      db,
+      fixture.programId,
+      undefined,
+      {
+        referenceDate: '2026-05-08',
+        useAi: true,
+      },
+    );
+
+    expect(mergedProposal.usedAi).toBe(true);
+    expect(mergedProposal.mode).toBe('ai_enhanced');
+    // 1. Week phase operation preserved
+    expect(mergedProposal.operations.some((op) => op.kind === 'update_week_phase')).toBe(true);
+    // 2. Squat Set 1 uses AI's 0.85x patch (165 * 0.85 = 140.25 -> 140kg) instead of deterministic 0.875x (145kg)
+    const sqSet1Ops = mergedProposal.operations.filter(
+      (op) =>
+        (op.kind === 'update_set' || op.kind === 'remove_set') &&
+        op.plannedSetId === w2SquatSets[0].id,
+    );
+    expect(sqSet1Ops).toHaveLength(1);
+    expect(
+      sqSet1Ops[0].kind === 'update_set' && sqSet1Ops[0].after.adjustmentSource,
+    ).toBe('plan_adjustment_ai');
+    expect(sqSet1Ops[0].kind === 'update_set' && sqSet1Ops[0].after.targetLoad).toBe(140);
+
+    // 3. Untouched Squat back-off sets AND echoed-unchanged Bench Set 1 retain deterministic deload ops!
+    const benchOpsAfterMerge = mergedProposal.operations.filter(
+      (op) =>
+        (op.kind === 'update_set' || op.kind === 'remove_set') &&
+        op.plannedExerciseId === fixture.w2d2BenchPeId,
+    );
+    expect(benchOpsAfterMerge.length).toBeGreaterThanOrEqual(2);
+    const benchSet1Op = benchOpsAfterMerge.find(
+      (op) => op.kind === 'update_set' && op.plannedSetId === w2BenchSets[0].id,
+    );
+    expect(benchSet1Op).toBeDefined();
+    expect(benchSet1Op?.kind === 'update_set' && benchSet1Op.after.targetLoad).toBeLessThan(115);
+    expect(
+      benchSet1Op?.kind === 'update_set' && benchSet1Op.after.adjustmentSource,
+    ).not.toBe('plan_adjustment_ai');
+
+    // 4. Decision #6 check: AI can also intentionally override a lift upward up to +5% (1.05x) on non-taper weeks
+    mockRequestFatigueAdjustment.mockResolvedValueOnce({
+      adjustments: [
+        {
+          plannedSetId: w2BenchSets[0].id,
+          action: 'adjust_load',
+          loadMultiplier: 1.05,
+          reason: 'AI 判断卧推速度充裕，上调 +5%',
+        },
+      ],
+      summary: {
+        overallReadiness: 'normal',
+        mainReason: '卧推表现强劲上调 +5%，深蹲保留疲劳减载',
+        setsAdjusted: 1,
+        averageAdjustment: 5,
+      },
+    });
+
+    const mixedOverrideProposal = await evaluateNextWeekAdjustment(
+      db,
+      fixture.programId,
+      undefined,
+      {
+        referenceDate: '2026-05-08',
+        useAi: true,
+      },
+    );
+    const aiBenchBoostOp = mixedOverrideProposal.operations.find(
+      (op) => op.kind === 'update_set' && op.plannedSetId === w2BenchSets[0].id,
+    );
+    // 115 * 1.05 = 120.75 -> 120kg
+    expect(aiBenchBoostOp?.kind === 'update_set' && aiBenchBoostOp.after.targetLoad).toBe(120);
+    expect(
+      aiBenchBoostOp?.kind === 'update_set' && aiBenchBoostOp.after.adjustmentSource,
+    ).toBe('plan_adjustment_ai');
+    // Untouched Squat deload ops are STILL preserved!
+    expect(
+      mixedOverrideProposal.operations.some(
+        (op) => op.kind === 'update_set' && op.plannedSetId === w2SquatSets[0].id,
+      ),
+    ).toBe(true);
+    mockIsAIConfigured.mockReturnValue(false);
+  });
+
+  it('preserves active deload/fatigue adjustmentFactor on targetLoad during macro TM recalibration and rolls back losslessly', async () => {
+    const db = await createMigratedDb();
+    const fixture = await seedTestProgram(db);
+
+    // Step 1: Apply early_deload (0.875x) onto Week 2 via next-week calibration
+    // Original W2D1 Squat Set 1: baseTargetLoad = 165, targetLoad = 165, targetPercent = 82.5 (from 200kg TM)
+    const deloadProposal = await evaluateNextWeekAdjustment(
+      db,
+      fixture.programId,
+      'early_deload',
+      { referenceDate: '2026-05-08' },
+    );
+    await applyPlanAdjustmentProposal(db, deloadProposal);
+
+    const w2SquatDeloaded = await getPlannedSets(db, fixture.w2d1SquatPeId);
+    // 165 * 0.875 = 144.375 -> 145kg, baseTargetLoad remains 165kg, adjustmentFactor = 0.875
+    expect(w2SquatDeloaded[0].baseTargetLoad).toBe(165);
+    expect(w2SquatDeloaded[0].targetLoad).toBe(145);
+    expect(w2SquatDeloaded[0].adjustmentFactor).toBeCloseTo(0.875, 3);
+
+    // Unadjusted Week 3 Squat still has factor 1 (170kg @ 85% of 200kg)
+    const w3SquatBeforeMacro = await getPlannedSets(db, fixture.w3d1SquatPeId);
+    expect(w3SquatBeforeMacro[0].targetLoad).toBe(170);
+
+    // Step 2: Recalibrate Squat TM from 200kg -> 190kg
+    const macroProposal = await evaluateMacroTmAdjustment(
+      db,
+      fixture.programId,
+      { squat: 190 },
+      { referenceDate: '2026-05-08' },
+    );
+    const appliedMacro = await applyPlanAdjustmentProposal(db, macroProposal);
+
+    // Week 2 Squat must update baseTargetLoad to 157.5kg (190 * 0.825) AND preserve 0.875x on targetLoad (157.5 * 0.875 = 137.81 -> 137.5kg)!
+    const w2SquatAfterMacro = await getPlannedSets(db, fixture.w2d1SquatPeId);
+    expect(w2SquatAfterMacro[0].baseTargetLoad).toBe(157.5);
+    expect(w2SquatAfterMacro[0].adjustmentFactor).toBeCloseTo(0.875, 3);
+    expect(w2SquatAfterMacro[0].targetLoad).toBe(137.5);
+
+    // Unadjusted Week 3 Squat updates cleanly with adjustmentFactor = 1 (190 * 0.85 = 161.5 -> 162.5kg)
+    const w3SquatAfterMacro = await getPlannedSets(db, fixture.w3d1SquatPeId);
+    expect(w3SquatAfterMacro[0].baseTargetLoad).toBe(162.5);
+    expect(w3SquatAfterMacro[0].targetLoad).toBe(162.5);
+    expect(w3SquatAfterMacro[0].adjustmentFactor).toBe(1);
+
+    // Step 3: Rollback macro TM restores Week 2 Squat back to its pre-macro deload-protected state
+    await rollbackPlanAdjustment(db, appliedMacro.historyEntry.id);
+    const w2SquatRolled = await getPlannedSets(db, fixture.w2d1SquatPeId);
+    expect(w2SquatRolled[0].baseTargetLoad).toBe(165);
+    expect(w2SquatRolled[0].targetLoad).toBe(145);
+    expect(w2SquatRolled[0].adjustmentFactor).toBeCloseTo(0.875, 3);
+  });
 });

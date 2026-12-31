@@ -8,6 +8,7 @@ export interface AiAdjustmentPatch {
   newTargetLoad?: number;
   rpeDelta?: number;
   removeSet?: boolean;
+  accessoryOverride?: boolean;
   reason: string;
 }
 
@@ -54,17 +55,52 @@ export interface SanitizeAdjustmentOptions {
 
 const DEFAULT_PLATE_INCREMENT_KG = 2.5;
 
+const PRIMARY_EXERCISE_ROLES = new Set([
+  'competition',
+  'variation',
+  'main',
+  'primary',
+  'secondary',
+]);
+
+const ACCESSORY_REASON_EN_PATTERN =
+  /\b(accessory|accessories|isolation|assistance|pain|injury|strain|discomfort|joint|tendon|deload)\b/i;
+const ACCESSORY_REASON_ZH_PATTERN =
+  /(辅助|副项|孤立|单关节|小肌群|疼痛|不适|拉伤|伤病|关节|肌腱|劳损|减轻|减量|减载)/;
+
 const getContext = (set: PlannedSet, weekPhase?: string, exerciseRole?: string, liftFamily?: string): AdjustmentContext => {
-  const phase = (weekPhase ?? '').toLowerCase();
-  const role = (exerciseRole ?? '').toLowerCase();
+  const phase = (weekPhase ?? '').trim().toLowerCase();
+  const role = (exerciseRole ?? '').trim().toLowerCase();
+  const family = (liftFamily ?? '').trim();
+  const normalizedFamily = family.toLowerCase();
+
+  let isAccessory = false;
+  if (role.length > 0) {
+    isAccessory = role === 'accessory' && !PRIMARY_EXERCISE_ROLES.has(role);
+  } else if (normalizedFamily.length > 0) {
+    isAccessory = normalizedFamily === 'accessory';
+  }
+
   return {
     weekPhase: phase,
-    exerciseRole: role,
-    liftFamily: liftFamily ?? 'unknown',
+    exerciseRole: role || (isAccessory ? 'accessory' : 'unknown'),
+    liftFamily: family || 'unknown',
     isDeload: phase === 'deload',
     isTaper: phase === 'peak' || phase === 'test' || phase === 'deload',
-    isAccessory: role === 'accessory',
+    isAccessory,
   };
+};
+
+/**
+ * Accessories default to no adjustment unless AI explicitly signals an accessory override
+ * (`accessoryOverride: true`) or cites accessory/isolation/pain/targeted-reduction keywords
+ * in either Chinese or English. Generic fatigue boilerplate is rejected in both locales.
+ */
+const hasExplicitAccessoryRationale = (patch: AiAdjustmentPatch): boolean => {
+  if (patch.accessoryOverride === true) return true;
+  const reason = (patch.reason ?? '').trim();
+  if (!reason) return false;
+  return ACCESSORY_REASON_ZH_PATTERN.test(reason) || ACCESSORY_REASON_EN_PATTERN.test(reason);
 };
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
@@ -123,13 +159,25 @@ export const sanitizeAndApplyAdjustments = (
       perSetContext?.liftFamily ?? liftFamily,
     );
 
+    const baseLoad = set.baseTargetLoad ?? set.targetLoad ?? 0;
+
     // Rule: deload/taper weeks — no upward adjustments
-    if (ctx.isTaper && patch.loadMultiplier != null && patch.loadMultiplier > 1.0) {
-      continue;
+    if (ctx.isTaper) {
+      if (typeof patch.loadMultiplier === 'number' && patch.loadMultiplier > 1.0) {
+        continue;
+      }
+      if (
+        patch.loadMultiplier == null &&
+        isPositiveNumber(patch.newTargetLoad) &&
+        baseLoad > 0 &&
+        patch.newTargetLoad > baseLoad
+      ) {
+        continue;
+      }
     }
 
-    // Rule: accessories — default no adjustment unless AI explicitly reasoned
-    if (ctx.isAccessory && !patch.reason.toLowerCase().includes('accessory')) {
+    // Rule: accessories — default no adjustment unless AI explicitly reasoned (Chinese or English)
+    if (ctx.isAccessory && !hasExplicitAccessoryRationale(patch)) {
       continue;
     }
 
@@ -161,7 +209,11 @@ export const sanitizeAndApplyAdjustments = (
 
     // Rule: RPE-only sets (no load) — only RPE adjustments are allowed
     if (set.targetLoad == null && set.baseTargetLoad == null) {
-      if (patch.action === 'adjust_rpe' && patch.rpeDelta != null) {
+      if (
+        patch.action === 'adjust_rpe' &&
+        typeof patch.rpeDelta === 'number' &&
+        Number.isFinite(patch.rpeDelta)
+      ) {
         results.push({
           set,
           loadMultiplier: 1.0,
@@ -173,22 +225,30 @@ export const sanitizeAndApplyAdjustments = (
       continue;
     }
 
-    const baseLoad = set.baseTargetLoad ?? set.targetLoad ?? 0;
-
     // Clamp load multiplier: fatigued floor 0.85, otherwise 0.90; ceiling 1.05 (1.0 on taper)
     const minMultiplier = options?.overallReadiness === 'fatigued' ? 0.85 : 0.90;
     const maxMultiplier = ctx.isTaper ? 1.0 : 1.05;
-    let multiplier = patch.loadMultiplier ?? 1.0;
-    multiplier = clamp(multiplier, minMultiplier, maxMultiplier);
+    let rawMultiplier = 1.0;
+    if (patch.loadMultiplier != null) {
+      if (typeof patch.loadMultiplier !== 'number' || !Number.isFinite(patch.loadMultiplier)) {
+        continue;
+      }
+      rawMultiplier = patch.loadMultiplier;
+    } else if (isPositiveNumber(patch.newTargetLoad) && baseLoad > 0) {
+      rawMultiplier = patch.newTargetLoad / baseLoad;
+    }
+    const multiplier = clamp(rawMultiplier, minMultiplier, maxMultiplier);
 
     const incrementKg = resolvePlateIncrement(ctx, options);
     const newLoad = roundToPlateIncrement(baseLoad * multiplier, incrementKg);
 
-    // Rule: final load must be > 0
-    if (!(newLoad > 0)) continue;
+    // Rule: final load must be finite and > 0
+    if (!Number.isFinite(newLoad) || !(newLoad > 0)) continue;
 
-    // Clamp RPE delta to ±0.5
-    const rpeDelta = clamp(patch.rpeDelta ?? 0, -0.5, 0.5);
+    // Clamp RPE delta to ±0.5 (ignoring non-finite values safely)
+    const rawRpeDelta =
+      typeof patch.rpeDelta === 'number' && Number.isFinite(patch.rpeDelta) ? patch.rpeDelta : 0;
+    const rpeDelta = clamp(rawRpeDelta, -0.5, 0.5);
 
     results.push({
       set,

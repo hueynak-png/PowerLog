@@ -4,8 +4,10 @@ import {
   describe,
   expect,
   it,
+  jest,
 } from '@jest/globals';
 
+import app, { type Env } from '../../backend/src/index';
 import { getAiTierForEndpoint } from '../../backend/src/lib/aiQuota';
 import { verifyCloudflareAccessRequest } from '../../backend/src/lib/cloudflareAccess';
 import { buildFormAnalysisPrompt } from '../../backend/src/prompts/formAnalysis';
@@ -356,5 +358,129 @@ describe('local development auth fail-closed invariants', () => {
       reason: 'forbidden_email',
       email: 'stranger@example.com',
     });
+  });
+});
+
+describe('POST /api/ai/form-analysis real FormRepMetric payload validation', () => {
+  it('accepts full FormRepMetric rep objects including flags arrays', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      overallScore: 84,
+                      verdict: 'Good squat depth and bar path.',
+                      strengths: ['Controlled eccentric'],
+                      issues: [],
+                      rpeAssessment: { estimatedRpe: 8, rationale: 'Velocity loss ~12%' },
+                      nextSetRecommendation: 'Keep load at 100kg.',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          modelVersion: 'gemini-2.5-flash',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch;
+
+    try {
+      const devEnv = {
+        ENVIRONMENT: 'development',
+        LOCAL_DEV_EMAIL: 'hueynak@gmail.com',
+        CF_ACCESS_ALLOWED_EMAIL: 'hueynak@gmail.com',
+        GEMINI_API_KEY: 'test-gemini-key',
+      } as unknown as Env;
+
+      const response = await app.request(
+        'http://localhost:8787/api/ai/form-analysis',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            exercise: {
+              nameEn: 'Back Squat',
+              nameZh: '深蹲',
+              liftFamily: 'squat',
+              weightKg: 100,
+              plannedReps: 5,
+              plannedRpe: 8,
+            },
+            report: {
+              activeSide: 'right',
+              durationMs: 14200,
+              fps: 30,
+              repCount: 2,
+              velocityLossPct: 12.1,
+              suggestedRpe: 8,
+              firstRepMcvMs: 0.61,
+              lastRepMcvMs: 0.54,
+              depthPassRate: 1,
+              avgTorsoLeanDeg: 24.5,
+              maxBarDriftNorm: 0.08,
+              flagSummary: { forward_lean: 1 },
+              avgConfidence: 0.93,
+              calibrated: true,
+              reps: [
+                {
+                  repNumber: 1,
+                  startTimeMs: 1000,
+                  bottomTimeMs: 2400,
+                  endTimeMs: 3600,
+                  eccentricMs: 1400,
+                  concentricMs: 1200,
+                  meanConcentricVelocityPxPerSec: 210,
+                  meanConcentricVelocityMs: 0.61,
+                  velocityLossPct: 0,
+                  squatDepthRatio: 1.04,
+                  minKneeAngleDeg: 78,
+                  maxTorsoLeanDeg: 21.2,
+                  barDriftNorm: 0.04,
+                  stickingPointTimeMs: 2900,
+                  stickingPointHeightPct: 42,
+                  stickingPointVelocityDropPct: 18,
+                  stickingPointX: 0.51,
+                  stickingPointY: 0.62,
+                  flags: [],
+                },
+                {
+                  repNumber: 2,
+                  startTimeMs: 4800,
+                  bottomTimeMs: 6300,
+                  endTimeMs: 7600,
+                  eccentricMs: 1500,
+                  concentricMs: 1300,
+                  meanConcentricVelocityPxPerSec: 185,
+                  meanConcentricVelocityMs: 0.54,
+                  velocityLossPct: 12.1,
+                  squatDepthRatio: 1.01,
+                  minKneeAngleDeg: 81,
+                  maxTorsoLeanDeg: 27.8,
+                  barDriftNorm: 0.08,
+                  flags: ['forward_lean'],
+                },
+              ],
+              warnings: [],
+            },
+            locale: 'zh',
+          }),
+        },
+        devEnv,
+      );
+
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { success: boolean; data: { overallScore: number } };
+      expect(body.success).toBe(true);
+      expect(body.data.overallScore).toBe(84);
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

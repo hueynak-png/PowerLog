@@ -54,6 +54,11 @@ import { computeAdaptiveTdee, type AdaptiveTdeeResult } from '@/src/lib/adaptive
 import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import { WeeklyNutritionSummaryCard } from '@/src/features/review/components/WeeklyNutritionSummaryCard';
 import { NutritionCalibrationCard } from '@/src/features/review/components/NutritionCalibrationCard';
+import {
+  applyPatchToTargetSnapshot,
+  buildTargetSnapshot,
+  parseTargetSnapshotPatch,
+} from '@/src/features/review/nutritionCalibrationSnapshot';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 
@@ -166,47 +171,6 @@ function shiftLocalDate(dateStr: string, days: number): string {
   } catch {
     return dateStr;
   }
-}
-
-/** Snapshot the current profile nutrition target fields into a plain record. */
-function buildTargetSnapshot(profile: Profile | null): Record<string, unknown> {
-  const snapshot: Record<string, unknown> = {};
-  if (!profile) return snapshot;
-  if (profile.proteinTargetGrams !== undefined) snapshot.proteinTargetGrams = profile.proteinTargetGrams;
-  if (profile.calorieTarget !== undefined) snapshot.calorieTarget = profile.calorieTarget;
-  if (profile.fatTargetGrams !== undefined) snapshot.fatTargetGrams = profile.fatTargetGrams;
-  if (profile.carbTargetGrams !== undefined) snapshot.carbTargetGrams = profile.carbTargetGrams;
-  if (profile.trainingDayCalorieBoostPct !== undefined) {
-    snapshot.trainingDayCalorieBoostPct = profile.trainingDayCalorieBoostPct;
-  }
-  return snapshot;
-}
-
-/** Parse a `previousTargetsJson` snapshot into a Profile patch. */
-function parseTargetSnapshotPatch(json: string): Partial<Profile> {
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(json);
-  } catch {
-    return {};
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-  const record = parsed as Record<string, unknown>;
-  const num = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-
-  const patch: Partial<Profile> = {};
-  const protein = num(record.proteinTargetGrams);
-  if (protein !== undefined) patch.proteinTargetGrams = protein;
-  const calorie = num(record.calorieTarget);
-  if (calorie !== undefined) patch.calorieTarget = calorie;
-  const fat = num(record.fatTargetGrams);
-  if (fat !== undefined) patch.fatTargetGrams = fat;
-  const carb = num(record.carbTargetGrams);
-  if (carb !== undefined) patch.carbTargetGrams = carb;
-  const boost = num(record.trainingDayCalorieBoostPct);
-  if (boost !== undefined) patch.trainingDayCalorieBoostPct = boost;
-  return patch;
 }
 
 export function WeeklyReviewScreen({ initialPeriod }: Props) {
@@ -697,22 +661,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       await updateProfile(db, nextPatch);
       setProfile((prev) => (prev ? { ...prev, ...nextPatch } : prev));
 
-      const nextSnapshot: Record<string, unknown> = { ...previousSnapshot };
-      if (nextPatch.proteinTargetGrams !== undefined) {
-        nextSnapshot.proteinTargetGrams = nextPatch.proteinTargetGrams;
-      }
-      if (nextPatch.calorieTarget !== undefined) {
-        nextSnapshot.calorieTarget = nextPatch.calorieTarget;
-      }
-      if (nextPatch.fatTargetGrams !== undefined) {
-        nextSnapshot.fatTargetGrams = nextPatch.fatTargetGrams;
-      }
-      if (nextPatch.carbTargetGrams !== undefined) {
-        nextSnapshot.carbTargetGrams = nextPatch.carbTargetGrams;
-      }
-      if (nextPatch.trainingDayCalorieBoostPct !== undefined) {
-        nextSnapshot.trainingDayCalorieBoostPct = nextPatch.trainingDayCalorieBoostPct;
-      }
+      const nextSnapshot = applyPatchToTargetSnapshot(previousSnapshot, nextPatch);
 
       const previousTargetsJson = JSON.stringify(previousSnapshot);
       const nextTargetsJson = JSON.stringify(nextSnapshot);

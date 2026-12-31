@@ -84,27 +84,45 @@ export const resolveOrProvisionUser = async (
       'SELECT id FROM sync_keys WHERE key_hash = ? AND revoked_at IS NULL LIMIT 1',
     ).bind(exactHash).first<{ id: string }>();
 
-    if (legacyRow) {
-      syncKeyId = legacyRow.id;
-    } else if (trimmedRecoveryKey.toUpperCase() !== trimmedRecoveryKey) {
+    let candidateSyncKeyId: string | null = legacyRow?.id ?? null;
+    if (!candidateSyncKeyId && trimmedRecoveryKey.toUpperCase() !== trimmedRecoveryKey) {
       const upperHash = await sha256Hex(trimmedRecoveryKey.toUpperCase());
       const upperLegacyRow = await env.SYNC_DB.prepare(
         'SELECT id FROM sync_keys WHERE key_hash = ? AND revoked_at IS NULL LIMIT 1',
       ).bind(upperHash).first<{ id: string }>();
       if (upperLegacyRow) {
-        syncKeyId = upperLegacyRow.id;
+        candidateSyncKeyId = upperLegacyRow.id;
+      }
+    }
+
+    if (candidateSyncKeyId) {
+      const existingOwner = await env.SYNC_DB.prepare(
+        'SELECT id FROM users WHERE sync_key_id = ? LIMIT 1',
+      ).bind(candidateSyncKeyId).first<{ id: string }>();
+      if (!existingOwner) {
+        syncKeyId = candidateSyncKeyId;
+      } else {
+        console.warn('owner_recovery_key_already_bound', {
+          syncKeyId: candidateSyncKeyId,
+          boundUserId: existingOwner.id,
+          newOwnerEmail: email,
+        });
       }
     }
   }
 
-  if (!syncKeyId) {
-    const freshSyncKeyId = crypto.randomUUID();
+  const createFreshSyncKey = async (): Promise<string> => {
+    const freshId = crypto.randomUUID();
     const freshKeyHash = await sha256Hex(`${crypto.randomUUID()}:${crypto.randomUUID()}`);
     await env.SYNC_DB.prepare(
       'INSERT INTO sync_keys (id, key_hash, created_at) VALUES (?, ?, ?)',
-    ).bind(freshSyncKeyId, freshKeyHash, now).run();
-    syncKeyId = freshSyncKeyId;
-    insertedFreshSyncKeyId = freshSyncKeyId;
+    ).bind(freshId, freshKeyHash, now).run();
+    return freshId;
+  };
+
+  if (!syncKeyId) {
+    syncKeyId = await createFreshSyncKey();
+    insertedFreshSyncKeyId = syncKeyId;
   }
 
   const newUserId = crypto.randomUUID();
@@ -112,9 +130,23 @@ export const resolveOrProvisionUser = async (
     'INSERT OR IGNORE INTO users (id, email, role, sync_key_id, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)',
   ).bind(newUserId, email, role, syncKeyId, now, now).run();
 
-  const resolved = await env.SYNC_DB.prepare(
+  let resolved = await env.SYNC_DB.prepare(
     'SELECT id, email, role, sync_key_id FROM users WHERE email = ? LIMIT 1',
   ).bind(email).first<UserRow>();
+
+  // If a concurrent owner provisioning bound the legacy sync_key_id first, fall back
+  // to a fresh sync_key instead of failing with a 500 UNIQUE constraint lockout.
+  if (!resolved && !insertedFreshSyncKeyId) {
+    console.warn('owner_provisioning_fallback_fresh_key', { email, conflictedSyncKeyId: syncKeyId });
+    insertedFreshSyncKeyId = await createFreshSyncKey();
+    await env.SYNC_DB.prepare(
+      'INSERT OR IGNORE INTO users (id, email, role, sync_key_id, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(crypto.randomUUID(), email, role, insertedFreshSyncKeyId, now, now).run();
+
+    resolved = await env.SYNC_DB.prepare(
+      'SELECT id, email, role, sync_key_id FROM users WHERE email = ? LIMIT 1',
+    ).bind(email).first<UserRow>();
+  }
 
   if (!resolved) {
     if (insertedFreshSyncKeyId) {

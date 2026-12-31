@@ -3,11 +3,14 @@ import initSqlJs from 'sql.js';
 
 import {
   createDatabaseSnapshotBackup,
+  getDatabase,
   replaceDatabaseSnapshot,
 } from '@/src/db/database';
 import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
 import { validateDatabaseSnapshot } from '@/src/db/snapshot';
 import { getActiveUserId, scopedStorageKey } from '@/src/lib/storageNamespace';
+
+import { runLocalDatabaseReplacement } from './autoSyncService.web';
 
 const IDB_NAME = 'PowerLogStorage';
 const IDB_STORE = 'databases';
@@ -156,29 +159,33 @@ export async function restoreFromBackup(
   // pre-restore backup so a corrupt/incompatible file cannot clobber state.
   await validateDatabaseSnapshot(bytes, CURRENT_SCHEMA_VERSION);
 
-  const originalBytes = await loadFromIndexedDB(getCurrentDbKey());
-  const { backupId } = await createDatabaseSnapshotBackup();
+  // Quiesce automatic sync around the replacement and re-baseline delta sync afterwards so the
+  // restored rows are not pushed to the cloud as a mass diff.
+  return runLocalDatabaseReplacement(async () => {
+    const originalBytes = await loadFromIndexedDB(getCurrentDbKey());
+    const { backupId } = await createDatabaseSnapshotBackup();
 
-  try {
-    await replaceDatabaseSnapshot(bytes);
-  } catch (error) {
-    if (originalBytes) {
-      try {
-        await replaceDatabaseSnapshot(originalBytes);
-      } catch (rollbackError) {
-        throw new Error(
-          `Failed to restore backup and rollback failed: ${
-            rollbackError instanceof Error
-              ? rollbackError.message
-              : 'unknown error'
-          }`,
-        );
+    try {
+      await replaceDatabaseSnapshot(bytes);
+    } catch (error) {
+      if (originalBytes) {
+        try {
+          await replaceDatabaseSnapshot(originalBytes);
+        } catch (rollbackError) {
+          throw new Error(
+            `Failed to restore backup and rollback failed: ${
+              rollbackError instanceof Error
+                ? rollbackError.message
+                : 'unknown error'
+            }`,
+          );
+        }
       }
+      throw error;
     }
-    throw error;
-  }
 
-  return { preRestoreBackupId: backupId };
+    return { preRestoreBackupId: backupId };
+  }, getDatabase);
 }
 
 export async function countCompletedWorkouts(): Promise<number> {

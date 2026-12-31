@@ -49,6 +49,7 @@ import {
   initializeAutoSync,
   markSyncDirty,
   overwriteCloudWithLocal,
+  runLocalDatabaseReplacement,
   scheduleAutoUpload,
 } from './autoSyncService.web';
 
@@ -251,6 +252,33 @@ describe('web automatic cloud backup', () => {
       'manual',
       { force: true },
     );
+  });
+
+  it('waits for an in-flight upload before a local replacement and blocks automatic sync while it runs', async () => {
+    mockStatus = { state: 'pending', pending: true, lastSyncedSha256: 'b'.repeat(64) };
+    let releaseUpload: () => void = () => undefined;
+    mockUploadSnapshot.mockImplementationOnce(() => new Promise<RemoteSnapshotMeta>((resolve) => {
+      releaseUpload = () => resolve(remoteSnapshot(localPayload.meta.sha256));
+    }));
+
+    const flushing = flushAutoSync();
+    await drainMicrotasks();
+    expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
+
+    const events: string[] = [];
+    const replacing = runLocalDatabaseReplacement(async () => {
+      events.push('replace');
+      await expect(flushAutoSync()).resolves.toBe(false);
+      return 'restored';
+    }, async () => null);
+    await drainMicrotasks();
+    expect(events).toEqual([]);
+
+    releaseUpload();
+    await expect(flushing).resolves.toBe(true);
+    await expect(replacing).resolves.toBe('restored');
+    expect(events).toEqual(['replace']);
+    expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
   });
 
   it('initializes once and leaves an empty cloud in the explicit manual-first-backup state', async () => {

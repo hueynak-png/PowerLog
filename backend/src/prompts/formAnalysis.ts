@@ -1,4 +1,5 @@
 import type { ChatMessage, InlineImagePart } from '../services/gemini';
+import { escapeJsonForPromptTag, escapePromptData } from './escapePromptData';
 
 export interface FormAnalysisPromptInput {
   exercise: {
@@ -106,13 +107,13 @@ export const buildFormAnalysisPrompt = (
     })
   );
 
-  const trimmedNotes = input.userNotes?.trim() ?? '';
+  const trimmedNotes = escapePromptData(input.userNotes ?? '', 500);
   const hasNotes = trimmedNotes.length > 0;
 
   const userLines: string[] = [];
 
   userLines.push(`<exercise_meta>${contextLines.join('\n')}</exercise_meta>`);
-  userLines.push(`<form_metrics>${JSON.stringify(report)}</form_metrics>`);
+  userLines.push(`<form_metrics>${escapeJsonForPromptTag(report)}</form_metrics>`);
 
   if (normalizedKeyframes.length > 0) {
     const keyframeList = normalizedKeyframes

@@ -726,3 +726,126 @@ describe('buildAdjustmentSummary', () => {
     expect(summary).toBe('AI微调了 1 组目标 RPE，并反应式削减了 1 组容量');
   });
 });
+
+describe('sanitizeAndApplyAdjustments — multilingual role guard & structural sanity (Phase 0C)', () => {
+  it('accepts explicit Chinese accessory/pain/reduction rationales or accessoryOverride while rejecting generic Chinese fatigue boilerplate', () => {
+    const sets = [
+      makeSet('s1', 'ex-acc', 40),
+      makeSet('s2', 'ex-acc', 40),
+      makeSet('s3', 'ex-acc', 40),
+      makeSet('s4', 'ex-acc', 40),
+    ];
+
+    const results = sanitizeAndApplyAdjustments(
+      sets,
+      [
+        makePatch('s1', {
+          action: 'adjust_load',
+          loadMultiplier: 0.9,
+          reason: '辅助动作上背疲劳降重',
+        }),
+        makePatch('s2', {
+          action: 'reduce_sets',
+          removeSet: true,
+          reason: '肘部不适削减容量',
+        }),
+        makePatch('s3', {
+          action: 'adjust_load',
+          loadMultiplier: 0.9,
+          reason: '运动员整体神经疲劳偏高',
+        }),
+        makePatch('s4', {
+          action: 'adjust_load',
+          loadMultiplier: 0.9,
+          accessoryOverride: true,
+          reason: '整体疲劳偏高需同步调整',
+        }),
+      ],
+      'accumulation',
+      'accessory',
+      'accessory',
+    );
+
+    // s3 (generic Chinese fatigue boilerplate without accessory/pain/reduction keyword or override) is rejected
+    expect(results).toHaveLength(3);
+    expect(results.map((r) => r.set.id)).toEqual(['s1', 's2', 's4']);
+    expect(results[0].newTargetLoad).toBe(35);
+    expect(results[1].removeSet).toBe(true);
+    expect(results[2].newTargetLoad).toBe(35);
+  });
+
+  it('uses real exerciseRole metadata so competition/variation lifts are never blocked as accessories', () => {
+    const sets = [makeSet('s1', 'ex-var', 120)];
+
+    const results = sanitizeAndApplyAdjustments(
+      sets,
+      [
+        makePatch('s1', {
+          action: 'adjust_load',
+          loadMultiplier: 1.05,
+          reason: 'Strong bar speed',
+        }),
+      ],
+      'accumulation',
+      'variation',
+      'accessory',
+    );
+
+    // Decision #6: AI is allowed to override deterministic +2.5% up to +5% (120 * 1.05 = 126 -> 125kg)
+    expect(results).toHaveLength(1);
+    expect(results[0].loadMultiplier).toBe(1.05);
+    expect(results[0].newTargetLoad).toBe(125);
+  });
+
+  it('falls back cleanly to liftFamily when exerciseRole is unavailable', () => {
+    const sets = [makeSet('s1', 'ex-fallback', 50)];
+
+    const blockedGeneric = sanitizeAndApplyAdjustments(
+      sets,
+      [makePatch('s1', { action: 'adjust_load', loadMultiplier: 0.9, reason: 'Fatigue detected' })],
+      'accumulation',
+      undefined,
+      'accessory',
+    );
+    expect(blockedGeneric).toHaveLength(0);
+
+    const allowedPain = sanitizeAndApplyAdjustments(
+      sets,
+      [makePatch('s1', { action: 'adjust_load', loadMultiplier: 0.9, reason: 'Shoulder pain protection' })],
+      'accumulation',
+      undefined,
+      'accessory',
+    );
+    expect(allowedPain).toHaveLength(1);
+    expect(allowedPain[0].newTargetLoad).toBe(45);
+  });
+
+  it('rejects non-finite loadMultiplier and sanitizes non-finite rpeDelta safely', () => {
+    const sets = [makeSet('s1', 'ex-main', 100), makeSet('s2', 'ex-main', 100)];
+
+    const results = sanitizeAndApplyAdjustments(
+      sets,
+      [
+        makePatch('s1', {
+          action: 'adjust_load',
+          loadMultiplier: Number.NaN,
+          reason: 'Corrupt multiplier',
+        }),
+        makePatch('s2', {
+          action: 'adjust_load',
+          loadMultiplier: 0.95,
+          rpeDelta: Number.POSITIVE_INFINITY,
+          reason: 'Valid load with corrupt RPE delta',
+        }),
+      ],
+      'accumulation',
+      'competition',
+      'squat',
+    );
+
+    expect(results).toHaveLength(1);
+    expect(results[0].set.id).toBe('s2');
+    expect(results[0].newTargetLoad).toBe(95);
+    expect(results[0].rpeDelta).toBe(0);
+  });
+});

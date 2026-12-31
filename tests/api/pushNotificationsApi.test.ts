@@ -1143,4 +1143,47 @@ describe('push notifications API, D1 migration 0004, daily reminders & rest time
     expect(pendingRows.results).toHaveLength(1);
     expect(pendingRows.results[0]?.id).toBe(secondTimerId);
   });
+
+  it('enforces D1-backed rate limits on POST /api/push/test and POST /api/push/rest-timer', async () => {
+    const pushEnv = vapidEnv();
+    await subscribe(pushEnv, jwtA, 'https://fcm.googleapis.com/fcm/send/ratelimit-device');
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await pushRequest(pushEnv, jwtA, '/api/push/test', { method: 'POST' });
+      expect(res.status).toBe(200);
+    }
+
+    const limitedTest = await pushRequest(pushEnv, jwtA, '/api/push/test', { method: 'POST' });
+    expect(limitedTest.status).toBe(429);
+    expect(Number(limitedTest.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+
+    // Other user remains unaffected
+    const otherUserTest = await pushRequest(pushEnv, jwtB, '/api/push/test', { method: 'POST' });
+    expect(otherUserTest.status).toBe(200);
+
+    // Rest timer rate limit (20/min)
+    const now = Date.now();
+    for (let i = 0; i < 20; i += 1) {
+      const res = await pushRequest(pushEnv, jwtA, '/api/push/rest-timer', {
+        method: 'POST',
+        body: JSON.stringify({
+          fireAtMs: now + 30_000 + i * 100,
+          title: '休息结束',
+          body: '下一组',
+        }),
+      });
+      expect(res.status).toBe(201);
+    }
+
+    const limitedTimer = await pushRequest(pushEnv, jwtA, '/api/push/rest-timer', {
+      method: 'POST',
+      body: JSON.stringify({
+        fireAtMs: now + 60_000,
+        title: '休息结束',
+        body: '下一组',
+      }),
+    });
+    expect(limitedTimer.status).toBe(429);
+    expect(Number(limitedTimer.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  });
 });

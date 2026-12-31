@@ -1,6 +1,6 @@
 import { createSnapshotUploadPayload } from './snapshotBackupService';
 import {
-  clearPersistedDeltaState,
+  resetDeltaSyncBaseline,
   syncDeltaWithCloud,
   type DeltaSyncCycleResult,
 } from './deltaSyncService.web';
@@ -18,6 +18,7 @@ import {
   getRegisteredActiveDatabase,
   subscribeToDatabasePersisted,
 } from '@/src/db/persistenceEvents';
+import type { PowerLogDatabase } from '@/src/db/types';
 import { getActiveUserId } from '@/src/lib/storageNamespace';
 
 const UPLOAD_DELAY_MS = 8_000;
@@ -38,6 +39,11 @@ let pendingCheckTimer: ReturnType<typeof setInterval> | undefined;
 let disposePersistence: (() => void) | undefined;
 let uploadInFlight: Promise<boolean> | undefined;
 let uploadInFlightUserId: string | null | undefined;
+let deltaSyncInFlight: Promise<DeltaSyncCycleResult | null> | undefined;
+// > 0 while a local database replacement or forced overwrite runs; blocks automatic sync work.
+let suspensionDepth = 0;
+
+const isAutoSyncSuspended = (): boolean => suspensionDepth > 0;
 
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 const normalizedHash = (value: string | undefined) => value?.toLowerCase();
@@ -196,12 +202,17 @@ const trySyncDeltasBestEffort = async (
   capturedUserId: string | null,
 ): Promise<DeltaSyncCycleResult | null> => {
   if (typeof getRegisteredActiveDatabase !== 'function') return null;
+  // Never run two cycles against the same persisted baseline at once.
+  while (deltaSyncInFlight) await deltaSyncInFlight;
+  if (isAutoSyncSuspended()) return null;
   const db = getRegisteredActiveDatabase();
   if (!db || !isSameUser(capturedUserId) || isOffline()) return null;
+  const run = syncDeltaWithCloud(db).catch(() => null);
+  deltaSyncInFlight = run;
   try {
-    return await syncDeltaWithCloud(db);
-  } catch {
-    return null;
+    return await run;
+  } finally {
+    if (deltaSyncInFlight === run) deltaSyncInFlight = undefined;
   }
 };
 
@@ -227,6 +238,7 @@ const tryResolveConflictViaDeltaMerge = async (
 };
 
 export const flushAutoSync = async (options?: FlushAutoSyncOptions): Promise<boolean> => {
+  if (isAutoSyncSuspended()) return false;
   const capturedUserId = getActiveUserId();
   if (uploadInFlight) {
     if (uploadInFlightUserId === capturedUserId) return uploadInFlight;
@@ -417,14 +429,77 @@ export const flushAutoSync = async (options?: FlushAutoSyncOptions): Promise<boo
 
 export const resetAutoSyncForUserSwitch = cancelScheduledAutoSync;
 
+/**
+ * Cancels pending automatic uploads/retries and waits until no upload or delta cycle is in flight.
+ * Call before replacing the local database so no sync work reads or writes it mid-replacement.
+ */
+export const cancelAndAwaitAutoSync = async (): Promise<void> => {
+  cancelScheduledAutoSync();
+  // A settling upload may still start a best-effort delta cycle, so drain until idle.
+  for (let round = 0; round < 5 && (uploadInFlight || deltaSyncInFlight); round += 1) {
+    await Promise.allSettled([uploadInFlight, deltaSyncInFlight]);
+  }
+};
+
+const rebaselineDeltaSyncBestEffort = async (
+  resolveDatabase: () => PowerLogDatabase | null | Promise<PowerLogDatabase | null>,
+): Promise<void> => {
+  let db: PowerLogDatabase | null = null;
+  try {
+    db = await resolveDatabase();
+  } catch {
+    db = null;
+  }
+  try {
+    await resetDeltaSyncBaseline(db, { advanceRemoteCursor: true });
+  } catch {
+    // Sync bookkeeping is best effort; it must never fail the user-visible operation.
+  }
+};
+
+/**
+ * Runs a local database replacement (cloud snapshot, local backup or file restore) with automatic
+ * sync quiesced: timers are cancelled and in-flight uploads/delta cycles are awaited before
+ * `replace` starts, no automatic upload or delta cycle can start while it runs, and after a
+ * successful replacement the delta baseline is re-captured at the current cloud head. Without that
+ * rebaseline the next delta sync diffs the restored rows against stale fingerprints and pushes mass
+ * upserts/deletes to the cloud (and from there to other devices). Offline or unconfigured sync only
+ * skips the cursor advance; it never fails the local restore.
+ */
+export const runLocalDatabaseReplacement = async <T>(
+  replace: () => Promise<T>,
+  resolveDatabase: () => Promise<PowerLogDatabase | null>,
+): Promise<T> => {
+  suspensionDepth += 1;
+  try {
+    await cancelAndAwaitAutoSync();
+    const result = await replace();
+    await rebaselineDeltaSyncBestEffort(resolveDatabase);
+    return result;
+  } finally {
+    // markSyncDirty() during the replacement may have scheduled an upload; drop it.
+    cancelScheduledAutoSync();
+    suspensionDepth -= 1;
+  }
+};
+
 export const overwriteCloudWithLocal = async (): Promise<RemoteSnapshotMeta> => {
-  const payload = await createSnapshotUploadPayload();
-  updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
-  const uploaded = await uploadSnapshot(payload.bytes, payload.meta, 'manual', { force: true });
-  resetRetryBackoff();
-  clearPersistedDeltaState();
-  void trySyncDeltasBestEffort(getActiveUserId());
-  return uploaded;
+  suspensionDepth += 1;
+  try {
+    await cancelAndAwaitAutoSync();
+    const payload = await createSnapshotUploadPayload();
+    updateCloudBackupStatus({ state: 'uploading', lastError: undefined });
+    const uploaded = await uploadSnapshot(payload.bytes, payload.meta, 'manual', { force: true });
+    resetRetryBackoff();
+    // The forced snapshot is now the cloud truth. Re-baseline at the cloud head instead of clearing
+    // the delta state: a cleared cursor (lastSeq 0) made the next delta sync replay every historical
+    // remote op onto this device and resurrect rows the overwrite had just discarded.
+    await rebaselineDeltaSyncBestEffort(() =>
+      (typeof getRegisteredActiveDatabase === 'function' ? getRegisteredActiveDatabase() : null));
+    return uploaded;
+  } finally {
+    suspensionDepth -= 1;
+  }
 };
 
 export const createInitialCloudBackup = async (

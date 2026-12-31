@@ -42,6 +42,26 @@ function sanitizeCell_(value) {
   return value;
 }
 
+function sanitizeNumericOrTextCell_(value) {
+  if (value == null || value === '') return '';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : '';
+  }
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return sanitizeCell_(value);
+  }
+  throw new Error('Invalid non-scalar cell value in workout log payload');
+}
+
+function validatePlainObject_(value, label) {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(label + ' must be a plain object');
+  }
+}
+
 function doPost(e) {
   try {
     var raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
@@ -58,9 +78,15 @@ function doPost(e) {
     }
 
     var allowEmpty = payload.allowEmpty === true;
+    var configPayload = payload.config != null ? payload.config : {};
+    validatePlainObject_(configPayload, 'config');
+    if (payload.workoutRows != null && !Array.isArray(payload.workoutRows)) {
+      throw new Error('workoutRows must be an array');
+    }
+    var workoutRowsPayload = Array.isArray(payload.workoutRows) ? payload.workoutRows : [];
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var configRows = writeConfigBackup_(ss, payload.config || {}, payload.exportedAt || new Date().toISOString());
-    var logResult = writeWorkoutLogBackup_(ss, Array.isArray(payload.workoutRows) ? payload.workoutRows : [], allowEmpty);
+    var configRows = writeConfigBackup_(ss, configPayload, payload.exportedAt || new Date().toISOString());
+    var logResult = writeWorkoutLogBackup_(ss, workoutRowsPayload, allowEmpty);
 
     var response = {
       ok: true,
@@ -156,20 +182,21 @@ function writeWorkoutLogBackup_(ss, workoutRows, allowEmpty) {
 
   var values = [header];
   for (var i = 0; i < workoutRows.length; i++) {
-    var r = workoutRows[i] || {};
+    var r = workoutRows[i];
+    validatePlainObject_(r, 'workoutRows[' + i + ']');
     values.push([
       sanitizeCell_(r.date || ''),
       sanitizeCell_(r.programContext || ''),
       sanitizeCell_(r.exerciseName || ''),
       sanitizeCell_(r.role || ''),
-      r.setNumber != null ? r.setNumber : '',
-      r.plannedWeight != null ? r.plannedWeight : '',
-      r.actualWeight != null ? r.actualWeight : '',
-      r.plannedReps != null ? r.plannedReps : '',
-      r.actualReps != null ? r.actualReps : '',
-      r.plannedRpe != null ? r.plannedRpe : '',
-      r.actualRpe != null ? r.actualRpe : '',
-      r.setVolume != null ? r.setVolume : '',
+      sanitizeNumericOrTextCell_(r.setNumber),
+      sanitizeNumericOrTextCell_(r.plannedWeight),
+      sanitizeNumericOrTextCell_(r.actualWeight),
+      sanitizeNumericOrTextCell_(r.plannedReps),
+      sanitizeNumericOrTextCell_(r.actualReps),
+      sanitizeNumericOrTextCell_(r.plannedRpe),
+      sanitizeNumericOrTextCell_(r.actualRpe),
+      sanitizeNumericOrTextCell_(r.setVolume),
       sanitizeCell_(r.notes || ''),
       sanitizeCell_(r.sessionId || ''),
     ]);

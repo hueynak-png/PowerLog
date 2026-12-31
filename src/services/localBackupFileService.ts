@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 
+import { getDatabase } from '@/src/db/database';
 import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
 import {
   createPreRestoreBackup,
@@ -7,7 +8,12 @@ import {
   replaceLocalSnapshot,
   validateDatabaseSnapshot,
 } from '@/src/db/snapshot';
+import { runLocalDatabaseReplacement } from './autoSyncService.web';
 import { getAppVersion } from './versionService';
+
+// Quiesces automatic sync around the replacement and re-baselines delta sync afterwards.
+const runLocalReplacement = <T>(replace: () => Promise<T>): Promise<T> =>
+  Platform.OS === 'web' ? runLocalDatabaseReplacement(replace, getDatabase) : replace();
 
 const getTimestampForFile = (): string => new Date().toISOString().replace(/[:.]/g, '-');
 
@@ -34,15 +40,17 @@ export const importBackupFile = async (file: File): Promise<{ backupId: string; 
   const bytes = new Uint8Array(await file.arrayBuffer());
   await validateDatabaseSnapshot(bytes, CURRENT_SCHEMA_VERSION);
 
-  const originalBytes = await exportLocalSnapshot();
-  const backup = await createPreRestoreBackup(originalBytes);
+  return runLocalReplacement(async () => {
+    const originalBytes = await exportLocalSnapshot();
+    const backup = await createPreRestoreBackup(originalBytes);
 
-  try {
-    await replaceLocalSnapshot(bytes);
-  } catch (error) {
-    await replaceLocalSnapshot(originalBytes).catch(() => undefined);
-    throw error;
-  }
+    try {
+      await replaceLocalSnapshot(bytes);
+    } catch (error) {
+      await replaceLocalSnapshot(originalBytes).catch(() => undefined);
+      throw error;
+    }
 
-  return backup;
+    return backup;
+  });
 };
