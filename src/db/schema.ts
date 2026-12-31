@@ -282,5 +282,23 @@ CREATE TABLE IF NOT EXISTS program_day_reschedules (
     CREATE INDEX IF NOT EXISTS idx_sfa_session ON set_form_analyses(workout_session_id);
     CREATE INDEX IF NOT EXISTS idx_sfa_date ON set_form_analyses(analyzed_date);
     CREATE INDEX IF NOT EXISTS idx_sfa_lift_date ON set_form_analyses(lift_family, analyzed_date);
+
+    CREATE TABLE IF NOT EXISTS plan_adjustment_history (
+      id TEXT PRIMARY KEY NOT NULL,
+      program_id TEXT NOT NULL,
+      cycle_id TEXT,
+      scope TEXT NOT NULL,
+      trigger_source TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'targeted_load',
+      status TEXT NOT NULL DEFAULT 'applied',
+      summary_text TEXT NOT NULL,
+      reason_codes_json TEXT NOT NULL DEFAULT '[]',
+      operations_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      rolled_back_at TEXT,
+      FOREIGN KEY (program_id) REFERENCES programs(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pah_program_created ON plan_adjustment_history(program_id, created_at);
 `);
 };

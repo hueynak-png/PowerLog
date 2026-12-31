@@ -395,3 +395,29 @@ export interface PeriodicFormLiftTrend {
   avgRpeDelta: number | null;
   topFlags: Array<{ flag: string; count: number }>;
 }
+
+export type PlanAdjustmentScope = 'intra_week' | 'next_week' | 'macro_tm' | 'insert_deload';
+export type PlanAdjustmentTriggerSource = 'post_workout' | 'weekly_review' | 'manual_program';
+export type PlanAdjustmentStatus = 'applied' | 'rolled_back';
+export type PlanAdjustmentMode =
+  | 'targeted_load'
+  | 'volume_trim'
+  | 'early_deload'
+  | 'macro_tm'
+  | 'insert_deload'
+  | 'ai_enhanced';
+
+export interface PlanAdjustmentHistoryEntry {
+  id: string;
+  programId: string;
+  cycleId?: string;
+  scope: PlanAdjustmentScope;
+  triggerSource: PlanAdjustmentTriggerSource;
+  mode: PlanAdjustmentMode;
+  status: PlanAdjustmentStatus;
+  summaryText: string;
+  reasonCodesJson: string;
+  operationsJson: string;
+  createdAt: string;
+  rolledBackAt?: string;
+}

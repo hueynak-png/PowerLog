@@ -198,7 +198,7 @@ describe('formAnalysisRepository migrations', () => {
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
     expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(20);
+    expect(CURRENT_SCHEMA_VERSION).toBe(21);
 
     const tableRow = await db.getFirstAsync<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'set_form_analyses'",

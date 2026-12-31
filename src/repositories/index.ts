@@ -5,6 +5,7 @@ export * from './exerciseRepository';
 export * from './formAnalysisRepository';
 export * from './maxRepository';
 export * from './nutritionRepository';
+export * from './planAdjustmentRepository';
 export * from './profileRepository';
 export * from './programRepository';
 export * from './workoutRepository';

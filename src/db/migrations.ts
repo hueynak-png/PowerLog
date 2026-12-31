@@ -6,7 +6,7 @@ import { seedPrograms } from './seedPrograms';
 import { formatLocalDate, getWeekStart, parseLocalDate } from '@/src/lib/date';
 import { scheduleProgramFromDate, setRestDay } from '@/src/repositories/programRepository';
 
-export const CURRENT_SCHEMA_VERSION = 20;
+export const CURRENT_SCHEMA_VERSION = 21;
 
 const ensureColumn = async (db: PowerLogDatabase, tableName: string, columnName: string, alterSql: string): Promise<void> => {
   const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${tableName})`);
@@ -242,6 +242,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
   // v18→v19: adds the `set_form_analyses` table (DDL created via createTables).
   // v19→v20: adds nutrition target/cycling/rollover + resolved targets columns
   //          (`profile`, `nutrition_entries`) and the target-history index.
+  // v20→v21: adds `plan_adjustment_history` table + index and backfills
+  //          `planned_sets.base_target_load` where missing.
 
   await ensureColumn(db, 'profile', 'last_settings_saved_at', 'ALTER TABLE profile ADD COLUMN last_settings_saved_at TEXT');
   await ensureColumn(db, 'workout_sessions', 'ai_summary_json', 'ALTER TABLE workout_sessions ADD COLUMN ai_summary_json TEXT');
@@ -297,6 +299,7 @@ CREATE TABLE IF NOT EXISTS schema_version (
     CREATE INDEX IF NOT EXISTS idx_nutrition_date ON nutrition_entries(date);
     CREATE INDEX IF NOT EXISTS idx_nutrition_presets_updated ON nutrition_presets(updated_at);
     CREATE INDEX IF NOT EXISTS idx_nutrition_target_history_created ON nutrition_target_history(created_at);
+    CREATE INDEX IF NOT EXISTS idx_pah_program_created ON plan_adjustment_history(program_id, created_at);
   `);
 
   // ---------------------------------------------------------------------------
@@ -602,6 +605,22 @@ CREATE TABLE IF NOT EXISTS schema_version (
   // Idempotent + best-effort: only rows actually missing a finite `unitFat` are written.
   if (fromVersion < 20) {
     await backfillLegacyFoodItemFat(db);
+  }
+
+  // v20→v21: Ensure existing planned_sets with an explicit target_load also carry
+  // base_target_load so repeated microcycle adjustments never compound drift.
+  if (fromVersion < 21) {
+    try {
+      await db.runAsync(
+        `UPDATE planned_sets
+         SET base_target_load = target_load
+         WHERE target_load IS NOT NULL
+           AND target_load > 0
+           AND base_target_load IS NULL`,
+      );
+    } catch {
+      // Best-effort backfill: never block migration.
+    }
   }
 
   // ---------------------------------------------------------------------------

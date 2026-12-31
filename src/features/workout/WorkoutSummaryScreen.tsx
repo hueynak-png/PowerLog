@@ -12,11 +12,15 @@ import { Card } from '@/src/components/ui/Card';
 import { MetricCard } from '@/src/components/ui/MetricCard';
 import { NavIcon } from '@/src/components/ui/NavIcons';
 import { SectionHeader } from '@/src/components/ui/SectionHeader';
+import { PlanAdjustmentModal } from '@/src/components/program/PlanAdjustmentModal';
+import { PlanCalibrationCard } from '@/src/components/program/PlanCalibrationCard';
 import { PostWorkoutAiReportCard } from '@/src/components/workout/PostWorkoutAiReportCard';
 import type {
+  CurrentCycle,
   CyclePhase,
   NutritionEntry,
   NutritionMacros,
+  PlanAdjustmentHistoryEntry,
   SetFormAnalysisRecord,
 } from '@/src/domain/types';
 import { formatMilestoneValue } from '@/src/features/achievements/formatters';
@@ -29,6 +33,7 @@ import {
   type NormalizedDailyAnalysis,
 } from '@/src/lib/aiReportNormalizer';
 import { formatDurationLocale, formatLocalDate, parseLocalDate } from '@/src/lib/date';
+import { confirmAction, showAlert } from '@/src/lib/alert';
 import { triggerHapticSuccess } from '@/src/lib/haptics';
 import {
   calculateFoodTotals,
@@ -39,6 +44,7 @@ import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
 import {
   getCurrentCycle,
   getFormAnalysesBySession,
+  getLatestAppliedPlanAdjustment,
   getNewlyUnlockedAchievementsForSession,
   getProgramDayContext,
   getRecentExerciseHistory,
@@ -53,6 +59,11 @@ import {
   type RecentNutrition,
 } from '@/src/services/aiService';
 import { normalizeLiftFamily } from '@/src/services/formAnalysis/geometry';
+import {
+  evaluateIntraWeekAdjustment,
+  rollbackPlanAdjustment,
+  type PlanAdjustmentProposal,
+} from '@/src/services/planAdjustment';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
 import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
@@ -129,6 +140,12 @@ export function WorkoutSummaryScreen() {
   const [formAnalyses, setFormAnalyses] = useState<SetFormAnalysisRecord[]>([]);
   const [newlyUnlocked, setNewlyUnlocked] = useState<EvaluatedAchievement[]>([]);
   const [selectedMilestone, setSelectedMilestone] = useState<EvaluatedAchievement | null>(null);
+  const [matchedCycle, setMatchedCycle] = useState<CurrentCycle | null>(null);
+  const [intraWeekProposal, setIntraWeekProposal] = useState<PlanAdjustmentProposal | null>(null);
+  const [latestIntraWeekApplied, setLatestIntraWeekApplied] =
+    useState<PlanAdjustmentHistoryEntry | null>(null);
+  const [showPlanAdjustmentModal, setShowPlanAdjustmentModal] = useState(false);
+  const [isRollingBackPlan, setIsRollingBackPlan] = useState(false);
   const analyzingRef = useRef(false);
   const celebratedSessionIdRef = useRef<string | null>(null);
   const isZh = (currentLocale ?? 'zh').toLowerCase().startsWith('zh');
@@ -224,6 +241,78 @@ export function WorkoutSummaryScreen() {
       cancelled = true;
     };
   }, [resolvePhaseContext]);
+
+  const refreshIntraWeekCalibration = useCallback(async () => {
+    if (!db || !session?.programDayId) {
+      setMatchedCycle(null);
+      setIntraWeekProposal(null);
+      setLatestIntraWeekApplied(null);
+      return;
+    }
+    try {
+      const [dayCtx, cycle] = await Promise.all([
+        getProgramDayContext(db, session.programDayId).catch(() => null),
+        getCurrentCycle(db).catch(() => null),
+      ]);
+      if (!dayCtx || !cycle || dayCtx.programId !== cycle.programId) {
+        setMatchedCycle(null);
+        setIntraWeekProposal(null);
+        setLatestIntraWeekApplied(null);
+        return;
+      }
+      setMatchedCycle(cycle);
+      const [proposal, latest] = await Promise.all([
+        evaluateIntraWeekAdjustment(db, cycle.programId, {
+          triggerSource: 'post_workout',
+        }).catch(() => null),
+        getLatestAppliedPlanAdjustment(db, cycle.programId, 'intra_week').catch(() => null),
+      ]);
+      setIntraWeekProposal(proposal);
+      setLatestIntraWeekApplied(latest);
+    } catch {
+      // Best-effort; never block summary screen
+    }
+  }, [db, session?.programDayId]);
+
+  useEffect(() => {
+    void refreshIntraWeekCalibration();
+  }, [refreshIntraWeekCalibration, session?.id]);
+
+  const handleRollbackIntraWeek = useCallback(() => {
+    if (!db || !latestIntraWeekApplied || isRollingBackPlan) return;
+    confirmAction(
+      isZh ? '撤销上次计划调整' : 'Undo Last Plan Adjustment',
+      isZh
+        ? `将恢复上次校准前的本周剩余训练组重量与 RPE：\n${latestIntraWeekApplied.summaryText}`
+        : `Restore remaining planned sets and RPE before the last adjustment:\n${latestIntraWeekApplied.summaryText}`,
+      async () => {
+        setIsRollingBackPlan(true);
+        try {
+          await rollbackPlanAdjustment(db, latestIntraWeekApplied.id);
+          await refreshIntraWeekCalibration();
+        } catch (err) {
+          showAlert(
+            t('common.error'),
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? '撤销计划调整失败'
+                : 'Failed to undo plan adjustment',
+          );
+        } finally {
+          setIsRollingBackPlan(false);
+        }
+      },
+    );
+  }, [db, latestIntraWeekApplied, isRollingBackPlan, isZh, refreshIntraWeekCalibration, t]);
+
+  const showIntraWeekCalibration = Boolean(
+    matchedCycle &&
+      ((intraWeekProposal &&
+        intraWeekProposal.shouldPrompt &&
+        intraWeekProposal.operations.length > 0) ||
+        latestIntraWeekApplied),
+  );
 
   const painExerciseIds = useMemo(
     () =>
@@ -784,6 +873,19 @@ export function WorkoutSummaryScreen() {
               )}
             </Card>
 
+            {showIntraWeekCalibration ? (
+              <PlanCalibrationCard
+                isZh={isZh}
+                titleZh="本周剩余计划校准"
+                titleEn="Intra-Week Plan Calibration"
+                proposal={intraWeekProposal}
+                latestApplied={latestIntraWeekApplied}
+                isRollingBack={isRollingBackPlan}
+                onOpenModal={() => setShowPlanAdjustmentModal(true)}
+                onRollback={latestIntraWeekApplied ? handleRollbackIntraWeek : undefined}
+              />
+            ) : null}
+
             <SectionHeader
               title={t('workout.aiCoach')}
               eyebrow={t('workoutSummary.postSessionReport')}
@@ -826,6 +928,23 @@ export function WorkoutSummaryScreen() {
             achievement={selectedMilestone}
             visible={selectedMilestone !== null}
             onClose={() => setSelectedMilestone(null)}
+          />
+          <PlanAdjustmentModal
+            visible={showPlanAdjustmentModal && Boolean(matchedCycle)}
+            db={db}
+            programId={matchedCycle?.programId ?? null}
+            isZh={isZh}
+            initialScope="intra_week"
+            triggerSource="post_workout"
+            initialProposal={intraWeekProposal}
+            allowScopeSwitch={true}
+            onClose={() => setShowPlanAdjustmentModal(false)}
+            onApplied={() => {
+              void refreshIntraWeekCalibration();
+            }}
+            onRolledBack={() => {
+              void refreshIntraWeekCalibration();
+            }}
           />
         </SafeAreaView>
       </ScreenTransition>

@@ -28,6 +28,7 @@ import {
   ScrollCollapseHeader,
   SectionHeader,
 } from '@/src/components/ui';
+import { PlanAdjustmentModal } from '@/src/components/program/PlanAdjustmentModal';
 import { ProgramDayPreviewModal } from '@/src/components/workout/ProgramDayPreviewModal';
 import type { CurrentCycle, Program, ProgramDay } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
@@ -58,6 +59,11 @@ import {
   type PlanGenerationResponse,
 } from '@/src/services/aiService';
 import { saveImportedPlan, verifyImportedPlan } from '@/src/services/importedPlanService';
+import {
+  getProgramAdjustmentOverview,
+  rollbackPlanAdjustment,
+  type ProgramAdjustmentOverview,
+} from '@/src/services/planAdjustment';
 import { instantiateAndActivate } from '@/src/services/programInstantiation';
 import { getCurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
@@ -189,6 +195,11 @@ export function ProgramScreen() {
   const [showEditorModal, setShowEditorModal] = useState(false);
   const [editorDraft, setEditorDraft] = useState<ManualProgramDraft | null>(null);
 
+  // Dynamic plan adjustment state
+  const [adjustmentOverview, setAdjustmentOverview] = useState<ProgramAdjustmentOverview | null>(null);
+  const [showPlanAdjustmentModal, setShowPlanAdjustmentModal] = useState(false);
+  const [rollingBackAdjustment, setRollingBackAdjustment] = useState(false);
+
   // Abort any in-flight AI generation and clear the elapsed-time ticker on unmount
   useEffect(() => {
     return () => {
@@ -255,10 +266,20 @@ export function ProgramScreen() {
       const days = activeCycle
         ? await getProgramDaysForWeek(db, activeCycle.programId, activeCycle.currentWeek)
         : [];
+      let overview: ProgramAdjustmentOverview | null = null;
+      if (activeCycle) {
+        try {
+          overview = await getProgramAdjustmentOverview(db, activeCycle.programId);
+        } catch (err) {
+          console.warn('Failed to load plan adjustment overview', err);
+          overview = null;
+        }
+      }
       if (seq !== refreshSeqRef.current) return;
       setPrograms(progs);
       setCycle(activeCycle);
       setActiveWeekDays(days);
+      setAdjustmentOverview(overview);
     } finally {
       if (seq === refreshSeqRef.current) setLoading(false);
     }
@@ -798,6 +819,36 @@ export function ProgramScreen() {
     });
   };
 
+  const handleRollbackLatestAdjustment = () => {
+    const latest = adjustmentOverview?.latestApplied;
+    if (!db || !latest || rollingBackAdjustment) return;
+    triggerHapticSelection();
+    confirmAction(
+      isZh ? '撤销上次计划调整' : 'Undo Last Plan Adjustment',
+      isZh
+        ? `将恢复上次校准前的训练组重量、RPE 或周次结构：\n${latest.summaryText}`
+        : `Restore planned sets, RPE, and week structure before the last adjustment:\n${latest.summaryText}`,
+      async () => {
+        setRollingBackAdjustment(true);
+        try {
+          await rollbackPlanAdjustment(db, latest.id);
+          await refresh();
+        } catch (err) {
+          showAlert(
+            t('common.error'),
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? '撤销计划调整失败'
+                : 'Failed to undo plan adjustment',
+          );
+        } finally {
+          setRollingBackAdjustment(false);
+        }
+      },
+    );
+  };
+
   const webIslandShadow: ViewStyle | undefined = isWeb
     ? ({
         boxShadow: isDark
@@ -953,6 +1004,152 @@ export function ProgramScreen() {
                     })}
                   </View>
                 )}
+
+                <View style={styles.cycleAdjustRow}>
+                  <View style={styles.cycleAdjustInfo}>
+                    {adjustmentOverview?.signals.readinessLevel === 'red' ||
+                    adjustmentOverview?.signals.readinessLevel === 'yellow' ? (
+                      <View
+                        style={[
+                          styles.cycleReadinessBadge,
+                          {
+                            backgroundColor:
+                              adjustmentOverview.signals.readinessLevel === 'red'
+                                ? theme.dangerSoft
+                                : theme.warningSoft,
+                            borderColor:
+                              adjustmentOverview.signals.readinessLevel === 'red'
+                                ? theme.dangerBorder
+                                : theme.warningBorder,
+                          },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.cycleReadinessDot,
+                            {
+                              backgroundColor:
+                                adjustmentOverview.signals.readinessLevel === 'red'
+                                  ? theme.danger
+                                  : theme.warning,
+                            },
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.cycleReadinessText,
+                            {
+                              color:
+                                adjustmentOverview.signals.readinessLevel === 'red'
+                                  ? theme.danger
+                                  : theme.warning,
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {adjustmentOverview.signals.readinessLevel === 'red'
+                            ? isZh
+                              ? '高疲劳'
+                              : 'High Fatigue'
+                            : isZh
+                              ? '建议微调'
+                              : 'Review'}
+                        </Text>
+                      </View>
+                    ) : (
+                      <View
+                        style={[
+                          styles.cycleReadinessBadge,
+                          {
+                            backgroundColor: theme.successSoft,
+                            borderColor: theme.successBorder,
+                          },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.cycleReadinessDot,
+                            { backgroundColor: theme.success },
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.cycleReadinessText,
+                            { color: theme.success },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {isZh ? '状态稳定' : 'On Track'}
+                        </Text>
+                      </View>
+                    )}
+                    <Text style={styles.cycleAdjustHint} numberOfLines={1}>
+                      {isZh
+                        ? '支持本周剩余、下周负荷、大周期 TM 与插入减载周'
+                        : 'Adjust this week, next week, macro TM, or insert deload'}
+                    </Text>
+                  </View>
+
+                  <Pressable
+                    onPress={() => {
+                      triggerHapticSelection();
+                      setShowPlanAdjustmentModal(true);
+                    }}
+                    accessibilityRole="button"
+                    testID="program-dynamic-calibrate-btn"
+                    style={({ pressed }) => [
+                      styles.cycleAdjustBtn,
+                      !isDesktop && !isTablet && styles.cycleAdjustBtnCompact,
+                      pressed && styles.pressedOpacity,
+                    ]}
+                  >
+                    <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+                      <Path
+                        d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"
+                        stroke={theme.textSecondary}
+                        strokeWidth={1.75}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </Svg>
+                    <Text style={styles.cycleAdjustBtnText} numberOfLines={1}>
+                      {isZh ? '动态校准计划' : 'Dynamic Calibrate'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {adjustmentOverview?.latestApplied ? (
+                  <View style={styles.cycleRollbackRow}>
+                    <View style={styles.cycleRollbackInfo}>
+                      <Text style={styles.cycleRollbackLabel} numberOfLines={1}>
+                        {isZh ? '已应用动态校准' : 'Last Calibration Applied'}
+                      </Text>
+                      <Text style={styles.cycleRollbackSummary} numberOfLines={2}>
+                        {adjustmentOverview.latestApplied.summaryText}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={handleRollbackLatestAdjustment}
+                      disabled={rollingBackAdjustment}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [
+                        styles.cycleRollbackBtn,
+                        rollingBackAdjustment && styles.pressedOpacity,
+                        pressed && !rollingBackAdjustment && styles.pressedOpacity,
+                      ]}
+                    >
+                      <Text style={styles.cycleRollbackBtnText} numberOfLines={1}>
+                        {rollingBackAdjustment
+                          ? isZh
+                            ? '撤销中…'
+                            : 'Undoing…'
+                          : isZh
+                            ? '撤销'
+                            : 'Undo'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
 
                 <View style={styles.cycleFooter}>
                   {currentCycleDay ? (
@@ -1388,6 +1585,24 @@ export function ProgramScreen() {
         programName={programs.find((p) => p.id === cycle?.programId)?.name ?? null}
         onClose={() => setPreviewDay(null)}
       />
+
+      <PlanAdjustmentModal
+        visible={showPlanAdjustmentModal && Boolean(cycle)}
+        db={db}
+        programId={cycle?.programId ?? null}
+        isZh={isZh}
+        initialScope="intra_week"
+        triggerSource="manual_program"
+        initialProposal={adjustmentOverview?.intraWeekProposal ?? null}
+        allowScopeSwitch={true}
+        onClose={() => setShowPlanAdjustmentModal(false)}
+        onApplied={() => {
+          void refresh();
+        }}
+        onRolledBack={() => {
+          void refresh();
+        }}
+      />
         </SafeAreaView>
       </ScreenTransition>
     </GeminiBackdrop>
@@ -1481,6 +1696,117 @@ const createStyles = (theme: ColorPalette) =>
       fontVariant: ['tabular-nums'],
     },
     cycleDayChipDateCurrent: { color: theme.primary },
+    cycleAdjustRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingTop: spacing.xs,
+    },
+    cycleAdjustInfo: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      flex: 1,
+      minWidth: 200,
+    },
+    cycleAdjustHint: {
+      flex: 1,
+      fontSize: 13,
+      lineHeight: 18,
+      fontWeight: '400',
+      color: theme.textSecondary,
+    },
+    cycleAdjustBtn: {
+      minHeight: 44,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.sm,
+      borderRadius: radius.md,
+      backgroundColor: theme.surfaceSecondary,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.sm,
+      flexShrink: 0,
+    },
+    cycleAdjustBtnCompact: {
+      width: '100%',
+    },
+    cycleAdjustBtnText: {
+      fontSize: 14,
+      lineHeight: 20,
+      fontWeight: '500',
+      color: theme.textPrimary,
+    },
+    cycleReadinessBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.xs,
+      borderWidth: StyleSheet.hairlineWidth,
+      flexShrink: 0,
+    },
+    cycleReadinessDot: {
+      width: 6,
+      height: 6,
+      borderRadius: radius.full,
+    },
+    cycleReadinessText: {
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '500',
+    },
+    cycleRollbackRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.md,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surfaceSecondary,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.borderLight,
+      padding: spacing.md,
+    },
+    cycleRollbackInfo: {
+      flex: 1,
+      minWidth: 0,
+      gap: spacing.xs,
+    },
+    cycleRollbackLabel: {
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '500',
+      color: theme.success,
+    },
+    cycleRollbackSummary: {
+      fontSize: 12,
+      lineHeight: 17,
+      fontWeight: '400',
+      color: theme.textSecondary,
+    },
+    cycleRollbackBtn: {
+      minHeight: 44,
+      minWidth: 64,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingHorizontal: spacing.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    cycleRollbackBtnText: {
+      fontSize: 13,
+      lineHeight: 18,
+      fontWeight: '500',
+      color: theme.textSecondary,
+    },
     cycleFooter: {
       flexDirection: 'row',
       alignItems: 'center',

@@ -5,12 +5,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, type Href } from 'expo-router';
 
 import { Button, Card, GeminiBackdrop, SafeAreaView, ScreenTransition, SectionHeader, SegmentedSlider } from '@/src/components/ui';
+import { PlanAdjustmentModal } from '@/src/components/program/PlanAdjustmentModal';
+import { PlanCalibrationCard } from '@/src/components/program/PlanCalibrationCard';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import {
   getAllWeeklyReviews,
   getCurrentCycle,
+  getLatestAppliedPlanAdjustment,
   getLatestBodyweight,
   getLatestWeeklyReview,
   getNutritionByDateRange,
@@ -32,7 +35,19 @@ import { getBodyweightByDateRange } from '@/src/repositories/analyticsRepository
 import { aggregateFormTrendsByDateRange } from '@/src/repositories/formAnalysisRepository';
 import { getAllExercises, getWorkoutExercises, getWorkoutSets } from '@/src/repositories';
 import { isAIConfigured, requestWeeklyReview } from '@/src/services/aiService';
-import type { NutritionEntry, NutritionTargetHistoryEntry, Profile, WeeklyReview } from '@/src/domain/types';
+import {
+  evaluateNextWeekAdjustment,
+  rollbackPlanAdjustment,
+  type PlanAdjustmentProposal,
+} from '@/src/services/planAdjustment';
+import type {
+  CurrentCycle,
+  NutritionEntry,
+  NutritionTargetHistoryEntry,
+  PlanAdjustmentHistoryEntry,
+  Profile,
+  WeeklyReview,
+} from '@/src/domain/types';
 import { getStatusTagLabel, resolveFullMacroTargets } from '@/src/lib/nutrition';
 import { computeDayTypeCalorieTargets } from '@/src/lib/nutritionDynamicEngine';
 import { computeAdaptiveTdee, type AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
@@ -223,6 +238,14 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const [isApplying, setIsApplying] = useState(false);
   const [isRollingBack, setIsRollingBack] = useState(false);
 
+  // Dynamic next-week plan calibration state
+  const [activeCycle, setActiveCycle] = useState<CurrentCycle | null>(null);
+  const [planProposal, setPlanProposal] = useState<PlanAdjustmentProposal | null>(null);
+  const [latestPlanAdjustment, setLatestPlanAdjustment] =
+    useState<PlanAdjustmentHistoryEntry | null>(null);
+  const [showPlanModal, setShowPlanModal] = useState(false);
+  const [isRollingBackPlan, setIsRollingBackPlan] = useState(false);
+
   const getDefaultPeriod = (): { start: string; end: string } => {
     const now = new Date();
     const startDate = new Date(now);
@@ -262,6 +285,34 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     });
     return () => { mounted = false; };
   }, [db, initialPeriod]);
+
+  const refreshPlanCalibration = useCallback(async () => {
+    if (!db) return;
+    try {
+      const cycle = await getCurrentCycle(db);
+      if (!cycle) {
+        setActiveCycle(null);
+        setPlanProposal(null);
+        setLatestPlanAdjustment(null);
+        return;
+      }
+      setActiveCycle(cycle);
+      const [proposal, latest] = await Promise.all([
+        evaluateNextWeekAdjustment(db, cycle.programId, undefined, {
+          triggerSource: 'weekly_review',
+        }).catch(() => null),
+        getLatestAppliedPlanAdjustment(db, cycle.programId).catch(() => null),
+      ]);
+      setPlanProposal(proposal);
+      setLatestPlanAdjustment(latest);
+    } catch {
+      // Best-effort; never block weekly review
+    }
+  }, [db]);
+
+  useEffect(() => {
+    void refreshPlanCalibration();
+  }, [refreshPlanCalibration, activePeriod.start, activePeriod.end]);
 
   // Load nutrition / training / TDEE / calibration context for the active period
   useEffect(() => {
@@ -709,6 +760,36 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     }
   }, [db, latestCalibrationHistory, t]);
 
+  const handleRollbackPlanAdjustment = useCallback(() => {
+    if (!db || !latestPlanAdjustment || isRollingBackPlan) return;
+    confirmAction(
+      isZh ? '撤销上次计划调整' : 'Undo Last Plan Adjustment',
+      isZh
+        ? `将恢复上次校准前的训练组重量、RPE 或周次结构：\n${latestPlanAdjustment.summaryText}`
+        : `Restore planned sets, RPE, and week structure before the last adjustment:\n${latestPlanAdjustment.summaryText}`,
+      async () => {
+        setIsRollingBackPlan(true);
+        try {
+          await rollbackPlanAdjustment(db, latestPlanAdjustment.id);
+          await refreshPlanCalibration();
+        } catch (err) {
+          showAlert(
+            t('common.error'),
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? '撤销计划调整失败'
+                : 'Failed to undo plan adjustment',
+          );
+        } finally {
+          setIsRollingBackPlan(false);
+        }
+      },
+    );
+  }, [db, latestPlanAdjustment, isRollingBackPlan, isZh, refreshPlanCalibration, t]);
+
+  const showPlanCalibrationCard = Boolean(activeCycle && (planProposal || latestPlanAdjustment));
+
   const currentCalibrationTargets = useMemo(() => {
     const full = resolveFullMacroTargets(profile, latestBodyweightKg);
     return {
@@ -843,6 +924,22 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
               </Card>
             )}
 
+            {/* Standalone dynamic next-week plan calibration when no AI review is displayed yet */}
+            {!review && !isLoading && showPlanCalibrationCard ? (
+              <View style={styles.calibrationWrap}>
+                <PlanCalibrationCard
+                  isZh={isZh}
+                  titleZh="下周计划动态校准"
+                  titleEn="Next-Week Plan Calibration"
+                  proposal={planProposal}
+                  latestApplied={latestPlanAdjustment}
+                  isRollingBack={isRollingBackPlan}
+                  onOpenModal={() => setShowPlanModal(true)}
+                  onRollback={latestPlanAdjustment ? handleRollbackPlanAdjustment : undefined}
+                />
+              </View>
+            ) : null}
+
             {/* Generate & Calendar buttons when not in empty state */}
             {!showEmptyState && !isLoading && (
               <View style={[styles.actionCluster, isWideLayout && styles.ctaStackWide]}>
@@ -951,6 +1048,21 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                       isRollingBack={isRollingBack}
                       onApply={handleApplyCalibration}
                       onRollback={handleRollbackCalibration}
+                    />
+                  </View>
+                ) : null}
+
+                {showPlanCalibrationCard ? (
+                  <View style={styles.calibrationWrap}>
+                    <PlanCalibrationCard
+                      isZh={isZh}
+                      titleZh="下周计划动态校准"
+                      titleEn="Next-Week Plan Calibration"
+                      proposal={planProposal}
+                      latestApplied={latestPlanAdjustment}
+                      isRollingBack={isRollingBackPlan}
+                      onOpenModal={() => setShowPlanModal(true)}
+                      onRollback={latestPlanAdjustment ? handleRollbackPlanAdjustment : undefined}
                     />
                   </View>
                 ) : null}
@@ -1074,6 +1186,23 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
           </View>
         )}
       </ScrollView>
+      <PlanAdjustmentModal
+        visible={showPlanModal && Boolean(activeCycle)}
+        db={db}
+        programId={activeCycle?.programId ?? null}
+        isZh={isZh}
+        initialScope="next_week"
+        triggerSource="weekly_review"
+        initialProposal={planProposal}
+        allowScopeSwitch={true}
+        onClose={() => setShowPlanModal(false)}
+        onApplied={() => {
+          void refreshPlanCalibration();
+        }}
+        onRolledBack={() => {
+          void refreshPlanCalibration();
+        }}
+      />
         </SafeAreaView>
       </ScreenTransition>
     </GeminiBackdrop>
