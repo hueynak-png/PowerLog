@@ -233,15 +233,6 @@ export const NUTRITION_GOAL_COEFFICIENTS: Record<
 export const MIN_FAT_GRAMS_PER_KG = 0.7;
 export const MIN_FAT_CALORIE_RATIO = 0.20;
 
-/* --- fat three-line model constants -------------------------------------- */
-export const DEFAULT_FAT_GRAMS_PER_KG_TRAINING = 0.8;
-export const DEFAULT_FAT_GRAMS_PER_KG_REST = 1.0;
-export const DEFAULT_FAT_GRAMS_PER_KG_HEAVY = 0.75;
-export const SOFT_FAT_CALORIE_CAP_TRAINING = 0.30;
-export const SOFT_FAT_CALORIE_CAP_REST = 0.38;
-export const MIN_CARB_GRAMS_PER_KG_TRAINING = 2.0;
-export const MIN_CARB_GRAMS_PER_KG_REST = 1.5;
-
 export const DEFAULT_WEEKLY_WEIGHT_RATE_PCT: Record<NutritionGoal, number> = {
   cut: -0.5,
   recomp: 0,

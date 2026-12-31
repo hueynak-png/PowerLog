@@ -1,4 +1,3 @@
-import { useFonts } from 'expo-font';
 import Head from 'expo-router/head';
 import { Stack, useRouter } from 'expo-router';
 import type { Href } from 'expo-router';
@@ -6,7 +5,6 @@ import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect } from 'react';
 import { Platform, View } from 'react-native';
-import 'react-native-reanimated';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import { WebAccessGate } from '@/src/features/auth/WebAccessGate';
@@ -44,23 +42,9 @@ type ServiceWorkerLike = {
 SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
-  const [loaded, error] = useFonts({
-    SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
-  });
-
   useEffect(() => {
-    if (error) throw error;
-  }, [error]);
-
-  useEffect(() => {
-    if (loaded) {
-      SplashScreen.hideAsync();
-    }
-  }, [loaded]);
-
-  if (!loaded) {
-    return null;
-  }
+    void SplashScreen.hideAsync();
+  }, []);
 
   return (
     <>

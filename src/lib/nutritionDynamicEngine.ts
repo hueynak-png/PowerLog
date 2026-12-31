@@ -24,7 +24,6 @@ import type {
 export const DEFAULT_TRAINING_BOOST_PCT = 0.10;
 export const MIN_TRAINING_BOOST_PCT = 0.04;
 export const MAX_TRAINING_BOOST_PCT = 0.20;
-export const DEFAULT_HEAVY_BOOST_PCT = 0.14;
 export const ROLLOVER_DAMPING = 0.75;
 export const ROLLOVER_MAX_DAILY_PCT = 0.12;
 export const ROLLOVER_MAX_DAILY_KCAL = 280;

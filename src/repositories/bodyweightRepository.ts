@@ -44,15 +44,6 @@ export const getLatestBodyweight = async (db: SQLiteDatabase): Promise<Bodyweigh
   return row ? toBodyweightEntry(row) : null;
 };
 
-export const getBodyweightHistory = async (db: SQLiteDatabase, limit = 30): Promise<BodyweightEntry[]> => {
-  const rows = await db.getAllAsync<BodyweightEntryRow>(
-    'SELECT * FROM bodyweight_entries ORDER BY date DESC LIMIT ?',
-    [limit],
-  );
-
-  return rows.map(toBodyweightEntry);
-};
-
 export const getBodyweightByDate = async (db: SQLiteDatabase, date: string): Promise<BodyweightEntry | null> => {
   const row = await db.getFirstAsync<BodyweightEntryRow>(
     'SELECT * FROM bodyweight_entries WHERE date = ? LIMIT 1',
@@ -85,8 +76,4 @@ export const updateBodyweightEntry = async (
     next.notes ?? null,
     id,
   ]);
-};
-
-export const deleteBodyweightEntry = async (db: SQLiteDatabase, id: string): Promise<void> => {
-  await db.runAsync('DELETE FROM bodyweight_entries WHERE id = ?', [id]);
 };

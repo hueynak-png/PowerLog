@@ -1,18 +1,3 @@
-import type { Exercise, WorkoutSet } from '@/src/domain/types';
-
-/**
- * `src/domain/types.ts` does not currently export a combined "exercise with
- * sets" interface (there is only the flat `WorkoutExercise` / `WorkoutSet`
- * pair), so the composite shape consumed here is declared locally and kept
- * structurally compatible with the domain types. It is read-only metadata for
- * building rest-timer payloads, never a persisted record.
- */
-export interface WorkoutExerciseWithSets {
-  id: string;
-  exercise: Exercise;
-  sets: WorkoutSet[];
-}
-
 export interface RestTimerReminderMeta {
   title: string;
   body: string;

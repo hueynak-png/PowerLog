@@ -2,10 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 
 import type { RestTimerDurableNamespace } from './durable/restTimerAlarm';
-import { checkAndConsumeAiQuota, getAiTierForEndpoint } from './lib/aiQuota';
 import { jsonResponse } from './lib/webAuth';
-import { authMiddleware } from './middleware/auth';
-import { aiRoutes } from './routes/ai';
 import { webApiRoutes } from './routes/webApi';
 import { handleScheduledPush } from './services/pushScheduler';
 
@@ -14,7 +11,6 @@ export interface Env {
   GEMINI_PRO_MODEL?: string;
   GEMINI_FLASH_MODEL?: string;
   GEMINI_API_BASE_URL?: string;
-  AUTH_TOKEN?: string;
   ENVIRONMENT: string;
   LOCAL_DEV_EMAIL?: string;
   SYNC_DB: D1Database;
@@ -78,33 +74,8 @@ app.use('*', cors({
   ],
 }));
 
-// Auth middleware + quota enforcement & security headers for legacy /ai/* bearer routes
-app.use('/ai/*', authMiddleware);
-app.use('/ai/*', async (c, next) => {
-  const endpoint = new URL(c.req.url).pathname.replace(/^\/ai\//, '').split('/')[0] ?? '';
-  const tier = getAiTierForEndpoint(endpoint);
-  if (tier && c.env.SYNC_DB) {
-    const quotaCheck = await checkAndConsumeAiQuota(c.env, 'bearer-token-client', tier);
-    if (!quotaCheck.allowed) {
-      return jsonResponse(
-        {
-          error: quotaCheck.error,
-          reason: quotaCheck.reason,
-          retryAfterSeconds: quotaCheck.retryAfterSeconds,
-        },
-        429,
-        { 'Retry-After': String(quotaCheck.retryAfterSeconds) },
-      );
-    }
-  }
-
-  await next();
-  c.res.headers.set('Cache-Control', 'no-store');
-  c.res.headers.set('X-Content-Type-Options', 'nosniff');
-});
-
-// Mount AI routes
-app.route('/ai', aiRoutes);
+// Retired legacy /ai/* bearer-token routes; all AI traffic routes through /api/ai/*.
+app.all('/ai/*', () => jsonResponse({ error: 'Not found' }, 404));
 
 // Lightweight CSRF protection for state-changing /api/* requests.
 // Safe (read-only) methods pass through untouched; browser state-changing

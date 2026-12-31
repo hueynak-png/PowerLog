@@ -9,7 +9,6 @@ export const PRO_AI_ENDPOINTS: readonly string[] = [
 ];
 
 export const FLASH_AI_ENDPOINTS: readonly string[] = [
-  'session-summary',
   'workout-suggestion',
   'nutrition-tags',
   'nutrition-parse',

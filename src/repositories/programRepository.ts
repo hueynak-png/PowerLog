@@ -480,25 +480,6 @@ export const getPlannedSets = async (
   return rows.map(toPlannedSet);
 };
 
-export const getPlannedSetsForProgram = async (
-  db: SQLiteDatabase,
-  programId: string,
-  limit?: number,
-): Promise<PlannedSet[]> => {
-  const hasLimit = typeof limit === 'number' && Number.isInteger(limit) && limit > 0;
-  const rows = await db.getAllAsync<PlannedSetRow>(
-    `SELECT ps.* FROM planned_sets ps
-     INNER JOIN planned_exercises pe ON pe.id = ps.planned_exercise_id
-     INNER JOIN program_days pd ON pd.id = pe.program_day_id
-     INNER JOIN program_weeks pw ON pw.id = pd.program_week_id
-     WHERE pw.program_id = ?
-     ORDER BY pw.week_number, pd.day_number, pe.order_index, ps.set_number
-     ${hasLimit ? 'LIMIT ?' : ''}`,
-    hasLimit ? [programId, limit] : [programId],
-  );
-  return rows.map(toPlannedSet);
-};
-
 export interface PlannedSetWithContext {
   set: PlannedSet;
   weekNumber: number;

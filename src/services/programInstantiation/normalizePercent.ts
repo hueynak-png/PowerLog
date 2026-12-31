@@ -24,11 +24,3 @@ export const normalizePercent = (value: number | null | undefined): NormalizeRes
   // Implausible value
   return { ratio: null, skipped: true, reason: `implausible value ${value}` };
 };
-
-export const formatPercentSummary = (
-  total: number,
-  used: number,
-  skipped: number,
-): string => {
-  return `Percent normalization: ${used} used, ${skipped} skipped (of ${total} total)`;
-};

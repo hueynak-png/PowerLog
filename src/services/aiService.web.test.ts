@@ -8,7 +8,6 @@ import {
   requestNutritionParse,
   requestPlanGeneration,
   requestPlanParse,
-  requestSessionSummary,
   requestWeeklyReview,
 } from './aiService';
 
@@ -48,12 +47,7 @@ describe('Web AI service', () => {
 
     await initAI();
 
-    await expect(requestSessionSummary({
-      exercises: [],
-      durationSeconds: 0,
-      totalVolume: 0,
-      completionRate: 0,
-    })).rejects.toThrow(new Error(message));
+    await expect(requestNutritionParse({ text: '2 eggs' })).rejects.toThrow(new Error(message));
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -72,12 +66,9 @@ describe('Web AI service', () => {
 
     await initAI();
 
-    await expect(requestSessionSummary({
-      exercises: [],
-      durationSeconds: 0,
-      totalVolume: 0,
-      completionRate: 0,
-    })).rejects.toThrow(new Error('AI 教练当前请求较多，请在 45 秒后重试。'));
+    await expect(requestNutritionParse({ text: '2 eggs' })).rejects.toThrow(
+      new Error('AI 教练当前请求较多，请在 45 秒后重试。'),
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

@@ -82,43 +82,6 @@ export function checkRpeOvershoot(set: WorkoutSet, exercise?: Exercise): RuleSug
   };
 }
 
-export function checkRpeUndershoot(
-  set: WorkoutSet,
-  context?: RuleEngineContext,
-  exercise?: Exercise,
-): RuleSuggestion | null {
-  if (
-    set.isWarmup ||
-    !set.completed ||
-    !hasRpeData(set) ||
-    context?.currentPhase === 'deload' ||
-    context?.hasPain ||
-    isBackoffOrDeloadSet(set) ||
-    (exercise !== undefined && !isMainLift(exercise))
-  ) {
-    return null;
-  }
-
-  const deviation = set.plannedRpe - set.actualRpe;
-  if (deviation < RPE_UNDERSHOOT_THRESHOLD) {
-    return null;
-  }
-
-  return {
-    type: 'increase_weight',
-    severity: 'info',
-    suggestedAdjustmentPercent: 2.5,
-    message: withExercisePrefix(
-      exercise,
-      i18n.t('guidance.undershotRpe', {
-        setNumber: set.setNumber,
-        deviation: deviation.toFixed(1),
-        defaultValue: `Set ${set.setNumber} undershot planned RPE by ${deviation.toFixed(1)}. Consider a small weight increase.`,
-      }),
-    ),
-  };
-}
-
 export function checkConsecutiveOvershoot(sets: WorkoutSet[], exercise?: Exercise): RuleSuggestion | null {
   const completedSets = sets
     .filter((set) => set.completed && !set.isWarmup)

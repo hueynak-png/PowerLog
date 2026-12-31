@@ -245,48 +245,50 @@ CREATE TABLE IF NOT EXISTS schema_version (
   // v20→v21: adds `plan_adjustment_history` table + index and backfills
   //          `planned_sets.base_target_load` where missing.
 
-  await ensureColumn(db, 'profile', 'last_settings_saved_at', 'ALTER TABLE profile ADD COLUMN last_settings_saved_at TEXT');
-  await ensureColumn(db, 'workout_sessions', 'ai_summary_json', 'ALTER TABLE workout_sessions ADD COLUMN ai_summary_json TEXT');
-  await ensureColumn(db, 'current_cycle', 'current_day', 'ALTER TABLE current_cycle ADD COLUMN current_day INTEGER NOT NULL DEFAULT 1');
-  await ensureColumn(db, 'planned_exercises', 'target_rep_range', 'ALTER TABLE planned_exercises ADD COLUMN target_rep_range TEXT');
-  await ensureColumn(db, 'workout_sets', 'set_label', 'ALTER TABLE workout_sets ADD COLUMN set_label TEXT');
-  await ensureColumn(db, 'workout_sets', 'planned_rep_range', 'ALTER TABLE workout_sets ADD COLUMN planned_rep_range TEXT');
-  await ensureColumn(db, 'workout_sets', 'planned_percent', 'ALTER TABLE workout_sets ADD COLUMN planned_percent REAL');
-  await ensureColumn(db, 'programs', 'template_key', 'ALTER TABLE programs ADD COLUMN template_key TEXT');
-  await ensureColumn(db, 'programs', 'instantiation_strategy', 'ALTER TABLE programs ADD COLUMN instantiation_strategy TEXT');
-  await ensureColumn(db, 'programs', 'requires_instantiation', 'ALTER TABLE programs ADD COLUMN requires_instantiation INTEGER NOT NULL DEFAULT 0');
-  await ensureColumn(db, 'planned_sets', 'base_target_load', 'ALTER TABLE planned_sets ADD COLUMN base_target_load REAL');
-  await ensureColumn(db, 'planned_sets', 'adjustment_factor', 'ALTER TABLE planned_sets ADD COLUMN adjustment_factor REAL');
-  await ensureColumn(db, 'planned_sets', 'adjustment_reason', 'ALTER TABLE planned_sets ADD COLUMN adjustment_reason TEXT');
-  await ensureColumn(db, 'planned_sets', 'adjustment_source', 'ALTER TABLE planned_sets ADD COLUMN adjustment_source TEXT');
-  await ensureColumn(db, 'planned_sets', 'adjustment_created_at', 'ALTER TABLE planned_sets ADD COLUMN adjustment_created_at TEXT');
-  await ensureColumn(db, 'profile', 'protein_target_grams', 'ALTER TABLE profile ADD COLUMN protein_target_grams REAL');
-  await ensureColumn(db, 'profile', 'calorie_target', 'ALTER TABLE profile ADD COLUMN calorie_target INTEGER');
-  await ensureColumn(db, 'nutrition_entries', 'food_items_json', "ALTER TABLE nutrition_entries ADD COLUMN food_items_json TEXT NOT NULL DEFAULT '[]'");
-  await ensureColumn(db, 'nutrition_entries', 'total_calories', 'ALTER TABLE nutrition_entries ADD COLUMN total_calories INTEGER NOT NULL DEFAULT 0');
-  await ensureColumn(db, 'nutrition_entries', 'total_protein', 'ALTER TABLE nutrition_entries ADD COLUMN total_protein REAL NOT NULL DEFAULT 0');
-  await ensureColumn(db, 'nutrition_entries', 'total_carbs', 'ALTER TABLE nutrition_entries ADD COLUMN total_carbs REAL NOT NULL DEFAULT 0');
-  await ensureColumn(db, 'nutrition_entries', 'total_fat', 'ALTER TABLE nutrition_entries ADD COLUMN total_fat REAL NOT NULL DEFAULT 0');
-  await ensureColumn(db, 'nutrition_entries', 'updated_at', 'ALTER TABLE nutrition_entries ADD COLUMN updated_at TEXT');
+  if (fromVersion < CURRENT_SCHEMA_VERSION) {
+    await ensureColumn(db, 'profile', 'last_settings_saved_at', 'ALTER TABLE profile ADD COLUMN last_settings_saved_at TEXT');
+    await ensureColumn(db, 'workout_sessions', 'ai_summary_json', 'ALTER TABLE workout_sessions ADD COLUMN ai_summary_json TEXT');
+    await ensureColumn(db, 'current_cycle', 'current_day', 'ALTER TABLE current_cycle ADD COLUMN current_day INTEGER NOT NULL DEFAULT 1');
+    await ensureColumn(db, 'planned_exercises', 'target_rep_range', 'ALTER TABLE planned_exercises ADD COLUMN target_rep_range TEXT');
+    await ensureColumn(db, 'workout_sets', 'set_label', 'ALTER TABLE workout_sets ADD COLUMN set_label TEXT');
+    await ensureColumn(db, 'workout_sets', 'planned_rep_range', 'ALTER TABLE workout_sets ADD COLUMN planned_rep_range TEXT');
+    await ensureColumn(db, 'workout_sets', 'planned_percent', 'ALTER TABLE workout_sets ADD COLUMN planned_percent REAL');
+    await ensureColumn(db, 'programs', 'template_key', 'ALTER TABLE programs ADD COLUMN template_key TEXT');
+    await ensureColumn(db, 'programs', 'instantiation_strategy', 'ALTER TABLE programs ADD COLUMN instantiation_strategy TEXT');
+    await ensureColumn(db, 'programs', 'requires_instantiation', 'ALTER TABLE programs ADD COLUMN requires_instantiation INTEGER NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'planned_sets', 'base_target_load', 'ALTER TABLE planned_sets ADD COLUMN base_target_load REAL');
+    await ensureColumn(db, 'planned_sets', 'adjustment_factor', 'ALTER TABLE planned_sets ADD COLUMN adjustment_factor REAL');
+    await ensureColumn(db, 'planned_sets', 'adjustment_reason', 'ALTER TABLE planned_sets ADD COLUMN adjustment_reason TEXT');
+    await ensureColumn(db, 'planned_sets', 'adjustment_source', 'ALTER TABLE planned_sets ADD COLUMN adjustment_source TEXT');
+    await ensureColumn(db, 'planned_sets', 'adjustment_created_at', 'ALTER TABLE planned_sets ADD COLUMN adjustment_created_at TEXT');
+    await ensureColumn(db, 'profile', 'protein_target_grams', 'ALTER TABLE profile ADD COLUMN protein_target_grams REAL');
+    await ensureColumn(db, 'profile', 'calorie_target', 'ALTER TABLE profile ADD COLUMN calorie_target INTEGER');
+    await ensureColumn(db, 'nutrition_entries', 'food_items_json', "ALTER TABLE nutrition_entries ADD COLUMN food_items_json TEXT NOT NULL DEFAULT '[]'");
+    await ensureColumn(db, 'nutrition_entries', 'total_calories', 'ALTER TABLE nutrition_entries ADD COLUMN total_calories INTEGER NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'nutrition_entries', 'total_protein', 'ALTER TABLE nutrition_entries ADD COLUMN total_protein REAL NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'nutrition_entries', 'total_carbs', 'ALTER TABLE nutrition_entries ADD COLUMN total_carbs REAL NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'nutrition_entries', 'total_fat', 'ALTER TABLE nutrition_entries ADD COLUMN total_fat REAL NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'nutrition_entries', 'updated_at', 'ALTER TABLE nutrition_entries ADD COLUMN updated_at TEXT');
 
-  // v19→v20: profile nutrition goal / cycling / rollover / TDEE columns.
-  await ensureColumn(db, 'profile', 'nutrition_goal', "ALTER TABLE profile ADD COLUMN nutrition_goal TEXT DEFAULT 'maintain'");
-  await ensureColumn(db, 'profile', 'nutrition_cycling_mode', "ALTER TABLE profile ADD COLUMN nutrition_cycling_mode TEXT DEFAULT 'training_rest'");
-  await ensureColumn(db, 'profile', 'nutrition_rollover_mode', "ALTER TABLE profile ADD COLUMN nutrition_rollover_mode TEXT DEFAULT 'gentle_weekly'");
-  await ensureColumn(db, 'profile', 'fat_target_grams', 'ALTER TABLE profile ADD COLUMN fat_target_grams REAL');
-  await ensureColumn(db, 'profile', 'carb_target_grams', 'ALTER TABLE profile ADD COLUMN carb_target_grams REAL');
-  await ensureColumn(db, 'profile', 'training_day_calorie_boost_pct', 'ALTER TABLE profile ADD COLUMN training_day_calorie_boost_pct REAL DEFAULT 0.1');
-  await ensureColumn(db, 'profile', 'target_weekly_weight_rate_pct', 'ALTER TABLE profile ADD COLUMN target_weekly_weight_rate_pct REAL');
-  await ensureColumn(db, 'profile', 'estimated_tdee', 'ALTER TABLE profile ADD COLUMN estimated_tdee INTEGER');
-  await ensureColumn(db, 'profile', 'tdee_updated_at', 'ALTER TABLE profile ADD COLUMN tdee_updated_at TEXT');
+    // v19→v20: profile nutrition goal / cycling / rollover / TDEE columns.
+    await ensureColumn(db, 'profile', 'nutrition_goal', "ALTER TABLE profile ADD COLUMN nutrition_goal TEXT DEFAULT 'maintain'");
+    await ensureColumn(db, 'profile', 'nutrition_cycling_mode', "ALTER TABLE profile ADD COLUMN nutrition_cycling_mode TEXT DEFAULT 'training_rest'");
+    await ensureColumn(db, 'profile', 'nutrition_rollover_mode', "ALTER TABLE profile ADD COLUMN nutrition_rollover_mode TEXT DEFAULT 'gentle_weekly'");
+    await ensureColumn(db, 'profile', 'fat_target_grams', 'ALTER TABLE profile ADD COLUMN fat_target_grams REAL');
+    await ensureColumn(db, 'profile', 'carb_target_grams', 'ALTER TABLE profile ADD COLUMN carb_target_grams REAL');
+    await ensureColumn(db, 'profile', 'training_day_calorie_boost_pct', 'ALTER TABLE profile ADD COLUMN training_day_calorie_boost_pct REAL DEFAULT 0.1');
+    await ensureColumn(db, 'profile', 'target_weekly_weight_rate_pct', 'ALTER TABLE profile ADD COLUMN target_weekly_weight_rate_pct REAL');
+    await ensureColumn(db, 'profile', 'estimated_tdee', 'ALTER TABLE profile ADD COLUMN estimated_tdee INTEGER');
+    await ensureColumn(db, 'profile', 'tdee_updated_at', 'ALTER TABLE profile ADD COLUMN tdee_updated_at TEXT');
 
-  // v19→v20: nutrition entry day-type / partial-log / resolved-target columns.
-  await ensureColumn(db, 'nutrition_entries', 'day_type_override', 'ALTER TABLE nutrition_entries ADD COLUMN day_type_override TEXT');
-  await ensureColumn(db, 'nutrition_entries', 'is_partial_log', 'ALTER TABLE nutrition_entries ADD COLUMN is_partial_log INTEGER NOT NULL DEFAULT 0');
-  await ensureColumn(db, 'nutrition_entries', 'resolved_calorie_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_calorie_target INTEGER');
-  await ensureColumn(db, 'nutrition_entries', 'resolved_protein_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_protein_target REAL');
-  await ensureColumn(db, 'nutrition_entries', 'resolved_carb_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_carb_target REAL');
-  await ensureColumn(db, 'nutrition_entries', 'resolved_fat_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_fat_target REAL');
+    // v19→v20: nutrition entry day-type / partial-log / resolved-target columns.
+    await ensureColumn(db, 'nutrition_entries', 'day_type_override', 'ALTER TABLE nutrition_entries ADD COLUMN day_type_override TEXT');
+    await ensureColumn(db, 'nutrition_entries', 'is_partial_log', 'ALTER TABLE nutrition_entries ADD COLUMN is_partial_log INTEGER NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'nutrition_entries', 'resolved_calorie_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_calorie_target INTEGER');
+    await ensureColumn(db, 'nutrition_entries', 'resolved_protein_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_protein_target REAL');
+    await ensureColumn(db, 'nutrition_entries', 'resolved_carb_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_carb_target REAL');
+    await ensureColumn(db, 'nutrition_entries', 'resolved_fat_target', 'ALTER TABLE nutrition_entries ADD COLUMN resolved_fat_target REAL');
+  }
 
   // Performance indexes on frequently-queried FK columns
   await db.execAsync(`

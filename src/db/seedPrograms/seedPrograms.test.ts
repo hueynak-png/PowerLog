@@ -21,7 +21,7 @@ import {
 import { instantiateAndActivate } from '@/src/services/programInstantiation';
 
 import { archetypePrograms } from './archetypePrograms';
-import { bradExcelProgram } from './bradExcelProgram';
+import bradExcelProgramJson from './bradExcelProgram.json';
 import {
   normalizeExerciseName,
   seedPrograms,
@@ -29,6 +29,7 @@ import {
 import { findUnresolvedExercises } from './exerciseResolver';
 import type { ProgramSeed } from './types';
 
+const bradExcelProgram = bradExcelProgramJson as ProgramSeed;
 const GENERIC_PROGRAM_SEEDS: ProgramSeed[] = [...archetypePrograms];
 const ALL_SEED_PROGRAMS: ProgramSeed[] = [bradExcelProgram, ...GENERIC_PROGRAM_SEEDS];
 

@@ -6,7 +6,6 @@ import {
   checkMainLiftCompletion,
   checkMissedReps,
   checkRpeOvershoot,
-  checkRpeUndershoot,
   generateSuggestions,
 } from '@/src/lib/localRulesEngine';
 
@@ -69,81 +68,6 @@ describe('checkRpeOvershoot', () => {
     );
 
     expect(suggestion).toMatchObject({ type: 'reduce_weight' });
-    expectMessageIncludesExercise(suggestion, exercise);
-  });
-});
-
-describe('checkRpeUndershoot', () => {
-  it('returns +2.5 for deviation >= 1.0', () => {
-    expect(checkRpeUndershoot(buildSet({ plannedRpe: 8, actualRpe: 7.0 }))).toMatchObject({
-      type: 'increase_weight',
-      severity: 'info',
-      suggestedAdjustmentPercent: 2.5,
-    });
-
-    expect(checkRpeUndershoot(buildSet({ plannedRpe: 8, actualRpe: 6.5 }))).toMatchObject({
-      type: 'increase_weight',
-      severity: 'info',
-      suggestedAdjustmentPercent: 2.5,
-    });
-  });
-
-  it('ignores warmups, incomplete sets, and deviations below 1.0', () => {
-    expect(
-      checkRpeUndershoot(buildSet({ plannedRpe: 8, actualRpe: 6.5, isWarmup: true })),
-    ).toBeNull();
-    expect(
-      checkRpeUndershoot(buildSet({ plannedRpe: 8, actualRpe: 6.5, completed: false })),
-    ).toBeNull();
-    expect(checkRpeUndershoot(buildSet({ plannedRpe: 8, actualRpe: 7.5 }))).toBeNull();
-    expect(checkRpeUndershoot(buildSet({ plannedRpe: 8 }))).toBeNull();
-  });
-
-  it('ignores deload phase and pain context', () => {
-    const set = buildSet({ plannedRpe: 8, actualRpe: 6.5 });
-
-    expect(checkRpeUndershoot(set, { currentPhase: 'deload' })).toBeNull();
-    expect(checkRpeUndershoot(set, { hasPain: true })).toBeNull();
-  });
-
-  it('skips accessory exercises and Back-off/Deload set labels', () => {
-    const mainExercise = buildExercise('competition');
-    const accessoryExercise = buildExercise('accessory');
-
-    expect(
-      checkRpeUndershoot(
-        buildSet({ plannedRpe: 8, actualRpe: 6.5 }),
-        undefined,
-        accessoryExercise,
-      ),
-    ).toBeNull();
-
-    expect(
-      checkRpeUndershoot(
-        buildSet({ plannedRpe: 8, actualRpe: 6.5, setLabel: 'Back-off' }),
-        undefined,
-        mainExercise,
-      ),
-    ).toBeNull();
-
-    expect(
-      checkRpeUndershoot(
-        buildSet({ plannedRpe: 8, actualRpe: 6.5, setLabel: 'Deload' }),
-        undefined,
-        mainExercise,
-      ),
-    ).toBeNull();
-  });
-
-  it('includes the exercise name when exercise is provided', () => {
-    const exercise = buildExercise('competition');
-    const suggestion = checkRpeUndershoot(
-      buildSet({ plannedRpe: 8, actualRpe: 6.5 }),
-      undefined,
-      exercise,
-    );
-
-    expect(suggestion).toMatchObject({ type: 'increase_weight' });
     expectMessageIncludesExercise(suggestion, exercise);
   });
 });

@@ -2,7 +2,7 @@ import type { CyclePhase, ExerciseCategory, ExerciseRole, LiftFamily, Program, P
 import type { PowerLogDatabase } from '@/src/db/types';
 import {
   createPlannedExercise, createPlannedSets, createProgram, createProgramDay, createProgramWeek,
-  getCurrentCycle, getPlannedExercises, getPlannedSets, getProgram, getProgramDays, getProgramWeeks,
+  getPlannedExercises, getPlannedSets, getProgram, getProgramDays, getProgramWeeks,
   getAllExercises, insertCustomExercise,
 } from '@/src/repositories';
 import { findMatchingExercise } from './exerciseMatcher';
@@ -135,5 +135,3 @@ export const verifyImportedPlan = async (db: PowerLogDatabase, programId: string
   }
   return program;
 };
-
-export const activeCycleId = async (db: PowerLogDatabase): Promise<string | null> => (await getCurrentCycle(db))?.id ?? null;

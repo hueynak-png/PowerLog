@@ -20,8 +20,8 @@ const getTestSeedLoader = (): TestSeedLoader | undefined =>
 const loadBradExcelProgram = async (): Promise<ProgramSeed> => {
   const testLoader = getTestSeedLoader();
   if (testLoader) return testLoader().bradExcelProgram;
-  const mod = await import('./bradExcelProgram');
-  return mod.bradExcelProgram;
+  const mod = await import('./bradExcelProgram.json');
+  return ((mod as { default?: unknown }).default ?? mod) as ProgramSeed;
 };
 
 const loadGenericProgramSeeds = async (): Promise<ProgramSeed[]> => {
@@ -248,8 +248,6 @@ const validateProgram = (program: ProgramSeed) => {
     }
   }
 };
-
-export const getProgramSeeds = async (): Promise<ProgramSeed[]> => [await loadBradExcelProgram()];
 
 export const seedPrograms = async (
   db: PowerLogDatabase,

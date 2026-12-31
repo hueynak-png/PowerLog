@@ -22,67 +22,93 @@ import type {
   SanitizedAdjustment,
 } from '../../src/services/programInstantiation/fatigueAdjustment';
 
-const TEST_TOKEN = 'secret-token';
+const DEV_EMAIL = 'hueynak@gmail.com';
 
-const envWithToken = (authToken: string | undefined, extra?: Partial<Env>): Env =>
-  ({ AUTH_TOKEN: authToken, ENVIRONMENT: 'test', ...extra } as unknown as Env);
+const devAiEnv = (extra?: Partial<Env>): Env =>
+  ({
+    ENVIRONMENT: 'development',
+    LOCAL_DEV_EMAIL: DEV_EMAIL,
+    CF_ACCESS_ALLOWED_EMAIL: DEV_EMAIL,
+    ...extra,
+  } as unknown as Env);
 
-const requestAi = async (
-  authorization?: string,
-  authToken?: string,
+const requestApiAi = async (
+  endpoint = 'workout-suggestion',
   body = '{bad-json',
   extraEnv?: Partial<Env>,
+  headers: Record<string, string> = {},
 ): Promise<Response> =>
   app.request(
-    '/ai/session-summary',
+    `http://localhost:8787/api/ai/${endpoint}`,
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(authorization === undefined ? {} : { Authorization: authorization }),
+        ...headers,
       },
       body,
     },
-    envWithToken(authToken, extraEnv),
+    devAiEnv(extraEnv),
   );
 
-describe('authMiddleware, aiHandler, and production CORS hardening', () => {
-  it('returns 503 when AUTH_TOKEN is empty even for an empty bearer token request', async () => {
-    const response = await requestAi('Bearer ', '');
+describe('retired /ai/* bearer mount, /api/ai/* auth, and production CORS hardening', () => {
+  it('returns 404 for retired legacy /ai/* bearer routes and /api/ai/session-summary', async () => {
+    const legacyPost = await app.request(
+      '/ai/parse-plan',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer legacy-token',
+        },
+        body: JSON.stringify({ planText: 'Day 1 Squat 5x5' }),
+      },
+      devAiEnv(),
+    );
+    expect(legacyPost.status).toBe(404);
 
-    expect(response.status).toBe(503);
+    const legacyGet = await app.request('/ai/status', undefined, devAiEnv());
+    expect(legacyGet.status).toBe(404);
+
+    const retiredSessionSummary = await requestApiAi(
+      'session-summary',
+      JSON.stringify({
+        exercises: [],
+        durationSeconds: 1800,
+        totalVolume: 5000,
+        completionRate: 100,
+      }),
+    );
+    expect(retiredSessionSummary.status).toBe(404);
   });
 
-  it('returns 503 when AUTH_TOKEN is undefined', async () => {
-    const response = await requestAi('Bearer ', undefined);
+  it('fails closed on unauthenticated /api/ai/* requests and returns 400 on malformed JSON', async () => {
+    const unauthRes = await app.request(
+      'https://ironbase.rackhex.com/api/ai/workout-suggestion',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+      {
+        ENVIRONMENT: 'production',
+        CF_ACCESS_TEAM_DOMAIN: 'https://example.cloudflareaccess.com',
+        CF_ACCESS_AUD: 'aud-123',
+        CF_ACCESS_ALLOWED_EMAIL: DEV_EMAIL,
+      } as unknown as Env,
+    );
+    expect(unauthRes.status).toBe(401);
 
-    expect(response.status).toBe(503);
-  });
-
-  it('returns 401 when Authorization is missing', async () => {
-    const response = await requestAi(undefined, TEST_TOKEN);
-
-    expect(response.status).toBe(401);
-  });
-
-  it('returns 401 when the bearer token is wrong', async () => {
-    const response = await requestAi('Bearer wrong-token', TEST_TOKEN);
-
-    expect(response.status).toBe(401);
-  });
-
-  it('passes auth on valid token and returns 400 on malformed JSON body instead of 500', async () => {
-    const response = await requestAi(`Bearer ${TEST_TOKEN}`, TEST_TOKEN, '{not-json');
-
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({ error: 'Invalid JSON body' });
+    const malformedRes = await requestApiAi('workout-suggestion', '{not-json');
+    expect(malformedRes.status).toBe(400);
+    await expect(malformedRes.json()).resolves.toEqual({ error: 'Invalid JSON body' });
   });
 
   it('restricts CORS origin reflection in production to ALLOWED_ORIGIN allowlist', async () => {
-    const prodEnv = envWithToken(TEST_TOKEN, {
+    const prodEnv = {
       ENVIRONMENT: 'production',
       ALLOWED_ORIGIN: 'https://ironbase.app',
-    });
+    } as unknown as Env;
 
     const allowed = await app.request(
       '/',
@@ -162,7 +188,7 @@ describe('P1-8 /api/* CSRF protection middleware', () => {
           'Content-Type': 'application/json',
         },
       },
-      envWithToken(TEST_TOKEN),
+      devAiEnv(),
     );
 
     expect(response.status).toBe(403);
@@ -178,10 +204,10 @@ describe('P1-8 /api/* CSRF protection middleware', () => {
           'Content-Type': 'application/json',
         },
       },
-      envWithToken(TEST_TOKEN, {
+      {
         ENVIRONMENT: 'production',
         ALLOWED_ORIGIN: 'https://ironbase.app',
-      }),
+      } as unknown as Env,
     );
 
     expect(response.status).toBe(403);
@@ -196,7 +222,7 @@ describe('P1-8 /api/* CSRF protection middleware', () => {
           'Content-Type': 'text/plain',
         },
       },
-      envWithToken(TEST_TOKEN),
+      devAiEnv(),
     );
 
     expect(response.status).toBe(415);
@@ -213,10 +239,10 @@ describe('P1-8 /api/* CSRF protection middleware', () => {
           'Sec-Fetch-Site': 'same-origin',
         },
       },
-      envWithToken(TEST_TOKEN, {
+      {
         ENVIRONMENT: 'production',
         ALLOWED_ORIGIN: 'https://ironbase.app',
-      }),
+      } as unknown as Env,
     );
 
     expect(response.status).not.toBe(403);
@@ -242,8 +268,8 @@ describe('P0-4 backend security and AI fallback hardening', () => {
     expect(result).toEqual({ authenticated: false, reason: 'not_configured' });
   });
 
-  it('adds Cache-Control: no-store and X-Content-Type-Options: nosniff on legacy /ai/* routes', async () => {
-    const response = await requestAi(`Bearer ${TEST_TOKEN}`, TEST_TOKEN, '{bad-json');
+  it('adds Cache-Control: no-store and X-Content-Type-Options: nosniff on /api/ai/* routes', async () => {
+    const response = await requestApiAi('workout-suggestion', '{}');
     expect(response.status).toBe(400);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
@@ -289,7 +315,7 @@ describe('P0-4 backend security and AI fallback hardening', () => {
     }
   });
 
-  it('streams SSE chunks and final parsed result when ?stream=1 is requested on /ai/*', async () => {
+  it('streams SSE chunks and final parsed result when ?stream=1 is requested on /api/ai/*', async () => {
     const originalFetch = global.fetch;
     const encoder = new TextEncoder();
 
@@ -298,12 +324,12 @@ describe('P0-4 backend security and AI fallback hardening', () => {
         start(controller) {
           controller.enqueue(
             encoder.encode(
-              'data: {"modelVersion":"gemini-stream-test","candidates":[{"content":{"parts":[{"text":"{\\"headline\\":\\"Great"}]}}]}\n\n',
+              'data: {"modelVersion":"gemini-stream-test","candidates":[{"content":{"parts":[{"text":"{\\"suggestion\\":\\"Keep"}]}}]}\n\n',
             ),
           );
           controller.enqueue(
             encoder.encode(
-              'data: {"modelVersion":"gemini-stream-test","candidates":[{"content":{"parts":[{"text":" session\\",\\"highlights\\":[\\"Solid\\"],\\"observations\\":[],\\"nextSessionTip\\":\\"Rest\\"}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":12,"totalTokenCount":22}}\n\n',
+              'data: {"modelVersion":"gemini-stream-test","candidates":[{"content":{"parts":[{"text":" weight\\",\\"adjustedWeight\\":100,\\"adjustedReps\\":5,\\"severity\\":\\"info\\",\\"reasoning\\":\\"Solid\\"}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":12,"totalTokenCount":22}}\n\n',
             ),
           );
           controller.close();
@@ -317,82 +343,69 @@ describe('P0-4 backend security and AI fallback hardening', () => {
 
     try {
       const response = await app.request(
-        '/ai/session-summary?stream=1',
+        'http://localhost:8787/api/ai/workout-suggestion?stream=1',
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Accept: 'text/event-stream',
-            Authorization: `Bearer ${TEST_TOKEN}`,
           },
           body: JSON.stringify({
-            exercises: [],
-            durationSeconds: 1800,
-            totalVolume: 5000,
-            completionRate: 100,
+            exerciseNameEn: 'Back Squat',
+            exerciseNameZh: '深蹲',
+            exerciseRole: 'competition',
+            completedSets: [{ setNumber: 1, weight: 100, reps: 5, rpe: 8 }],
           }),
         },
-        envWithToken(TEST_TOKEN, { GEMINI_API_KEY: 'test-gemini-key' }),
+        devAiEnv({ GEMINI_API_KEY: 'test-gemini-key' }),
       );
 
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toContain('text/event-stream');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
       const text = await response.text();
       expect(text).toContain('event: status');
       expect(text).toContain('event: chunk');
       expect(text).toContain('event: result');
-      expect(text).toContain('Great session');
+      expect(text).toContain('Keep weight');
     } finally {
       global.fetch = originalFetch;
     }
   });
 
   it('rejects oversized planText and unbounded nested rep objects via Zod bounds', async () => {
-    const hugePlanRes = await app.request(
-      '/ai/parse-plan',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${TEST_TOKEN}`,
-        },
-        body: JSON.stringify({ planText: 'x'.repeat(30_005) }),
-      },
-      envWithToken(TEST_TOKEN, { GEMINI_API_KEY: 'test-gemini-key' }),
+    const hugePlanRes = await requestApiAi(
+      'parse-plan',
+      JSON.stringify({ planText: 'x'.repeat(30_005) }),
+      { GEMINI_API_KEY: 'test-gemini-key' },
     );
     expect(hugePlanRes.status).toBe(400);
 
-    const nestedFormRes = await app.request(
-      '/ai/form-analysis',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${TEST_TOKEN}`,
+    const nestedFormRes = await requestApiAi(
+      'form-analysis',
+      JSON.stringify({
+        exercise: { nameEn: 'Squat', nameZh: '深蹲', liftFamily: 'squat' },
+        report: {
+          activeSide: 'left',
+          durationMs: 1000,
+          fps: 30,
+          repCount: 1,
+          velocityLossPct: 10,
+          suggestedRpe: 8,
+          firstRepMcvMs: 0.6,
+          lastRepMcvMs: 0.54,
+          depthPassRate: 1,
+          avgTorsoLeanDeg: 20,
+          maxBarDriftNorm: 0.05,
+          flagSummary: {},
+          avgConfidence: 0.9,
+          calibrated: true,
+          reps: [{ nested: { deep: 'bad' } }],
+          warnings: [],
         },
-        body: JSON.stringify({
-          exercise: { nameEn: 'Squat', nameZh: '深蹲', liftFamily: 'squat' },
-          report: {
-            activeSide: 'left',
-            durationMs: 1000,
-            fps: 30,
-            repCount: 1,
-            velocityLossPct: 10,
-            suggestedRpe: 8,
-            firstRepMcvMs: 0.6,
-            lastRepMcvMs: 0.54,
-            depthPassRate: 1,
-            avgTorsoLeanDeg: 20,
-            maxBarDriftNorm: 0.05,
-            flagSummary: {},
-            avgConfidence: 0.9,
-            calibrated: true,
-            reps: [{ nested: { deep: 'bad' } }],
-            warnings: [],
-          },
-        }),
-      },
-      envWithToken(TEST_TOKEN, { GEMINI_API_KEY: 'test-gemini-key' }),
+      }),
+      { GEMINI_API_KEY: 'test-gemini-key' },
     );
     expect(nestedFormRes.status).toBe(400);
   });

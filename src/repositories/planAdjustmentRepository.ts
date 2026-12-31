@@ -189,7 +189,3 @@ export const markPlanAdjustmentRolledBack = async (
     [rolledBackAt ?? new Date().toISOString(), id],
   );
 };
-
-export const deletePlanAdjustmentHistory = async (db: SQLiteDatabase, id: string): Promise<void> => {
-  await db.runAsync('DELETE FROM plan_adjustment_history WHERE id = ?', [id]);
-};

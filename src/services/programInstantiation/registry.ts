@@ -19,7 +19,3 @@ export const resolveStrategy = (templateKey: string): ProgramInstantiationStrate
   }
   return null;
 };
-
-export const getStrategy = (key: string): ProgramInstantiationStrategy | undefined => {
-  return strategies.get(key);
-};

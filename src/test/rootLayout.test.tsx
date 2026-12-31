@@ -6,7 +6,6 @@ const mockInitializeApp = jest.fn();
 const mockInitAI = jest.fn();
 const mockInitializeAutoSync = jest.fn(() => jest.fn());
 
-jest.mock('expo-font', () => ({ useFonts: jest.fn(() => [true, null]) }));
 jest.mock('expo-splash-screen', () => ({ preventAutoHideAsync: jest.fn(), hideAsync: jest.fn() }));
 jest.mock('expo-status-bar', () => ({ StatusBar: () => null }));
 jest.mock('expo-router', () => {
@@ -16,7 +15,6 @@ jest.mock('expo-router', () => {
   return { ErrorBoundary: () => null, Stack };
 });
 jest.mock('expo-router/head', () => ({ __esModule: true, default: ({ children }: PropsWithChildren) => children ?? null }));
-jest.mock('react-native-reanimated', () => ({}));
 jest.mock('@/components/useColorScheme', () => ({ useColorScheme: () => 'dark' }));
 jest.mock('@/src/components/ui/OnboardingGuideModal', () => ({ OnboardingGuideModal: () => null }));
 jest.mock('@/src/components/ui/PwaUpdateBanner', () => ({ PwaUpdateBanner: () => null }));

@@ -4,8 +4,6 @@ import calculateE1rm, {
   calculateE1rmBrzycki,
   calculateE1rmEpley,
   calculateE1rmRpe,
-  calculateE1rmRts,
-  getDefaultPlateIncrement,
   getRtsPercent,
   isReliableE1rmSet,
   roundToPlateIncrement,
@@ -71,8 +69,8 @@ describe('e1rm', () => {
     expect(getRtsPercent(11, 5.5)).toBeNull();
   });
 
-  it('falls back to Epley with RIR for calculateE1rmRts beyond 10 reps', () => {
-    expect(calculateE1rmRts(100, 11, 8)).toBeCloseTo(143.33, 2);
+  it('falls back to Epley with RIR for calculateE1rmRpe beyond 10 reps', () => {
+    expect(calculateE1rmRpe(100, 11, 8)).toBeCloseTo(143.33, 2);
   });
 
   it('identifies reliable e1RM sets', () => {
@@ -90,11 +88,5 @@ describe('e1rm', () => {
     expect(roundToPlateIncrement(101.2)).toBeCloseTo(100, 5);
     expect(roundToPlateIncrement(102.4, 2.5)).toBeCloseTo(102.5, 5);
     expect(roundToPlateIncrement(101.3, 1.25)).toBeCloseTo(101.25, 5);
-  });
-
-  it('returns the default plate increment', () => {
-    expect(getDefaultPlateIncrement()).toBe(2.5);
-    expect(getDefaultPlateIncrement('bench', 1.25)).toBe(1.25);
-    expect(getDefaultPlateIncrement('squat', 0)).toBe(2.5);
   });
 });

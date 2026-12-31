@@ -1,6 +1,4 @@
-import type { ProgramSeed } from './types';
-
-export const bradExcelProgram: ProgramSeed = {
+{
   "id": "seed-program-brad-full-cycle",
   "name": "Adam Powerlifting",
   "type": "powerbuilding",
@@ -15990,4 +15988,4 @@ export const bradExcelProgram: ProgramSeed = {
       ]
     }
   ]
-};
+}

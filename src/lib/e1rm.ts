@@ -109,21 +109,6 @@ export const calculateE1rmRpe = (weight: number, reps: number, rpe: number | nul
   return calculateEpleyWithRir(weight, reps, rir);
 };
 
-export const calculateE1rmRts = (weight: number, reps: number, rpe: number): number => {
-  if (!isValidWeight(weight) || !isValidReps(reps)) {
-    return 0;
-  }
-
-  const pct = getRtsPercent(reps, rpe);
-
-  if (pct != null && pct > 0) {
-    return weight / pct;
-  }
-
-  const rir = Math.max(0, 10 - rpe);
-  return calculateEpleyWithRir(weight, reps, rir);
-};
-
 export const isReliableE1rmSet = (reps: number, rpe?: number | null): boolean => {
   if (!(Number.isFinite(reps) && reps >= 1 && reps <= 6)) {
     return false;
@@ -137,7 +122,6 @@ export const isReliableE1rmSet = (reps: number, rpe?: number | null): boolean =>
 };
 
 export const STANDARD_BARBELL_INCREMENT = 2.5;
-export const UPPER_PRESS_FINE_INCREMENT = 1.25;
 
 export const roundToPlateIncrement = (
   weightKg: number,
@@ -152,21 +136,6 @@ export const roundToPlateIncrement = (
   }
 
   return Math.round(weightKg / incrementKg) * incrementKg;
-};
-
-export const getDefaultPlateIncrement = (
-  _liftFamily?: string,
-  preferredIncrementKg?: number,
-): number => {
-  if (
-    typeof preferredIncrementKg === 'number' &&
-    Number.isFinite(preferredIncrementKg) &&
-    preferredIncrementKg > 0
-  ) {
-    return preferredIncrementKg;
-  }
-
-  return STANDARD_BARBELL_INCREMENT;
 };
 
 export default function calculateE1rm(weight: number, reps: number): number {

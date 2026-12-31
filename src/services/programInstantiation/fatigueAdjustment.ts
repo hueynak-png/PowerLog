@@ -12,16 +12,6 @@ export interface AiAdjustmentPatch {
   reason: string;
 }
 
-export interface AiAdjustmentResponse {
-  adjustments: AiAdjustmentPatch[];
-  summary: {
-    overallReadiness: 'normal' | 'fatigued' | 'fresh';
-    mainReason: string;
-    setsAdjusted: number;
-    averageAdjustment: number;
-  };
-}
-
 interface AdjustmentContext {
   weekPhase: string;
   exerciseRole: string;

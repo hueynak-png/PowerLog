@@ -4,7 +4,6 @@ import { z } from 'zod';
 import type { Env } from '../index';
 import { AIValidationError, createAIHandler } from '../lib/aiHandler';
 import { buildDailyStrengthAnalysisPrompt } from '../prompts/dailyStrengthAnalysis';
-import { buildSessionSummaryPrompt } from '../prompts/sessionSummary';
 import { buildWorkoutSuggestionPrompt, buildNutritionTagsPrompt } from '../prompts/workoutSuggestion';
 import { buildNutritionParsePrompt } from '../prompts/nutritionParse';
 import { buildNutritionCoachPrompt } from '../prompts/nutritionCoach';
@@ -56,26 +55,6 @@ const createPlanProProvider = (apiKey: string, env: Env) =>
 export const aiRoutes = new Hono<{ Bindings: Env }>();
 
 // --- Schemas ---
-
-const sessionSummarySchema = z.object({
-  exercises: z.array(z.object({
-    nameEn: z.string().max(120),
-    nameZh: z.string().max(120),
-    role: z.string().max(40),
-    sets: z.array(z.object({
-      plannedWeight: z.number().optional(),
-      actualWeight: z.number().optional(),
-      plannedReps: z.number().optional(),
-      actualReps: z.number().optional(),
-      plannedRpe: z.number().optional(),
-      actualRpe: z.number().optional(),
-      completed: z.boolean(),
-    })).max(50),
-  })).max(50),
-  durationSeconds: z.number(),
-  totalVolume: z.number(),
-  completionRate: z.number(),
-});
 
 const dailyStrengthAnalysisSchema = z.object({
   session: z.object({
@@ -796,20 +775,6 @@ const buildNutritionCoachMessages = (
 };
 
 // --- Routes ---
-
-/**
- * POST /ai/session-summary
- * Generate AI summary for a completed workout session.
- * Provider: Google AI Studio (Gemini Flash)
- * @deprecated Legacy compatibility endpoint; active clients use /daily-strength-analysis.
- */
-aiRoutes.post('/session-summary', createAIHandler({
-  schema: sessionSummarySchema,
-  createProvider: createFlashProvider,
-  buildPrompt: buildSessionSummaryPrompt,
-  chatOptions: { temperature: 0.5, maxTokens: 4096 },
-  envKey: 'GEMINI_API_KEY',
-}));
 
 /**
  * POST /ai/fatigue-adjustment

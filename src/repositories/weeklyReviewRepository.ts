@@ -34,14 +34,6 @@ export const getLatestWeeklyReview = async (db: SQLiteDatabase): Promise<WeeklyR
   return row ? toWeeklyReview(row) : null;
 };
 
-export const getWeeklyReviewById = async (db: SQLiteDatabase, id: string): Promise<WeeklyReview | null> => {
-  const row = await db.getFirstAsync<WeeklyReviewRow>(
-    'SELECT * FROM weekly_reviews WHERE id = ? LIMIT 1',
-    [id],
-  );
-  return row ? toWeeklyReview(row) : null;
-};
-
 export const saveWeeklyReview = async (
   db: SQLiteDatabase,
   review: Omit<WeeklyReview, 'id' | 'generatedAt'>,

@@ -256,18 +256,6 @@ export const getFormAnalysesByDateRange = async (
   return rows.map(toSetFormAnalysisRecord);
 };
 
-export const getRecentFormAnalyses = async (
-  db: PowerLogDatabase,
-  limit = 20,
-): Promise<SetFormAnalysisRecord[]> => {
-  const rows = await db.getAllAsync<SetFormAnalysisRow>(
-    'SELECT * FROM set_form_analyses ORDER BY analyzed_at DESC LIMIT ?',
-    [limit],
-  );
-
-  return rows.map(toSetFormAnalysisRecord);
-};
-
 export const deleteFormAnalysis = async (db: PowerLogDatabase, id: string): Promise<void> => {
   await db.runAsync('DELETE FROM set_form_analyses WHERE id = ?', [id]);
 };

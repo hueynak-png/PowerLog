@@ -160,12 +160,6 @@ let config: AIConfig = Platform.OS === 'web'
   ? { baseUrl: WEB_AI_BASE_URL, authToken: '' }
   : { baseUrl: '', authToken: '' };
 
-const persist = async (cfg: AIConfig) => {
-  try {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
-  } catch { /* ignore */ }
-};
-
 export const initAI = async () => {
   if (Platform.OS === 'web') {
     config = { baseUrl: WEB_AI_BASE_URL, authToken: '' };
@@ -181,78 +175,10 @@ export const initAI = async () => {
   } catch { /* ignore */ }
 };
 
-export const configureAI = (baseUrl: string, authToken: string) => {
-  if (Platform.OS === 'web') {
-    config = { baseUrl: WEB_AI_BASE_URL, authToken: '' };
-    return;
-  }
-
-  config = { baseUrl: normalizeAIBaseUrl(baseUrl), authToken: authToken.trim() };
-  persist(config);
-};
-
 export const getAIConfig = (): AIConfig => config;
 
 export const isAIConfigured = (): boolean =>
   Platform.OS === 'web' || (config.baseUrl.length > 0 && config.authToken.length > 0);
-
-export interface AIConnectionTestResult {
-  baseUrl: string;
-  healthStatus: number;
-  parseStatus: number;
-  parseBody: string;
-}
-
-export const testAIConnection = async (
-  baseUrl: string,
-  authToken: string,
-): Promise<AIConnectionTestResult> => {
-  if (Platform.OS === 'web') {
-    return {
-      baseUrl: WEB_AI_BASE_URL,
-      healthStatus: 200,
-      parseStatus: 200,
-      parseBody: 'Built-in AI service',
-    };
-  }
-
-  const normalizedBaseUrl = normalizeAIBaseUrl(baseUrl);
-  const health = await rawAIRequest('GET', normalizedBaseUrl, undefined, undefined, 15000);
-  const parse = await rawAIRequest(
-    'POST',
-    `${normalizedBaseUrl}/ai/parse-plan`,
-    authToken.trim(),
-    JSON.stringify({ planText: 'Week 1 Day 1: Squat 3x5, Bench 3x5' }),
-    30000,
-  );
-
-  return {
-    baseUrl: normalizedBaseUrl,
-    healthStatus: health.status,
-    parseStatus: parse.status,
-    parseBody: parse.body.slice(0, 500),
-  };
-};
-
-const rawAIRequest = (
-  method: 'GET' | 'POST',
-  url: string,
-  authToken?: string,
-  body?: string,
-  timeoutMs = 30000,
-): Promise<{ status: number; body: string }> => {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open(method, url, true);
-    if (body) xhr.setRequestHeader('Content-Type', 'application/json');
-    if (authToken) xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
-    xhr.timeout = timeoutMs;
-    xhr.onload = () => resolve({ status: xhr.status, body: xhr.responseText ?? '' });
-    xhr.onerror = () => reject(new Error(`XHR network error for ${url}`));
-    xhr.ontimeout = () => reject(new Error(`XHR timeout for ${url}`));
-    xhr.send(body);
-  });
-};
 
 export interface AIStreamProgress {
   chars: number;
@@ -681,17 +607,6 @@ export interface RecentNutritionSummary {
 
 export type RecentNutrition = RecentNutritionSummary;
 
-export interface SessionSummaryResponse {
-  success: boolean;
-  data: {
-    summary: string;
-    highlights: string[];
-    concerns: string[];
-    suggestions: string[];
-    overallRating: 'excellent' | 'good' | 'fair' | 'poor';
-  };
-}
-
 type DailyStrengthAnalysisDataV2OrLegacy =
   | NormalizedDailyAnalysisV2
   | NormalizedDailyAnalysisLegacy;
@@ -699,17 +614,6 @@ type DailyStrengthAnalysisDataV2OrLegacy =
 export interface DailyStrengthAnalysisResponse {
   success: boolean;
   data: NormalizedDailyAnalysis | DailyStrengthAnalysisDataV2OrLegacy;
-}
-
-export interface WorkoutSuggestionResponse {
-  success: boolean;
-  data: {
-    suggestion: string;
-    adjustedWeight: number | null;
-    adjustedReps: number | null;
-    severity: 'info' | 'warning' | 'alert';
-    reasoning: string;
-  };
 }
 
 export interface NutritionTagsResponse {
@@ -803,56 +707,9 @@ export interface WeeklyReviewResponse {
 
 // --- Response Cache ---
 
-const summaryCache = new Map<string, SessionSummaryResponse>();
-
 const NUTRITION_COACH_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 // --- API Functions ---
-
-/**
- * Generate AI summary for a completed workout session.
- * Results are cached in-memory by sessionId to avoid redundant API calls.
- * @deprecated Kept for backward compatibility. Prefer the v2 daily strength analysis flow.
- */
-export const requestSessionSummary = async (
-  data: {
-    exercises: Array<{
-      nameEn: string;
-      nameZh: string;
-      role: string;
-      sets: Array<{
-        plannedWeight?: number;
-        actualWeight?: number;
-        plannedReps?: number;
-        actualReps?: number;
-        plannedRpe?: number;
-        actualRpe?: number;
-        completed: boolean;
-      }>;
-    }>;
-    durationSeconds: number;
-    totalVolume: number;
-    completionRate: number;
-  },
-  sessionId?: string,
-): Promise<SessionSummaryResponse> => {
-  if (sessionId) {
-    if (summaryCache.has(sessionId)) {
-      return summaryCache.get(sessionId)!;
-    }
-    const persisted = getCachedAiResponse<SessionSummaryResponse>(`session-summary:${sessionId}`);
-    if (persisted) {
-      summaryCache.set(sessionId, persisted);
-      return persisted;
-    }
-  }
-  const result = await aiRequest<SessionSummaryResponse>('/session-summary', data, { timeout: 60_000 });
-  if (sessionId) {
-    summaryCache.set(sessionId, result);
-    setCachedAiResponse(`session-summary:${sessionId}`, result);
-  }
-  return result;
-};
 
 export interface DailyStrengthAnalysisRequest {
   session: {
@@ -947,26 +804,6 @@ export const requestDailyStrengthAnalysis = async (
   setCachedAiResponse(cacheKey, result);
   return result;
 };
-
-/**
- * Get AI suggestion for next set during workout.
- */
-export const requestWorkoutSuggestion = (data: {
-  exerciseNameEn: string;
-  exerciseNameZh: string;
-  exerciseRole: string;
-  completedSets: Array<{
-    setNumber: number;
-    weight: number;
-    reps: number;
-    rpe: number;
-  }>;
-  plannedWeight?: number;
-  plannedReps?: number;
-  plannedRpe?: number;
-  currentPhase?: string;
-}): Promise<WorkoutSuggestionResponse> =>
-  aiRequest('/workout-suggestion', data, { timeout: 15000 });
 
 /**
  * Generate AI tags for a nutrition entry.

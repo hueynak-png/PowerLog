@@ -57,29 +57,8 @@ export const getExerciseById = async (db: SQLiteDatabase, id: string): Promise<E
   return row ? toExercise(row) : null;
 };
 
-export const getExercisesByFamily = async (db: SQLiteDatabase, family: LiftFamily): Promise<Exercise[]> => {
-  const rows = await db.getAllAsync<ExerciseRow>(
-    'SELECT * FROM exercises WHERE lift_family = ? ORDER BY name_en ASC',
-    [family],
-  );
-
-  return rows.map(toExercise);
-};
-
 export const getExercisesByRole = async (db: SQLiteDatabase, role: ExerciseRole): Promise<Exercise[]> => {
   const rows = await db.getAllAsync<ExerciseRow>('SELECT * FROM exercises WHERE role = ? ORDER BY name_en ASC', [role]);
-
-  return rows.map(toExercise);
-};
-
-export const getMainLifts = async (db: SQLiteDatabase): Promise<Exercise[]> => getExercisesByRole(db, 'competition');
-
-export const searchExercises = async (db: SQLiteDatabase, query: string): Promise<Exercise[]> => {
-  const searchTerm = `%${query.trim()}%`;
-  const rows = await db.getAllAsync<ExerciseRow>(
-    'SELECT * FROM exercises WHERE name_en LIKE ? OR name_zh LIKE ? ORDER BY name_en ASC',
-    [searchTerm, searchTerm],
-  );
 
   return rows.map(toExercise);
 };

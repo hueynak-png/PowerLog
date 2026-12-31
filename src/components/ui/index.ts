@@ -4,7 +4,6 @@ export { MetricCard } from './MetricCard';
 export { SectionHeader } from './SectionHeader';
 export { TextField } from './TextField';
 export { NumberField } from './NumberField';
-export { GlassView } from './GlassView';
 export { GlassTabBar } from './GlassTabBar';
 export { NavIcon } from './NavIcons';
 export type { NavIconName, NavIconProps } from './NavIcons';
