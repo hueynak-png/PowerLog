@@ -12,7 +12,7 @@ import {
   View,
   type ViewStyle,
 } from 'react-native';
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle } from 'react-native-svg';
 
@@ -31,22 +31,28 @@ import { ExerciseCard, type ExerciseCardMenuAction } from '@/src/components/work
 import { RpeSelector } from '@/src/components/workout/RpeSelector';
 import { SetInput, type SetInputPendingUpdates } from '@/src/components/workout/SetInput';
 import { TimerPill } from '@/src/components/workout/TimerPill';
-import type { CyclePhase, WorkoutSet } from '@/src/domain/types';
+import type { CyclePhase, Exercise, SetFormAnalysisRecord, WorkoutSet } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { getExerciseRoleLabel, getPhaseLabel } from '@/src/lib/domainLabels';
+import {
+  computeDoubleProgression,
+  type DoubleProgressionExposure,
+  type DoubleProgressionRecommendation,
+} from '@/src/lib/doubleProgression';
 import { calculateE1rmBrzycki, calculateE1rmRpe, isReliableE1rmSet } from '@/src/lib/e1rm';
 import { computeNextSetSuggestedWeight } from '@/src/lib/exerciseProgression';
 import { triggerHapticImpact, triggerHapticSelection, triggerHapticSuccess } from '@/src/lib/haptics';
 import { buildRestReminderPayload, type RestTimerReminderMeta } from '@/src/lib/restReminderPayload';
-import { getSetLoadGuidance } from '@/src/lib/setGuidance';
+import { buildSetPerformanceEvidence, getSetLoadGuidance } from '@/src/lib/setGuidance';
 import { getScopedLocalStorageItem, setScopedLocalStorageItem } from '@/src/lib/storageNamespace';
 import { calculateCompletionRate, calculateTotalVolume } from '@/src/lib/volume';
 import { generateWarmupRamp } from '@/src/lib/warmupGenerator';
 import {
   getCurrentCycle,
   getExerciseBestBeforeSession,
+  getFormAnalysesForSession,
   updateWorkoutExercise,
   updateWorkoutSession,
   type ExerciseBestStats,
@@ -143,6 +149,67 @@ export const resolveSetEquipmentMode = (
   return { equipment: 'barbell', weightStep: 2.5 };
 };
 
+const BIG_THREE_FAMILIES = new Set(['squat', 'bench', 'deadlift']);
+
+export const isDoubleProgressionCandidate = (
+  exercise: Pick<Exercise, 'role' | 'liftFamily'>,
+  sets?: readonly WorkoutSet[],
+): boolean => {
+  if (exercise.role === 'accessory') return true;
+  const family = (exercise.liftFamily ?? '').toLowerCase();
+  if (!BIG_THREE_FAMILIES.has(family)) return true;
+  if (exercise.role !== 'competition') {
+    return Boolean(
+      sets?.some(
+        (s) => !s.isWarmup && (Boolean(s.plannedRepRange) || s.plannedPercent == null),
+      ),
+    );
+  }
+  return false;
+};
+
+const formatCompactKg = (weight: number): string =>
+  Number.isInteger(weight) ? String(weight) : String(Math.round(weight * 10) / 10);
+
+export const formatDoubleProgressionCue = (
+  recommendation: DoubleProgressionRecommendation | null | undefined,
+  isZh: boolean,
+): string | null => {
+  if (!recommendation || recommendation.recommendedWeight == null) return null;
+  const kg = formatCompactKg(recommendation.recommendedWeight);
+  switch (recommendation.action) {
+    case 'add_load':
+      return isZh
+        ? `双进阶 · 上次打满 ${recommendation.targetRepMax} 次 → 今日建议 ${kg} kg × ${recommendation.recommendedReps} 次`
+        : `Double Prog · Hit ${recommendation.targetRepMax} reps → ${kg} kg × ${recommendation.recommendedReps} today`;
+    case 'add_reps':
+      return isZh
+        ? `双进阶 · 维持 ${kg} kg → 今日推进至 ${recommendation.recommendedReps}/${recommendation.targetRepMax} 次`
+        : `Double Prog · Hold ${kg} kg → push to ${recommendation.recommendedReps}/${recommendation.targetRepMax} reps`;
+    case 'reduce_load':
+      return isZh
+        ? `双进阶 · 建议回调至 ${kg} kg × ${recommendation.recommendedReps} 次稳住质量`
+        : `Double Prog · Step back to ${kg} kg × ${recommendation.recommendedReps} for quality`;
+    case 'hold':
+    default:
+      return null;
+  }
+};
+
+interface HistoricalSetExposureRow {
+  exercise_id: string;
+  session_id: string;
+  date: string;
+  exercise_notes: string | null;
+  actual_weight: number | null;
+  actual_reps: number | null;
+  actual_rpe: number | null;
+  planned_reps: number | null;
+  planned_rep_range: string | null;
+  completed: number;
+  is_warmup: number;
+}
+
 const formatClock = (totalSeconds: number): string => {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const minutes = Math.floor(safe / 60);
@@ -206,6 +273,10 @@ export function WorkoutRecordingScreen() {
   const [isCompleting, setIsCompleting] = useState(false);
   const [currentPhase, setCurrentPhase] = useState<CyclePhase | undefined>(undefined);
   const [painExerciseIds, setPainExerciseIds] = useState<Record<string, boolean>>({});
+  const [sessionFormAnalyses, setSessionFormAnalyses] = useState<SetFormAnalysisRecord[]>([]);
+  const [doubleProgExposuresByExId, setDoubleProgExposuresByExId] = useState<
+    Record<string, DoubleProgressionExposure[]>
+  >({});
   const [prBannerText, setPrBannerText] = useState<string | null>(null);
   const priorBestMapRef = useRef<Record<string, ExerciseBestStats>>({});
   const prTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -289,6 +360,48 @@ export function WorkoutRecordingScreen() {
       cancelled = true;
     };
   }, [db]);
+
+  // Refresh linked VBT Form Check analyses whenever active workout screen gains focus
+  useFocusEffect(
+    useCallback(() => {
+      if (!db || !session?.id) {
+        setSessionFormAnalyses([]);
+        return undefined;
+      }
+      let cancelled = false;
+      getFormAnalysesForSession(db, session.id)
+        .then((records) => {
+          if (!cancelled) {
+            setSessionFormAnalyses(Array.isArray(records) ? records : []);
+          }
+        })
+        .catch(() => undefined);
+      return () => {
+        cancelled = true;
+      };
+    }, [db, session?.id]),
+  );
+
+  const formAnalysisBySetId = useMemo(() => {
+    const map = new Map<string, SetFormAnalysisRecord>();
+    for (const record of sessionFormAnalyses) {
+      if (record.workoutSetId) {
+        map.set(record.workoutSetId, record);
+      }
+    }
+    return map;
+  }, [sessionFormAnalyses]);
+
+  const formAnalysesByExerciseId = useMemo(() => {
+    const map = new Map<string, SetFormAnalysisRecord[]>();
+    for (const record of sessionFormAnalyses) {
+      if (!record.exerciseId) continue;
+      const list = map.get(record.exerciseId) ?? [];
+      list.push(record);
+      map.set(record.exerciseId, list);
+    }
+    return map;
+  }, [sessionFormAnalyses]);
 
   // Initialize per-exercise pain flag state from persisted notes
   useEffect(() => {
@@ -879,6 +992,75 @@ export function WorkoutRecordingScreen() {
         }
       })
       .catch(() => undefined);
+
+    const placeholders = ids.map(() => '?').join(', ');
+    void db
+      .getAllAsync<HistoricalSetExposureRow>(
+        `SELECT
+           we.exercise_id AS exercise_id,
+           s.id AS session_id,
+           s.date AS date,
+           we.notes AS exercise_notes,
+           ws.actual_weight AS actual_weight,
+           ws.actual_reps AS actual_reps,
+           ws.actual_rpe AS actual_rpe,
+           ws.planned_reps AS planned_reps,
+           ws.planned_rep_range AS planned_rep_range,
+           ws.completed AS completed,
+           ws.is_warmup AS is_warmup
+         FROM workout_sets ws
+         INNER JOIN workout_exercises we ON we.id = ws.workout_exercise_id
+         INNER JOIN workout_sessions s ON s.id = we.workout_session_id
+         WHERE we.exercise_id IN (${placeholders})
+           AND s.id <> ?
+           AND s.ended_at IS NOT NULL
+           AND ws.completed = 1
+           AND ws.is_warmup = 0
+         ORDER BY s.date DESC, s.started_at DESC, ws.set_number ASC`,
+        [...ids, session.id],
+      )
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const groupedSessionsByEx = new Map<
+          string,
+          Map<string, { date: string; hasPain: boolean; sets: DoubleProgressionExposure['sets'][number][] }>
+        >();
+
+        for (const row of rows) {
+          let exSessions = groupedSessionsByEx.get(row.exercise_id);
+          if (!exSessions) {
+            exSessions = new Map();
+            groupedSessionsByEx.set(row.exercise_id, exSessions);
+          }
+          let bucket = exSessions.get(row.session_id);
+          if (!bucket) {
+            if (exSessions.size >= 3) continue;
+            bucket = {
+              date: row.date,
+              hasPain: Boolean(row.exercise_notes?.includes('[PAIN]')),
+              sets: [],
+            };
+            exSessions.set(row.session_id, bucket);
+          }
+          bucket.sets.push({
+            actualWeight: row.actual_weight,
+            actualReps: row.actual_reps,
+            actualRpe: row.actual_rpe,
+            plannedReps: row.planned_reps,
+            plannedRepRange: row.planned_rep_range,
+            completed: Boolean(row.completed),
+            isWarmup: Boolean(row.is_warmup),
+          });
+        }
+
+        const nextMap: Record<string, DoubleProgressionExposure[]> = {};
+        groupedSessionsByEx.forEach((sessionBuckets, exId) => {
+          nextMap[exId] = Array.from(sessionBuckets.values());
+        });
+        setDoubleProgExposuresByExId(nextMap);
+      })
+      .catch(() => undefined);
+
     return () => {
       cancelled = true;
     };
@@ -1325,12 +1507,33 @@ export function WorkoutRecordingScreen() {
               const completed = completedSets.length;
               const rpeRequired = isMainLiftRole(workoutExercise.exercise.role);
               const hasPain = Boolean(painExerciseIds[workoutExercise.id]);
+
+              // Resolve latest linked VBT / technique analysis for this exercise's completed working sets
+              let latestLinkedAnalysis: SetFormAnalysisRecord | null = null;
+              for (let sIdx = workoutExercise.sets.length - 1; sIdx >= 0; sIdx -= 1) {
+                const candidateSet = workoutExercise.sets[sIdx];
+                if (!candidateSet || !candidateSet.completed || candidateSet.isWarmup) continue;
+                const matched = formAnalysisBySetId.get(candidateSet.id);
+                if (matched) {
+                  latestLinkedAnalysis = matched;
+                  break;
+                }
+              }
+              if (!latestLinkedAnalysis) {
+                const byEx = formAnalysesByExerciseId.get(workoutExercise.exerciseId);
+                if (byEx && byEx.length > 0) {
+                  latestLinkedAnalysis = byEx[byEx.length - 1] ?? null;
+                }
+              }
+              const performanceEvidence = buildSetPerformanceEvidence(latestLinkedAnalysis);
+
               const guidance = getSetLoadGuidance(workoutExercise.sets, {
                 exerciseRole: workoutExercise.exercise.role,
                 exerciseCategory: workoutExercise.exercise.category,
                 equipment: workoutExercise.exercise.equipment,
                 currentPhase,
                 hasPain,
+                performanceEvidence,
               });
               const suggestedNextWeight = computeNextSetSuggestedWeight(
                 workoutExercise.sets,
@@ -1338,6 +1541,27 @@ export function WorkoutRecordingScreen() {
                 workoutExercise.exercise.equipment,
                 workoutExercise.exercise.muscleGroups,
               );
+              const firstWorkingSet = workoutExercise.sets.find((s) => !s.isWarmup);
+              const doubleProgExposures =
+                doubleProgExposuresByExId[workoutExercise.exerciseId] ?? [];
+              const latestHistoricalRange =
+                doubleProgExposures[0]?.sets.find((s) => Boolean(s.plannedRepRange))
+                  ?.plannedRepRange ?? undefined;
+              const doubleProgRec =
+                doubleProgExposures.length > 0 &&
+                isDoubleProgressionCandidate(workoutExercise.exercise, workoutExercise.sets)
+                  ? computeDoubleProgression({
+                      exposures: doubleProgExposures,
+                      targetRepRange: firstWorkingSet?.plannedRepRange ?? latestHistoricalRange,
+                      targetReps: firstWorkingSet?.plannedReps,
+                      targetRpe: firstWorkingSet?.plannedRpe,
+                      equipment: workoutExercise.exercise.equipment,
+                      muscleGroups: workoutExercise.exercise.muscleGroups,
+                      currentPhase,
+                      hasPain,
+                    })
+                  : null;
+              const doubleProgCue = formatDoubleProgressionCue(doubleProgRec, isZh);
               const nextGuidanceSet = resolveNextGuidanceTargetSet(workoutExercise.sets);
               const eqMode = resolveSetEquipmentMode(workoutExercise.exercise.equipment);
               const blacklistMatch = matchBlacklistedExercise(workoutExercise.exercise);
@@ -1576,6 +1800,30 @@ export function WorkoutRecordingScreen() {
                           </Text>
                         </Pressable>
                       ) : null}
+                    </View>
+                  ) : null}
+
+                  {doubleProgCue && doubleProgRec ? (
+                    <View
+                      style={styles.doubleProgressionRow}
+                      testID={`double-progression-cue-${workoutExercise.id}`}
+                    >
+                      <View
+                        style={[
+                          styles.doubleProgressionDot,
+                          {
+                            backgroundColor:
+                              doubleProgRec.action === 'add_load'
+                                ? theme.success
+                                : doubleProgRec.action === 'reduce_load'
+                                  ? theme.warning
+                                  : theme.primary,
+                          },
+                        ]}
+                      />
+                      <Text style={styles.doubleProgressionText} numberOfLines={1}>
+                        {doubleProgCue}
+                      </Text>
                     </View>
                   ) : null}
 
@@ -2122,6 +2370,29 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       color: theme.textSecondary,
       lineHeight: 18,
       fontWeight: '400',
+    },
+    doubleProgressionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingVertical: spacing.xs,
+      paddingHorizontal: spacing.xs,
+      marginBottom: spacing.xs,
+    },
+    doubleProgressionDot: {
+      width: 6,
+      height: 6,
+      borderRadius: radius.full,
+      flexShrink: 0,
+    },
+    doubleProgressionText: {
+      ...typography.caption,
+      fontSize: 12,
+      lineHeight: 17,
+      color: theme.textSecondary,
+      fontWeight: '500',
+      fontVariant: ['tabular-nums'],
+      flex: 1,
     },
     guidanceApplyBtn: {
       alignSelf: 'flex-start',

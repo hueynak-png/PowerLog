@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useRouter, type Href } from 'expo-router';
 
 import { Button, Card, GeminiBackdrop, SafeAreaView, ScreenTransition, SectionHeader, SegmentedSlider } from '@/src/components/ui';
@@ -31,14 +31,20 @@ import {
   type WeeklyDeloadLevel,
 } from '@/src/lib/aiReportNormalizer';
 import { getWorkoutsByDateRange } from '@/src/repositories/workoutRepository';
-import { getBodyweightByDateRange } from '@/src/repositories/analyticsRepository';
+import {
+  getBodyweightByDateRange,
+  getMuscleRecoveryReport,
+} from '@/src/repositories/analyticsRepository';
 import { aggregateFormTrendsByDateRange } from '@/src/repositories/formAnalysisRepository';
 import { getAllExercises, getWorkoutExercises, getWorkoutSets } from '@/src/repositories';
 import { isAIConfigured, requestWeeklyReview } from '@/src/services/aiService';
 import {
   evaluateNextWeekAdjustment,
+  getRecentInterventionOutcomes,
   rollbackPlanAdjustment,
+  type InterventionVerdict,
   type PlanAdjustmentProposal,
+  type RecentInterventionOutcomeSummary,
 } from '@/src/services/planAdjustment';
 import type {
   CurrentCycle,
@@ -50,6 +56,12 @@ import type {
 } from '@/src/domain/types';
 import { getStatusTagLabel } from '@/src/lib/nutrition';
 import { computeAdaptiveTdee, type AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
+import type { MuscleRecoveryEntry } from '@/src/lib/muscleRecovery';
+import {
+  evaluateWeeklyDecision,
+  type WeeklyDecisionCause,
+  type WeeklyNutritionDayEvidence,
+} from '@/src/lib/weeklyDecisionEngine';
 import { resolveBaselineNutritionTargets } from '@/src/services/nutritionTargetsFacade';
 import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import { WeeklyNutritionSummaryCard } from '@/src/features/review/components/WeeklyNutritionSummaryCard';
@@ -60,7 +72,7 @@ import {
   parseTargetSnapshotPatch,
 } from '@/src/features/review/nutritionCalibrationSnapshot';
 import { radius, spacing, typography } from '@/src/theme';
-import { useThemeColors } from '@/src/theme/colors';
+import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 
 interface Props {
   initialPeriod?: { start: string; end: string };
@@ -93,6 +105,147 @@ const SUGGESTION_TYPE_LABELS_EN: Record<string, string> = {
 };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const PAIN_TAG_RE = /\[PAIN\]/i;
+const DEFAULT_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+
+interface PeriodWorkoutSignals {
+  completedSessionsCount: number;
+  completionRate: number | null;
+  avgRpeDeviation: number | null;
+  missedRepsCount: number;
+  hasPain: boolean;
+}
+
+const EMPTY_PERIOD_SIGNALS: PeriodWorkoutSignals = {
+  completedSessionsCount: 0,
+  completionRate: null,
+  avgRpeDeviation: null,
+  missedRepsCount: 0,
+  hasPain: false,
+};
+
+function clampText(value: string, maxLen: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  return trimmed.slice(0, maxLen);
+}
+
+function getCauseBadgeMeta(
+  cause: WeeklyDecisionCause,
+  isZh: boolean,
+  theme: ColorPalette,
+): { label: string; fg: string; bg: string; border: string } {
+  switch (cause) {
+    case 'fueling_deficit':
+      return {
+        label: isZh ? '供能不足' : 'Fueling Deficit',
+        fg: theme.warning,
+        bg: theme.warningSoft,
+        border: theme.warningBorder,
+      };
+    case 'fatigue':
+      return {
+        label: isZh ? '疲劳累积' : 'Accumulated Fatigue',
+        fg: theme.danger,
+        bg: theme.dangerSoft,
+        border: theme.dangerBorder,
+      };
+    case 'recovery_mismatch':
+      return {
+        label: isZh ? '恢复滞后' : 'Recovery Lag',
+        fg: theme.warning,
+        bg: theme.warningSoft,
+        border: theme.warningBorder,
+      };
+    case 'ready_to_progress':
+      return {
+        label: isZh ? '可按计划推进' : 'Ready to Progress',
+        fg: theme.success,
+        bg: theme.successSoft,
+        border: theme.successBorder,
+      };
+    case 'insufficient_data':
+    default:
+      return {
+        label: isZh ? '样本不足' : 'Insufficient Data',
+        fg: theme.textSecondary,
+        bg: theme.surfaceMuted,
+        border: theme.border,
+      };
+  }
+}
+
+function getInterventionVerdictMeta(
+  verdict: InterventionVerdict,
+  isZh: boolean,
+  theme: ColorPalette,
+): { label: string; fg: string; bg: string; border: string } {
+  switch (verdict) {
+    case 'improved':
+      return {
+        label: isZh ? '见效' : 'Improved',
+        fg: theme.success,
+        bg: theme.successSoft,
+        border: theme.successBorder,
+      };
+    case 'worsened':
+      return {
+        label: isZh ? '偏紧' : 'Worsened',
+        fg: theme.danger,
+        bg: theme.dangerSoft,
+        border: theme.dangerBorder,
+      };
+    case 'unchanged':
+      return {
+        label: isZh ? '持平' : 'Unchanged',
+        fg: theme.textSecondary,
+        bg: theme.surfaceMuted,
+        border: theme.border,
+      };
+    case 'pending':
+    default:
+      return {
+        label: isZh ? '待评估' : 'Pending',
+        fg: theme.warning,
+        bg: theme.warningSoft,
+        border: theme.warningBorder,
+      };
+  }
+}
+
+function formatSignedRpe(value: number): string {
+  return `${value > 0 ? '+' : ''}${value.toFixed(1)}`;
+}
+
+function formatActionKindLabel(
+  kind: 'training' | 'nutrition' | 'data',
+  isZh: boolean,
+): string {
+  if (kind === 'training') return isZh ? '训练' : 'Training';
+  if (kind === 'nutrition') return isZh ? '营养' : 'Nutrition';
+  return isZh ? '记录' : 'Data';
+}
+
+function buildDailyNutritionEvidence(
+  entries: NutritionEntry[],
+  trainingDates: ReadonlySet<string>,
+): WeeklyNutritionDayEvidence[] {
+  return entries.map((entry) => ({
+    date: entry.date,
+    dayType:
+      entry.dayTypeOverride ??
+      (trainingDates.has(entry.date) ? 'training' : 'rest'),
+    totalCalories: entry.totalCalories ?? 0,
+    proteinGrams: entry.totalProtein,
+    carbsGrams: entry.totalCarbs,
+    fatGrams: entry.totalFat,
+    resolvedCalorieTarget: entry.resolvedCalorieTarget ?? null,
+    resolvedProteinTarget: entry.resolvedProteinTarget ?? null,
+    resolvedCarbsTarget: entry.resolvedCarbTarget ?? null,
+    resolvedFatTarget: entry.resolvedFatTarget ?? null,
+    isPartialLog: entry.isPartialLog === true,
+  }));
+}
 
 function formatSuggestionType(type: string, isZh: boolean): string {
   const key = type.trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -180,7 +333,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const db = useDatabase();
   const { isDesktop, isTablet } = useResponsiveLayout();
   const isWideLayout = isDesktop || isTablet;
-  const insets = useSafeAreaInsets();
+  const insets = useContext(SafeAreaInsetsContext) ?? DEFAULT_INSETS;
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [isLoading, setIsLoading] = useState(false);
@@ -196,6 +349,12 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const [latestBodyweightKg, setLatestBodyweightKg] = useState<number | null>(null);
   const [adaptiveTdee, setAdaptiveTdee] = useState<AdaptiveTdeeResult | null>(null);
   const [trainingDatesSet, setTrainingDatesSet] = useState<Set<string>>(() => new Set());
+  const [periodWorkoutSignals, setPeriodWorkoutSignals] =
+    useState<PeriodWorkoutSignals>(EMPTY_PERIOD_SIGNALS);
+  const [muscleRecovery, setMuscleRecovery] = useState<MuscleRecoveryEntry[]>([]);
+  const [interventionOutcomes, setInterventionOutcomes] = useState<
+    RecentInterventionOutcomeSummary[]
+  >([]);
   const [latestCalibrationHistory, setLatestCalibrationHistory] =
     useState<NutritionTargetHistoryEntry | null>(null);
   const [appliedJustNow, setAppliedJustNow] = useState(false);
@@ -258,17 +417,20 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         setActiveCycle(null);
         setPlanProposal(null);
         setLatestPlanAdjustment(null);
+        setInterventionOutcomes([]);
         return;
       }
       setActiveCycle(cycle);
-      const [proposal, latest] = await Promise.all([
+      const [proposal, latest, outcomes] = await Promise.all([
         evaluateNextWeekAdjustment(db, cycle.programId, undefined, {
           triggerSource: 'weekly_review',
         }).catch(() => null),
         getLatestAppliedPlanAdjustment(db, cycle.programId).catch(() => null),
+        getRecentInterventionOutcomes(db, cycle.programId, 5).catch(() => []),
       ]);
       setPlanProposal(proposal);
       setLatestPlanAdjustment(latest);
+      setInterventionOutcomes(outcomes);
     } catch {
       // Best-effort; never block weekly review
     }
@@ -278,7 +440,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     void refreshPlanCalibration();
   }, [refreshPlanCalibration, activePeriod.start, activePeriod.end]);
 
-  // Load nutrition / training / TDEE / calibration context for the active period
+  // Load nutrition / training / recovery / TDEE / calibration context for the active period
   useEffect(() => {
     if (!db) return;
     let mounted = true;
@@ -297,8 +459,9 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       getBodyweightByDateRange(db, warmupStartDate, anchorDate).catch(() => []),
       getNutritionByDateRange(db, windowStartDate, anchorDate).catch(() => [] as NutritionEntry[]),
       getLatestNutritionTargetHistory(db).catch(() => null),
+      getMuscleRecoveryReport(db, periodDays).catch(() => [] as MuscleRecoveryEntry[]),
     ])
-      .then(([
+      .then(async ([
         nutritionEntries,
         profileData,
         bodyweightValue,
@@ -306,6 +469,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         bodyweightSeries,
         nutritionSeries,
         historyEntry,
+        recoveryEntries,
       ]) => {
         if (!mounted) return;
 
@@ -313,6 +477,83 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         setProfile(profileData);
         setLatestBodyweightKg(resolveLatestBodyweightValue(bodyweightValue));
         setTrainingDatesSet(new Set(workouts.map((w) => w.date)));
+        setMuscleRecovery(recoveryEntries);
+
+        // Collect period workout execution signals for unified weekly decision
+        let rpeDevSum = 0;
+        let rpeDevCount = 0;
+        let missedRepsCount = 0;
+        let hasPain = false;
+        let completionRateSum = 0;
+        let completionRateCount = 0;
+        let completedSessionsCount = 0;
+
+        await Promise.all(
+          workouts.map(async (w) => {
+            if (w.notes && PAIN_TAG_RE.test(w.notes)) {
+              hasPain = true;
+            }
+            const rawCompletion = w.completionRate;
+            if (typeof rawCompletion === 'number' && Number.isFinite(rawCompletion)) {
+              completionRateSum += rawCompletion > 1 ? rawCompletion / 100 : rawCompletion;
+              completionRateCount += 1;
+            }
+
+            const exercises = await getWorkoutExercises(db, w.id).catch(() => []);
+            let sessionHasCompletedWorkingSet = false;
+            for (const ex of exercises) {
+              if (ex.notes && PAIN_TAG_RE.test(ex.notes)) {
+                hasPain = true;
+              }
+              const sets = await getWorkoutSets(db, ex.id).catch(() => []);
+              for (const s of sets) {
+                if (s.notes && PAIN_TAG_RE.test(s.notes)) {
+                  hasPain = true;
+                }
+                if (!s.completed || s.isWarmup) continue;
+                sessionHasCompletedWorkingSet = true;
+                if (
+                  typeof s.actualRpe === 'number' &&
+                  s.actualRpe > 0 &&
+                  typeof s.plannedRpe === 'number' &&
+                  s.plannedRpe > 0
+                ) {
+                  rpeDevSum += s.actualRpe - s.plannedRpe;
+                  rpeDevCount += 1;
+                }
+                if (
+                  typeof s.plannedReps === 'number' &&
+                  s.plannedReps > 0 &&
+                  typeof s.actualReps === 'number' &&
+                  s.actualReps < s.plannedReps
+                ) {
+                  missedRepsCount += 1;
+                }
+              }
+            }
+
+            if (
+              sessionHasCompletedWorkingSet ||
+              Boolean(w.endedAt) ||
+              (w.durationSeconds ?? 0) > 0 ||
+              (w.totalVolume ?? 0) > 0 ||
+              (w.completionRate ?? 0) > 0
+            ) {
+              completedSessionsCount += 1;
+            }
+          }),
+        );
+
+        if (!mounted) return;
+        setPeriodWorkoutSignals({
+          completedSessionsCount,
+          completionRate:
+            completionRateCount > 0 ? completionRateSum / completionRateCount : null,
+          avgRpeDeviation:
+            rpeDevCount > 0 ? Math.round((rpeDevSum / rpeDevCount) * 10) / 10 : null,
+          missedRepsCount,
+          hasPain,
+        });
 
         const bodyweightEntries = bodyweightSeries.map((e) => ({
           date: e.date,
@@ -337,7 +578,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         // Nutrition summary is best-effort; never block review history loading
       });
     return () => { mounted = false; };
-  }, [db, activePeriod.start, activePeriod.end]);
+  }, [db, activePeriod.start, activePeriod.end, periodDays]);
 
   const handleGenerateReview = useCallback(async () => {
     if (!db) return;
@@ -368,10 +609,17 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       const allExercises = await getAllExercises(db);
       const exerciseById = new Map(allExercises.map((item) => [item.id, item]));
 
-      // 本周每个肌群的有效工作组数统计
+      // 本周每个肌群的有效工作组数统计 + 综合决策信号
       const muscleSetCounts = new Map<string, number>();
+      let genRpeDevSum = 0;
+      let genRpeDevCount = 0;
+      let genMissedReps = 0;
+      let genHasPain = false;
 
       const sessions = await Promise.all(workouts.map(async (w) => {
+        if (w.notes && PAIN_TAG_RE.test(w.notes)) {
+          genHasPain = true;
+        }
         const exercises = await getWorkoutExercises(db, w.id);
         const mainLifts: Array<{
           nameEn: string;
@@ -385,11 +633,38 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         }> = [];
 
         for (const ex of exercises) {
+          if (ex.notes && PAIN_TAG_RE.test(ex.notes)) {
+            genHasPain = true;
+          }
           const sets = await getWorkoutSets(db, ex.id);
           const exerciseMeta = exerciseById.get(ex.exerciseId);
 
           // 有效工作组（不要求填写重量），用于肌群容量统计
           const completedSets = sets.filter((s) => s.completed && !s.isWarmup);
+          for (const s of sets) {
+            if (s.notes && PAIN_TAG_RE.test(s.notes)) {
+              genHasPain = true;
+            }
+          }
+          for (const s of completedSets) {
+            if (
+              typeof s.actualRpe === 'number' &&
+              s.actualRpe > 0 &&
+              typeof s.plannedRpe === 'number' &&
+              s.plannedRpe > 0
+            ) {
+              genRpeDevSum += s.actualRpe - s.plannedRpe;
+              genRpeDevCount += 1;
+            }
+            if (
+              typeof s.plannedReps === 'number' &&
+              s.plannedReps > 0 &&
+              typeof s.actualReps === 'number' &&
+              s.actualReps < s.plannedReps
+            ) {
+              genMissedReps += 1;
+            }
+          }
           if (exerciseMeta?.muscleGroups?.length && completedSets.length > 0) {
             for (const muscle of exerciseMeta.muscleGroups) {
               muscleSetCounts.set(muscle, (muscleSetCounts.get(muscle) ?? 0) + completedSets.length);
@@ -439,15 +714,24 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
         .map(([muscle, sets]) => ({ muscle, sets }))
         .sort((a, b) => b.sets - a.sets);
 
-      const [bw, nutritionRows, formTrends, currentCycleRaw] = await Promise.all([
+      const [bw, nutritionRows, formTrends, currentCycleRaw, freshRecovery] = await Promise.all([
         getBodyweightByDateRange(db, periodStart, periodEnd),
         getNutritionByDateRange(db, periodStart, periodEnd).catch(() => [] as NutritionEntry[]),
         aggregateFormTrendsByDateRange(db, periodStart, periodEnd).catch(() => []),
         getCurrentCycle(db).catch(() => null),
+        getMuscleRecoveryReport(db, periodDayCount).catch(() => muscleRecovery),
       ]);
       const currentCycle = currentCycleRaw as unknown as
-        | { currentPhase?: string | null; currentWeek?: number | null }
+        | { programId?: string | null; currentPhase?: string | null; currentWeek?: number | null }
         | null;
+      const programIdForOutcomes = currentCycle?.programId ?? activeCycle?.programId ?? null;
+      const freshOutcomes = programIdForOutcomes
+        ? await getRecentInterventionOutcomes(db, programIdForOutcomes, 5).catch(
+            () => interventionOutcomes,
+          )
+        : interventionOutcomes;
+      setInterventionOutcomes(freshOutcomes);
+      setMuscleRecovery(freshRecovery);
       const bodyweightEntries = bw.map((e) => ({ date: e.date, bodyweight: e.bodyweight }));
 
       const fallbackBodyweight = bodyweightEntries[bodyweightEntries.length - 1]?.bodyweight ?? null;
@@ -491,6 +775,34 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
           }
         : null;
 
+      const requestDecision = evaluateWeeklyDecision({
+        locale: isZh ? 'zh' : 'en',
+        completedSessionsCount: sessions.length,
+        completionRate:
+          sessions.length > 0
+            ? sessions.reduce((sum, s) => sum + s.completionRate, 0) / sessions.length
+            : null,
+        avgRpeDeviation:
+          genRpeDevCount > 0 ? Math.round((genRpeDevSum / genRpeDevCount) * 10) / 10 : null,
+        missedRepsCount: genMissedReps,
+        hasPain: genHasPain,
+        muscleRecovery: freshRecovery,
+        dailyNutritionLogs: buildDailyNutritionEvidence(nutritionRows, periodTrainingDates),
+        fallbackCalorieTarget: fullTargets.calorieTarget,
+        fallbackProteinTarget: fullTargets.proteinTarget,
+        adaptiveTdee,
+      });
+
+      const clampedOutcomes = freshOutcomes.slice(0, 10).map((item) => ({
+        appliedAt: clampText(item.appliedAt, 40),
+        triggerType: clampText(item.triggerType, 60),
+        summary: clampText(
+          (isZh ? item.attributionZh : item.attributionEn) || item.summary,
+          240,
+        ),
+        verdict: item.verdict,
+      }));
+
       setStreamChars(0);
       const res = await requestWeeklyReview(
         {
@@ -530,6 +842,14 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
             : {}),
           ...(adaptiveTdeeSummary ? { adaptiveTdeeSummary } : {}),
           ...(formTrends.length > 0 ? { formAnalysisSummary: formTrends } : {}),
+          unifiedWeeklyDecision: {
+            primaryCause: requestDecision.primaryCause,
+            headline: clampText(requestDecision.headline, 240),
+            rationale: clampText(requestDecision.rationale, 600),
+            nutritionAdherencePct: requestDecision.nutritionAdherencePct,
+            avgMuscleReadinessPct: requestDecision.avgMuscleReadinessPct,
+          },
+          ...(clampedOutcomes.length > 0 ? { interventionOutcomes: clampedOutcomes } : {}),
         },
         {
           onStreamProgress: (progress) => setStreamChars(progress.chars),
@@ -570,6 +890,9 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     isZh,
     trainingDatesSet,
     adaptiveTdee,
+    activeCycle,
+    muscleRecovery,
+    interventionOutcomes,
   ]);
 
   const handleViewHistoryReview = useCallback(async (id: string) => {
@@ -752,6 +1075,72 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     };
   }, [profile, latestBodyweightKg]);
 
+  const weeklyDecision = useMemo(() => {
+    const proposed = review?.nutritionCalibration?.proposedTargets;
+    const proposedCalorieDeltaKcal =
+      typeof proposed?.calorieTarget === 'number' &&
+      Number.isFinite(proposed.calorieTarget)
+        ? proposed.calorieTarget - currentCalibrationTargets.calorieTarget
+        : adaptiveTdee?.recommendedDeltaKcal ?? null;
+
+    const currentBoostPct =
+      currentCalibrationTargets.trainingDayCalorieBoostPct === undefined
+        ? 0
+        : Math.abs(currentCalibrationTargets.trainingDayCalorieBoostPct) <= 1
+          ? currentCalibrationTargets.trainingDayCalorieBoostPct * 100
+          : currentCalibrationTargets.trainingDayCalorieBoostPct;
+    const proposedBoostPct =
+      proposed?.trainingDayCalorieBoostPct === undefined
+        ? undefined
+        : Math.abs(proposed.trainingDayCalorieBoostPct) <= 1
+          ? proposed.trainingDayCalorieBoostPct * 100
+          : proposed.trainingDayCalorieBoostPct;
+
+    const hasMacroTargetChange = Boolean(
+      (typeof proposed?.proteinTarget === 'number' &&
+        Math.abs(proposed.proteinTarget - currentCalibrationTargets.proteinTarget) >= 1) ||
+        (typeof proposed?.fatTarget === 'number' &&
+          Math.abs(proposed.fatTarget - currentCalibrationTargets.fatTarget) >= 1) ||
+        (typeof proposed?.carbTarget === 'number' &&
+          Math.abs(proposed.carbTarget - currentCalibrationTargets.carbTarget) >= 1) ||
+        (proposedBoostPct !== undefined &&
+          Math.abs(proposedBoostPct - currentBoostPct) >= 0.5),
+    );
+
+    return evaluateWeeklyDecision({
+      locale: isZh ? 'zh' : 'en',
+      completedSessionsCount: periodWorkoutSignals.completedSessionsCount,
+      completionRate: periodWorkoutSignals.completionRate,
+      avgRpeDeviation: periodWorkoutSignals.avgRpeDeviation,
+      missedRepsCount: periodWorkoutSignals.missedRepsCount,
+      hasPain: periodWorkoutSignals.hasPain,
+      muscleRecovery,
+      dailyNutritionLogs: buildDailyNutritionEvidence(
+        periodNutrition,
+        trainingDatesSet,
+      ),
+      fallbackCalorieTarget: currentCalibrationTargets.calorieTarget,
+      fallbackProteinTarget: currentCalibrationTargets.proteinTarget,
+      adaptiveTdee,
+      proposedCalorieDeltaKcal,
+      hasMacroTargetChange,
+    });
+  }, [
+    isZh,
+    periodWorkoutSignals,
+    muscleRecovery,
+    periodNutrition,
+    trainingDatesSet,
+    currentCalibrationTargets,
+    adaptiveTdee,
+    review,
+  ]);
+
+  const decisionBadge = useMemo(
+    () => getCauseBadgeMeta(weeklyDecision.primaryCause, isZh, theme),
+    [weeklyDecision.primaryCause, isZh, theme],
+  );
+
   const formatDate = (dateStr: string) => {
     try {
       return new Date(dateStr).toLocaleString();
@@ -817,7 +1206,189 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
 
         {!showHistory ? (
           <>
-            {/* Weekly nutrition & protein adherence summary */}
+            {/* Unified Weekly Decision Card — single non-contradictory diagnosis */}
+            <Card
+              variant="glass"
+              padding={spacing.lg}
+              style={styles.decisionCard}
+              testID="weekly-unified-decision-card"
+            >
+              <View style={styles.decisionContent}>
+                <View style={styles.decisionHeader}>
+                  <Text style={styles.decisionEyebrow} numberOfLines={1}>
+                    {isZh ? '本周综合决策' : 'Unified Weekly Decision'}
+                  </Text>
+                  <View
+                    testID="weekly-decision-cause-badge"
+                    style={[
+                      styles.decisionCauseBadge,
+                      {
+                        backgroundColor: decisionBadge.bg,
+                        borderColor: decisionBadge.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.decisionCauseText,
+                        { color: decisionBadge.fg },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {decisionBadge.label}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text
+                  testID="weekly-decision-headline"
+                  style={styles.decisionHeadline}
+                >
+                  {weeklyDecision.headline}
+                </Text>
+                <Text style={styles.decisionRationale}>
+                  {weeklyDecision.rationale}
+                </Text>
+
+                <View style={styles.decisionMetricsStrip}>
+                  <View style={styles.decisionMetricCell}>
+                    <Text style={styles.decisionMetricLabel} numberOfLines={1}>
+                      {isZh ? '饮食达标' : 'Fueling'}
+                    </Text>
+                    <Text style={styles.decisionMetricValue} numberOfLines={1}>
+                      {weeklyDecision.nutritionAdherencePct !== null
+                        ? `${Math.round(weeklyDecision.nutritionAdherencePct)}%`
+                        : '—'}
+                    </Text>
+                  </View>
+                  <View style={styles.decisionMetricDivider} />
+                  <View style={styles.decisionMetricCell}>
+                    <Text style={styles.decisionMetricLabel} numberOfLines={1}>
+                      {isZh ? '肌群恢复' : 'Readiness'}
+                    </Text>
+                    <Text style={styles.decisionMetricValue} numberOfLines={1}>
+                      {weeklyDecision.avgMuscleReadinessPct !== null
+                        ? `${Math.round(weeklyDecision.avgMuscleReadinessPct)}%`
+                        : '—'}
+                    </Text>
+                  </View>
+                  <View style={styles.decisionMetricDivider} />
+                  <View style={styles.decisionMetricCell}>
+                    <Text style={styles.decisionMetricLabel} numberOfLines={1}>
+                      {isZh ? '完成训练' : 'Sessions'}
+                    </Text>
+                    <Text style={styles.decisionMetricValue} numberOfLines={1}>
+                      {`${weeklyDecision.signalsSummary.completedSessions}`}
+                    </Text>
+                  </View>
+                </View>
+
+                {weeklyDecision.recommendedActions.length > 0 ? (
+                  <View style={styles.decisionActionsList}>
+                    {weeklyDecision.recommendedActions.map((action, idx) => (
+                      <View
+                        key={`${action.kind}-${idx}`}
+                        style={[
+                          styles.decisionActionRow,
+                          idx > 0 && styles.decisionActionDivider,
+                        ]}
+                      >
+                        <View style={styles.decisionActionTop}>
+                          <View style={styles.decisionActionKindBadge}>
+                            <Text style={styles.decisionActionKindText}>
+                              {formatActionKindLabel(action.kind, isZh)}
+                            </Text>
+                          </View>
+                          <Text style={styles.decisionActionTitle}>
+                            {action.title}
+                          </Text>
+                        </View>
+                        <Text style={styles.decisionActionDetail}>
+                          {action.detail}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            </Card>
+
+            {/* Recent Applied Intervention Outcome Attribution */}
+            {interventionOutcomes.length > 0 ? (
+              <Card
+                variant="outlined"
+                padding={spacing.lg}
+                style={styles.outcomesCard}
+                testID="weekly-intervention-outcomes-card"
+              >
+                <View style={styles.outcomesHeader}>
+                  <Text style={styles.outcomesTitle}>
+                    {isZh ? '近期调整成效追踪' : 'Recent Adjustment Outcomes'}
+                  </Text>
+                  <Text style={styles.outcomesCount}>
+                    {`${interventionOutcomes.length}`}
+                  </Text>
+                </View>
+                {interventionOutcomes.map((item, idx) => {
+                  const verdictMeta = getInterventionVerdictMeta(
+                    item.verdict,
+                    isZh,
+                    theme,
+                  );
+                  const attributionText =
+                    (isZh ? item.attributionZh : item.attributionEn) ||
+                    item.summary;
+                  const hasRpeDelta =
+                    item.rpeDeviationBefore !== null &&
+                    item.rpeDeviationAfter !== null;
+
+                  return (
+                    <View
+                      key={item.historyId}
+                      testID={`intervention-outcome-row-${item.historyId}`}
+                      style={[
+                        styles.outcomeRow,
+                        idx > 0 && styles.outcomeRowDivider,
+                      ]}
+                    >
+                      <View style={styles.outcomeTopRow}>
+                        <View
+                          style={[
+                            styles.outcomeVerdictBadge,
+                            {
+                              backgroundColor: verdictMeta.bg,
+                              borderColor: verdictMeta.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.outcomeVerdictText,
+                              { color: verdictMeta.fg },
+                            ]}
+                          >
+                            {verdictMeta.label}
+                          </Text>
+                        </View>
+                        <Text style={styles.outcomeMetaText} numberOfLines={1}>
+                          {item.appliedAt.slice(0, 10)}
+                        </Text>
+                        {hasRpeDelta ? (
+                          <Text style={styles.outcomeRpeDelta} numberOfLines={1}>
+                            {`RPE ${formatSignedRpe(item.rpeDeviationBefore!)} → ${formatSignedRpe(item.rpeDeviationAfter!)}`}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.outcomeSummaryText}>
+                        {attributionText}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </Card>
+            ) : null}
+
+            {/* Weekly nutrition & target adherence summary */}
             <View style={styles.nutritionSummaryCard}>
               <WeeklyNutritionSummaryCard
                 entries={periodNutrition}
@@ -841,11 +1412,15 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
             {showEmptyState && (
               <Card variant="outlined" style={styles.card}>
                 <Text style={styles.emptyStateTitle}>
-                  {t('review.noReviewYetTitle', { defaultValue: '暂无周报' })}
+                  {t('review.noReviewYetTitle', {
+                    defaultValue: isZh ? '暂无周报' : 'No Review Yet',
+                  })}
                 </Text>
                 <Text style={styles.emptyText}>
                   {t('reviewExtras.noReviewGeneratedYet', {
-                    defaultValue: `还没有为 ${activePeriod.start} → ${activePeriod.end} 生成周报。生成 AI 周报，或先从日历选择日期范围。`,
+                    defaultValue: isZh
+                      ? `还没有为 ${activePeriod.start} → ${activePeriod.end} 生成周报。生成 AI 周报，或先从日历选择日期范围。`
+                      : `No review generated for ${activePeriod.start} → ${activePeriod.end} yet. Generate an AI weekly review or pick a date range from Calendar.`,
                     start: activePeriod.start,
                     end: activePeriod.end,
                   })}
@@ -991,6 +1566,9 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                       isZh={isZh}
                       calibration={review.nutritionCalibration}
                       currentTargets={currentCalibrationTargets}
+                      hasMeaningfulNutritionChange={
+                        weeklyDecision.hasMeaningfulNutritionChange
+                      }
                       isApplying={isApplying}
                       appliedJustNow={appliedJustNow}
                       canRollback={Boolean(latestCalibrationHistory)}
@@ -1201,6 +1779,181 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
     subtitle: { ...typography.body, fontWeight: '400', color: theme.textSecondary },
     generatedText: { ...typography.footnote, fontWeight: '400', color: theme.textTertiary, marginTop: spacing.xs },
     tabSwitcherWrap: { marginBottom: spacing.lg },
+    decisionCard: { marginBottom: spacing.md },
+    decisionContent: { gap: spacing.sm + 2 },
+    decisionHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    decisionEyebrow: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '600',
+      flex: 1,
+      minWidth: 0,
+    },
+    decisionCauseBadge: {
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 3,
+      borderRadius: radius.xs,
+      borderWidth: StyleSheet.hairlineWidth,
+      flexShrink: 0,
+    },
+    decisionCauseText: {
+      fontSize: 11,
+      lineHeight: 15,
+      fontWeight: '700',
+    },
+    decisionHeadline: {
+      ...typography.headline,
+      fontWeight: '700',
+      color: theme.textPrimary,
+      lineHeight: 23,
+    },
+    decisionRationale: {
+      fontSize: 13.5,
+      lineHeight: 20,
+      color: theme.textSecondary,
+    },
+    decisionMetricsStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: radius.md,
+      paddingVertical: spacing.sm,
+      paddingHorizontal: spacing.sm,
+    },
+    decisionMetricCell: {
+      flex: 1,
+      alignItems: 'center',
+      gap: 2,
+      minWidth: 0,
+    },
+    decisionMetricDivider: {
+      width: StyleSheet.hairlineWidth,
+      height: 28,
+      backgroundColor: theme.divider,
+    },
+    decisionMetricLabel: {
+      fontSize: 11,
+      lineHeight: 15,
+      fontWeight: '600',
+      color: theme.textTertiary,
+    },
+    decisionMetricValue: {
+      fontSize: 16,
+      lineHeight: 21,
+      fontWeight: '700',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    decisionActionsList: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
+      paddingTop: spacing.xs,
+    },
+    decisionActionRow: {
+      paddingVertical: spacing.sm,
+      gap: 4,
+    },
+    decisionActionDivider: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
+    },
+    decisionActionTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    decisionActionKindBadge: {
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: radius.xs,
+      backgroundColor: theme.primarySoft,
+    },
+    decisionActionKindText: {
+      fontSize: 11,
+      lineHeight: 15,
+      fontWeight: '600',
+      color: theme.primary,
+    },
+    decisionActionTitle: {
+      flex: 1,
+      minWidth: 0,
+      fontSize: 13.5,
+      lineHeight: 19,
+      fontWeight: '600',
+      color: theme.textPrimary,
+    },
+    decisionActionDetail: {
+      fontSize: 12.5,
+      lineHeight: 18,
+      color: theme.textSecondary,
+    },
+    outcomesCard: { marginBottom: spacing.md },
+    outcomesHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: spacing.xs,
+    },
+    outcomesTitle: {
+      ...typography.headline,
+      fontWeight: '700',
+      color: theme.textPrimary,
+    },
+    outcomesCount: {
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '700',
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    outcomeRow: {
+      paddingVertical: spacing.sm,
+      gap: 4,
+    },
+    outcomeRowDivider: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
+    },
+    outcomeTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
+    },
+    outcomeVerdictBadge: {
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 2,
+      borderRadius: radius.xs,
+      borderWidth: StyleSheet.hairlineWidth,
+    },
+    outcomeVerdictText: {
+      fontSize: 11,
+      lineHeight: 15,
+      fontWeight: '700',
+    },
+    outcomeMetaText: {
+      fontSize: 12,
+      lineHeight: 16,
+      color: theme.textTertiary,
+      fontVariant: ['tabular-nums'],
+    },
+    outcomeRpeDelta: {
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '600',
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    outcomeSummaryText: {
+      fontSize: 13,
+      lineHeight: 19,
+      color: theme.textPrimary,
+    },
     nutritionSummaryCard: { marginBottom: spacing.md },
     calibrationWrap: { marginBottom: spacing.md },
     actionCluster: { gap: spacing.sm, marginBottom: spacing.md },

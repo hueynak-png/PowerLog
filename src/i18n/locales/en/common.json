@@ -513,7 +513,9 @@
     "plateIncrementStandard": "Standard 2.5 kg",
     "plateIncrementFineBench": "Fine Bench 1.25 kg",
     "blacklistPlanWarningTitle": "Restricted Exercises in Plan",
-    "blacklistPlanWarningBody": "Plan contains {{count}} blacklisted exercise(s): {{names}}. Consider replacing with: {{alternatives}}"
+    "blacklistPlanWarningBody": "Plan contains {{count}} blacklisted exercise(s): {{names}}. Consider replacing with: {{alternatives}}",
+    "policyPreflightTitle": "Athlete Policy Preflight",
+    "policyPreflightSubtitle": "{{count}} exercise restriction or weekly volume note(s) detected (you may still save):"
   },
   "review": {
     "weeklyReview": "Weekly Review",

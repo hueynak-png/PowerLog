@@ -4,7 +4,12 @@ import { cleanup, fireEvent, render } from '@testing-library/react-native';
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 
 import { lightColors } from '@/src/theme/colors';
-import { DayPickerModal, ProgramInstantiateModal } from './ProgramModals';
+import {
+  AIProgramGeneratorModal,
+  DayPickerModal,
+  ExternalPlanImportModal,
+  ProgramInstantiateModal,
+} from './ProgramModals';
 
 let mockLang = 'en';
 
@@ -143,5 +148,192 @@ describe('Phase 3 Wave B ProgramModals', () => {
 
     fireEvent.press(screen.getByText('Day 1: Upper Push'));
     expect(onConfirmDay).toHaveBeenCalledWith(1);
+  });
+
+  it('AIProgramGeneratorModal renders Athlete Policy Preflight banner combining policyReport and backend policyWarnings without blocking save', () => {
+    mockLang = 'en';
+    const onSaveGenerated = jest.fn();
+
+    const screen = render(
+      <AIProgramGeneratorModal
+        visible={true}
+        onClose={jest.fn()}
+        t={mockTranslate}
+        goalType="strength"
+        setGoalType={jest.fn()}
+        experienceLevel="intermediate"
+        setExperienceLevel={jest.fn()}
+        daysPerWeek={3}
+        setDaysPerWeek={jest.fn()}
+        sessionDuration={60}
+        setSessionDuration={jest.fn()}
+        durationWeeks={4}
+        setDurationWeeks={jest.fn()}
+        weakPoints={[]}
+        setWeakPoints={jest.fn()}
+        availableEquipment={[]}
+        setAvailableEquipment={jest.fn()}
+        limitations={[]}
+        setLimitations={jest.fn()}
+        volumeTolerance="medium"
+        setVolumeTolerance={jest.fn()}
+        intensityPreference="moderate"
+        setIntensityPreference={jest.fn()}
+        progressionStyle="rpe"
+        setProgressionStyle={jest.fn()}
+        includeDeload={false}
+        setIncludeDeload={jest.fn()}
+        unknownMaxes={true}
+        setUnknownMaxes={jest.fn()}
+        skipBigThree={false}
+        setSkipBigThree={jest.fn()}
+        squatMax={null}
+        setSquatMax={jest.fn()}
+        benchMax={null}
+        setBenchMax={jest.fn()}
+        deadliftMax={null}
+        setDeadliftMax={jest.fn()}
+        generating={false}
+        onGenerate={jest.fn()}
+        generatedPlan={{
+          success: true,
+          data: {
+            name: 'AI Strength Cycle',
+            type: 'strength',
+            description: '4-week block',
+            policyWarnings: ['Week 1 working sets (20) exceed maximum bound (16)'],
+            weeks: [
+              {
+                weekNumber: 1,
+                phase: 'accumulation',
+                focus: 'Base',
+                days: [
+                  {
+                    dayNumber: 1,
+                    title: 'Day 1',
+                    mainFocus: 'squat',
+                    estimatedDuration: 60,
+                    exercises: [
+                      {
+                        exerciseNameEn: 'High Bar Squat',
+                        role: 'competition',
+                        targetSets: 4,
+                        targetReps: 5,
+                        targetRpe: 7.5,
+                        targetPercent: null,
+                        notes: '',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }}
+        policyReport={{
+          passed: false,
+          policyEnabled: true,
+          weeklyVolumeBounds: { min: 8, max: 16 },
+          blacklistedMatches: [
+            {
+              weekNumber: 1,
+              dayNumber: 1,
+              exerciseNameEn: 'Barbell Row',
+              matchedRule: 'Barbell Row',
+              suggestedWhitelist: ['Chest Supported Row'],
+            },
+          ],
+          volumeViolations: [],
+          warningsZh: ['W1D1 杠铃划船命中禁忌动作规则'],
+          warningsEn: ['W1D1 Barbell Row matched blacklist rule "Barbell Row" (swap with: Chest Supported Row)'],
+        }}
+        onSaveGenerated={onSaveGenerated}
+      />,
+    );
+
+    expect(screen.getByTestId('ai-plan-policy-banner')).toBeTruthy();
+    expect(screen.getByText('Athlete Policy Preflight')).toBeTruthy();
+    expect(screen.getByText(/W1D1 Barbell Row matched blacklist rule/)).toBeTruthy();
+    expect(screen.getByText(/Week 1 working sets \(20\) exceed maximum bound \(16\)/)).toBeTruthy();
+
+    fireEvent.press(screen.getByText('Save Only'));
+    expect(onSaveGenerated).toHaveBeenCalledWith(false);
+  });
+
+  it('ExternalPlanImportModal renders Athlete Policy Preflight banner when policyReport fails', () => {
+    mockLang = 'zh-CN';
+    const onSave = jest.fn();
+
+    const screen = render(
+      <ExternalPlanImportModal
+        visible={true}
+        onClose={jest.fn()}
+        t={mockTranslate}
+        importPlanText="Week 1 Day 1"
+        setImportPlanText={jest.fn()}
+        importParsing={false}
+        onParse={jest.fn()}
+        importParsedPlan={{
+          success: true,
+          data: {
+            name: 'External Plan',
+            type: 'hypertrophy',
+            description: 'Imported',
+            weeks: [
+              {
+                weekNumber: 1,
+                phase: 'accumulation',
+                focus: 'Volume',
+                days: [
+                  {
+                    dayNumber: 1,
+                    title: 'Lower',
+                    mainFocus: 'lower',
+                    estimatedDuration: 60,
+                    exercises: [
+                      {
+                        exerciseNameEn: 'Leg Press',
+                        role: 'accessory',
+                        targetSets: 4,
+                        targetReps: 10,
+                        targetRpe: 8,
+                        targetPercent: null,
+                        notes: '',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }}
+        policyReport={{
+          passed: false,
+          policyEnabled: true,
+          weeklyVolumeBounds: { min: 8, max: 16 },
+          blacklistedMatches: [
+            {
+              weekNumber: 1,
+              dayNumber: 1,
+              exerciseNameEn: 'Leg Press',
+              matchedRule: 'Leg Press',
+              suggestedWhitelist: ['Belt Squat'],
+            },
+          ],
+          volumeViolations: [],
+          warningsZh: ['W1D1 普通腿举命中禁忌动作规则「Leg Press」；可替换为：Belt Squat'],
+          warningsEn: ['W1D1 Leg Press matched blacklist rule "Leg Press"'],
+        }}
+        importSaving={false}
+        onSave={onSave}
+      />,
+    );
+
+    expect(screen.getByTestId('import-plan-policy-banner')).toBeTruthy();
+    expect(screen.getByText('运动员策略预检提示')).toBeTruthy();
+    expect(screen.getByText(/W1D1 普通腿举命中禁忌动作规则/)).toBeTruthy();
+
+    fireEvent.press(screen.getByText('Save to Library'));
+    expect(onSave).toHaveBeenCalledTimes(1);
   });
 });

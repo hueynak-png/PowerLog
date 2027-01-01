@@ -2,18 +2,18 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Card } from '../../../components/ui/Card';
+import { ADAPTIVE_TDEE_MIN_ACTIONABLE_DELTA_KCAL } from '../../../lib/adaptiveTdee';
 import type {
   NormalizedNutritionCalibration,
   NormalizedNutritionCalibrationTargets,
 } from '../../../lib/aiReportNormalizer';
+import { radius, spacing } from '../../../theme';
 import { useThemeColors, type ColorPalette } from '../../../theme/colors';
 
 /* -------------------------------------------------------------------------- */
 /*                                  常量 / 类型                                 */
 /* -------------------------------------------------------------------------- */
 
-const RADIUS_XS = 6;
-const RADIUS_MD = 12;
 const BUTTON_MIN_HEIGHT = 44;
 
 export interface NutritionCalibrationCardProps {
@@ -26,6 +26,8 @@ export interface NutritionCalibrationCardProps {
     carbTarget: number;
     trainingDayCalorieBoostPct?: number;
   };
+  /** Optional gate from weeklyDecisionEngine to suppress no-op Apply CTAs */
+  hasMeaningfulNutritionChange?: boolean;
   isApplying: boolean;
   appliedJustNow: boolean;
   canRollback: boolean;
@@ -61,6 +63,56 @@ const formatDelta = (delta: number, unit: string, decimals: number): string => {
     decimals === 0 ? Math.round(delta) : Math.round(delta * 10) / 10;
   const sign = rounded > 0 ? '+' : '';
   return `${sign}${trimNumber(rounded, decimals)}${unit}`;
+};
+
+const computeLocalMeaningfulDelta = (
+  current: NutritionCalibrationCardProps['currentTargets'],
+  proposed: NormalizedNutritionCalibrationTargets | undefined,
+): boolean => {
+  if (!proposed) return false;
+  if (
+    typeof proposed.calorieTarget === 'number' &&
+    Number.isFinite(proposed.calorieTarget) &&
+    Math.abs(proposed.calorieTarget - current.calorieTarget) >=
+      ADAPTIVE_TDEE_MIN_ACTIONABLE_DELTA_KCAL
+  ) {
+    return true;
+  }
+  if (
+    typeof proposed.proteinTarget === 'number' &&
+    Number.isFinite(proposed.proteinTarget) &&
+    Math.abs(proposed.proteinTarget - current.proteinTarget) >= 1
+  ) {
+    return true;
+  }
+  if (
+    typeof proposed.fatTarget === 'number' &&
+    Number.isFinite(proposed.fatTarget) &&
+    Math.abs(proposed.fatTarget - current.fatTarget) >= 1
+  ) {
+    return true;
+  }
+  if (
+    typeof proposed.carbTarget === 'number' &&
+    Number.isFinite(proposed.carbTarget) &&
+    Math.abs(proposed.carbTarget - current.carbTarget) >= 1
+  ) {
+    return true;
+  }
+  if (
+    typeof proposed.trainingDayCalorieBoostPct === 'number' &&
+    Number.isFinite(proposed.trainingDayCalorieBoostPct)
+  ) {
+    const curBoost =
+      current.trainingDayCalorieBoostPct === undefined
+        ? 0
+        : toPercentValue(current.trainingDayCalorieBoostPct);
+    const nextBoost = toPercentValue(proposed.trainingDayCalorieBoostPct);
+    if (Math.abs(nextBoost - curBoost) >= 0.5) {
+      return true;
+    }
+  }
+  return false;
 };
 
 const buildDeltaRows = (
@@ -194,6 +246,7 @@ export function NutritionCalibrationCard({
   isZh,
   calibration,
   currentTargets,
+  hasMeaningfulNutritionChange,
   isApplying,
   appliedJustNow,
   canRollback,
@@ -209,22 +262,34 @@ export function NutritionCalibrationCard({
   const rows = buildDeltaRows(isZh, currentTargets, proposedTargets);
   const hasProposed =
     !!proposedTargets && Object.keys(proposedTargets).length > 0;
-  const canApply = needed && hasProposed;
+  const localMeaningful = computeLocalMeaningfulDelta(
+    currentTargets,
+    proposedTargets,
+  );
+  const isMeaningful =
+    hasMeaningfulNutritionChange !== undefined
+      ? hasMeaningfulNutritionChange && rows.length > 0
+      : localMeaningful && rows.length > 0;
+  const canApply = needed && hasProposed && isMeaningful;
   const badge = getConfidenceBadge(isZh, confidence, theme);
-  const showFooter = canApply || canRollback;
+  const showFooter = canApply || canRollback || appliedJustNow;
 
   const emptyHint =
-    rows.length > 0
-      ? ''
-      : hasProposed
+    !canApply && !appliedJustNow
+      ? !needed
         ? isZh
-          ? '建议值与当前目标一致。'
-          : 'Proposed values match your current targets.'
-        : !needed
+          ? '本周营养目标无需调整。'
+          : 'No nutrition target adjustment needed this week.'
+        : hasProposed && rows.length === 0
           ? isZh
-            ? '本周营养目标无需调整。'
-            : 'No nutrition target adjustment needed this week.'
-          : '';
+            ? '建议值与当前目标一致，暂无需重复应用。'
+            : 'Proposed values match your current targets — no change needed.'
+          : hasProposed && !isMeaningful
+            ? isZh
+              ? '当前变化幅度或 TDEE 置信度尚未达到调整阈值，保持现有目标更稳妥。'
+              : 'Proposed change is below the actionable threshold or TDEE confidence — keeping current targets.'
+            : ''
+      : '';
 
   const applyLabel = appliedJustNow
     ? isZh
@@ -247,7 +312,7 @@ export function NutritionCalibrationCard({
       : 'Undo last calibration';
 
   return (
-    <Card style={styles.card}>
+    <Card style={styles.card} testID="nutrition-calibration-card">
       <View style={styles.content}>
         {/* 标题行 + 置信度微标 */}
         <View style={styles.headerRow}>
@@ -278,10 +343,7 @@ export function NutritionCalibrationCard({
           <View
             style={[
               styles.summaryBox,
-              {
-                backgroundColor: theme.surfaceSecondary,
-                borderColor: theme.borderLight,
-              },
+              { backgroundColor: theme.surfaceMuted },
             ]}
           >
             <Text style={[styles.summaryText, { color: theme.textSecondary }]}>
@@ -325,10 +387,7 @@ export function NutritionCalibrationCard({
                     <View
                       style={[
                         styles.deltaChip,
-                        {
-                          backgroundColor: theme.surfaceMuted,
-                          borderColor: theme.borderLight,
-                        },
+                        { backgroundColor: theme.surfaceMuted },
                       ]}
                     >
                       <Text
@@ -347,9 +406,12 @@ export function NutritionCalibrationCard({
           </View>
         ) : null}
 
-        {/* 空态提示 */}
+        {/* 无效 / 无需变更提示 */}
         {emptyHint ? (
-          <Text style={[styles.emptyHint, { color: theme.textTertiary }]}>
+          <Text
+            testID="nutrition-calibration-noop-hint"
+            style={[styles.emptyHint, { color: theme.textSecondary }]}
+          >
             {emptyHint}
           </Text>
         ) : null}
@@ -370,77 +432,81 @@ export function NutritionCalibrationCard({
               </View>
             ) : null}
 
-            <View style={styles.footerRow}>
-              {canApply ? (
-                <Pressable
-                  onPress={onApply}
-                  disabled={isApplying || appliedJustNow}
-                  accessibilityRole="button"
-                  style={({ pressed }) => [
-                    styles.applyButton,
-                    {
-                      backgroundColor: appliedJustNow
-                        ? theme.successSoft
-                        : isApplying
-                          ? theme.disabledBg
-                          : theme.primary,
-                      borderColor: appliedJustNow
-                        ? theme.successBorder
-                        : theme.primary,
-                      opacity: pressed ? 0.86 : 1,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.applyButtonText,
+            {canApply || canRollback ? (
+              <View style={styles.footerRow}>
+                {canApply ? (
+                  <Pressable
+                    testID="nutrition-calibration-apply-btn"
+                    onPress={onApply}
+                    disabled={isApplying || appliedJustNow}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.applyButton,
                       {
-                        color: appliedJustNow
-                          ? theme.success
+                        backgroundColor: appliedJustNow
+                          ? theme.successSoft
                           : isApplying
-                            ? theme.disabledText
-                            : theme.primaryText,
+                            ? theme.disabledBg
+                            : theme.primary,
+                        borderColor: appliedJustNow
+                          ? theme.successBorder
+                          : theme.primary,
+                        opacity: pressed ? 0.86 : 1,
                       },
                     ]}
                   >
-                    {applyLabel}
-                  </Text>
-                </Pressable>
-              ) : null}
+                    <Text
+                      style={[
+                        styles.applyButtonText,
+                        {
+                          color: appliedJustNow
+                            ? theme.success
+                            : isApplying
+                              ? theme.disabledText
+                              : theme.primaryText,
+                        },
+                      ]}
+                    >
+                      {applyLabel}
+                    </Text>
+                  </Pressable>
+                ) : null}
 
-              {canRollback ? (
-                <Pressable
-                  onPress={onRollback}
-                  disabled={isRollingBack}
-                  accessibilityRole="button"
-                  style={({ pressed }) => [
-                    styles.rollbackButton,
-                    {
-                      backgroundColor: isRollingBack
-                        ? theme.disabledBg
-                        : theme.surfaceSecondary,
-                      borderColor: isRollingBack
-                        ? theme.disabledBorder
-                        : theme.border,
-                      opacity: pressed ? 0.86 : 1,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.rollbackButtonText,
+                {canRollback ? (
+                  <Pressable
+                    testID="nutrition-calibration-rollback-btn"
+                    onPress={onRollback}
+                    disabled={isRollingBack}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.rollbackButton,
                       {
-                        color: isRollingBack
-                          ? theme.disabledText
-                          : theme.textSecondary,
+                        backgroundColor: isRollingBack
+                          ? theme.disabledBg
+                          : theme.surfaceSecondary,
+                        borderColor: isRollingBack
+                          ? theme.disabledBorder
+                          : theme.border,
+                        opacity: pressed ? 0.86 : 1,
                       },
                     ]}
                   >
-                    {rollbackLabel}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
+                    <Text
+                      style={[
+                        styles.rollbackButtonText,
+                        {
+                          color: isRollingBack
+                            ? theme.disabledText
+                            : theme.textSecondary,
+                        },
+                      ]}
+                    >
+                      {rollbackLabel}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -459,15 +525,15 @@ const styles = StyleSheet.create({
     padding: 0,
   },
   content: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    gap: 12,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md + 2,
+    gap: spacing.md,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: spacing.sm,
   },
   title: {
     flex: 1,
@@ -476,9 +542,9 @@ const styles = StyleSheet.create({
     letterSpacing: 0.2,
   },
   badge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: spacing.sm,
     paddingVertical: 3,
-    borderRadius: RADIUS_XS,
+    borderRadius: radius.xs,
     borderWidth: StyleSheet.hairlineWidth,
   },
   badgeText: {
@@ -490,10 +556,9 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   summaryBox: {
-    borderRadius: RADIUS_XS,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   summaryText: {
     fontSize: 12.5,
@@ -501,14 +566,14 @@ const styles = StyleSheet.create({
   },
   deltaSection: {
     borderTopWidth: StyleSheet.hairlineWidth,
-    paddingTop: 4,
+    paddingTop: spacing.xs,
   },
   deltaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 8,
-    gap: 12,
+    paddingVertical: spacing.sm,
+    gap: spacing.md,
   },
   rowDivider: {
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -538,8 +603,7 @@ const styles = StyleSheet.create({
   deltaChip: {
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: RADIUS_XS,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.xs,
   },
   deltaChipText: {
     fontSize: 11,
@@ -552,8 +616,8 @@ const styles = StyleSheet.create({
   },
   footer: {
     borderTopWidth: StyleSheet.hairlineWidth,
-    paddingTop: 12,
-    gap: 10,
+    paddingTop: spacing.md,
+    gap: spacing.sm + 2,
   },
   statusRow: {
     flexDirection: 'row',
@@ -563,7 +627,7 @@ const styles = StyleSheet.create({
   statusDot: {
     width: 6,
     height: 6,
-    borderRadius: 3,
+    borderRadius: radius.full,
   },
   statusText: {
     fontSize: 12,
@@ -572,16 +636,16 @@ const styles = StyleSheet.create({
   footerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: spacing.sm + 2,
   },
   applyButton: {
     flex: 1,
     minHeight: BUTTON_MIN_HEIGHT,
-    borderRadius: RADIUS_MD,
+    borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: spacing.md + 2,
   },
   applyButtonText: {
     fontSize: 14,
@@ -589,11 +653,11 @@ const styles = StyleSheet.create({
   },
   rollbackButton: {
     minHeight: BUTTON_MIN_HEIGHT,
-    borderRadius: RADIUS_MD,
+    borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: spacing.md + 2,
   },
   rollbackButtonText: {
     fontSize: 13.5,

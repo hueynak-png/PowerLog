@@ -59,7 +59,13 @@ import {
   requestPlanParse,
   type PlanGenerationResponse,
 } from '@/src/services/aiService';
-import { saveImportedPlan, verifyImportedPlan } from '@/src/services/importedPlanService';
+import {
+  evaluateImportedPlanPolicy,
+  saveImportedPlanWithPreflight,
+  verifyImportedPlan,
+  type SaveImportedPlanOptions,
+} from '@/src/services/importedPlanService';
+import type { PolicyPreflightReport } from '@/src/services/athletePolicyPreflight';
 import {
   getProgramAdjustmentOverview,
   rollbackPlanAdjustment,
@@ -136,6 +142,7 @@ export function ProgramScreen() {
   const [generating, setGenerating] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [generatedPlan, setGeneratedPlan] = useState<PlanGenerationResponse | null>(null);
+  const [generatedPolicyReport, setGeneratedPolicyReport] = useState<PolicyPreflightReport | null>(null);
   const [savingGeneratedPlan, setSavingGeneratedPlan] = useState(false);
   const [streamProgress, setStreamProgress] = useState<{
     chars: number;
@@ -190,6 +197,7 @@ export function ProgramScreen() {
   const [importPlanText, setImportPlanText] = useState('');
   const [importParsing, setImportParsing] = useState(false);
   const [importParsedPlan, setImportParsedPlan] = useState<PlanGenerationResponse | null>(null);
+  const [importPolicyReport, setImportPolicyReport] = useState<PolicyPreflightReport | null>(null);
   const [importSaving, setImportSaving] = useState(false);
 
   // Manual program editor state (P1-4)
@@ -380,12 +388,12 @@ export function ProgramScreen() {
           const parts: string[] = [];
           if (manualLabels.length > 0) {
             parts.push(
-              `${t('programOpts.maxSourceManual', { defaultValue: '手动 1RM' })} (${manualLabels.join(' / ')})`,
+              `${t('programOpts.maxSourceManual', { defaultValue: isZh ? '手动 1RM' : 'Manual 1RM' })} (${manualLabels.join(' / ')})`,
             );
           }
           if (estimatedLabels.length > 0) {
             parts.push(
-              `${t('programOpts.maxSourceAnalytics', { defaultValue: '分析估算 e1RM' })} (${estimatedLabels.join(' / ')})`,
+              `${t('programOpts.maxSourceAnalytics', { defaultValue: isZh ? '分析估算 e1RM' : 'Estimated e1RM' })} (${estimatedLabels.join(' / ')})`,
             );
           }
           const sources = parts.join(' · ');
@@ -393,7 +401,9 @@ export function ProgramScreen() {
             sources
               ? t('programOpts.maxesAutoFilledHint', {
                   sources,
-                  defaultValue: `已自动填入训练基准（${sources}），可随时微调`,
+                  defaultValue: isZh
+                    ? `已自动填入训练基准（${sources}），可随时微调`
+                    : `Auto-filled baselines (${sources})`,
                 })
               : null,
           );
@@ -544,6 +554,16 @@ export function ProgramScreen() {
 
       // Do NOT persist yet — show the preview so the user can review / save.
       setGeneratedPlan(result);
+      if (db) {
+        try {
+          const policy = await evaluateImportedPlanPolicy(db, parsedPlanToImportedPlan(result));
+          setGeneratedPolicyReport(policy);
+        } catch {
+          setGeneratedPolicyReport(null);
+        }
+      } else {
+        setGeneratedPolicyReport(null);
+      }
     } catch (error) {
       if (isAICancelledError(error)) {
         return;
@@ -562,20 +582,32 @@ export function ProgramScreen() {
     }
   };
 
+  const persistVerifiedPlan = async (
+    planResponse: PlanGenerationResponse,
+    options?: SaveImportedPlanOptions,
+  ): Promise<Program> => {
+    if (!db) {
+      throw new Error('Database is not ready');
+    }
+    const data = parsedPlanToImportedPlan(planResponse);
+    const { program } = await saveImportedPlanWithPreflight(db, data, options);
+    await verifyImportedPlan(db, program.id, data);
+    return program;
+  };
+
   const handleSaveGeneratedPlan = async (activateAfterSave: boolean) => {
     if (!db || !generatedPlan) return;
     setSavingGeneratedPlan(true);
     try {
-      const data = parsedPlanToImportedPlan(generatedPlan);
-      const program = await saveImportedPlan(db, data, {
+      const program = await persistVerifiedPlan(generatedPlan, {
         source: 'ai_generated',
         goal: goalType,
         includesDeload: includeDeload,
       });
-      await verifyImportedPlan(db, program.id, data);
 
       setShowForm(false);
       setGeneratedPlan(null);
+      setGeneratedPolicyReport(null);
       setStreamProgress(null);
       await refresh();
 
@@ -623,9 +655,18 @@ export function ProgramScreen() {
     }
     setImportParsing(true);
     setImportParsedPlan(null);
+    setImportPolicyReport(null);
     try {
       const result = await requestPlanParse({ planText: importPlanText.trim() });
       setImportParsedPlan(result);
+      if (db) {
+        try {
+          const policy = await evaluateImportedPlanPolicy(db, parsedPlanToImportedPlan(result));
+          setImportPolicyReport(policy);
+        } catch {
+          setImportPolicyReport(null);
+        }
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unknown error';
       showAlert(t('program.importFailed'), msg);
@@ -638,12 +679,11 @@ export function ProgramScreen() {
     if (!db || !importParsedPlan) return;
     setImportSaving(true);
     try {
-      const data = parsedPlanToImportedPlan(importParsedPlan);
-      const program = await saveImportedPlan(db, data);
-      await verifyImportedPlan(db, program.id, data);
+      await persistVerifiedPlan(importParsedPlan);
 
       setShowImportModal(false);
       setImportParsedPlan(null);
+      setImportPolicyReport(null);
       setImportPlanText('');
       showAlert(t('common.success'), t('program.importSuccess'));
       await refresh();
@@ -1581,8 +1621,12 @@ export function ProgramScreen() {
         streamProgress={streamProgress}
         onCancelGenerate={handleCancelGenerate}
         generatedPlan={generatedPlan}
+        policyReport={generatedPolicyReport}
         savingGeneratedPlan={savingGeneratedPlan}
-        onBackToForm={() => setGeneratedPlan(null)}
+        onBackToForm={() => {
+          setGeneratedPlan(null);
+          setGeneratedPolicyReport(null);
+        }}
         onSaveGenerated={(activateAfterSave) => void handleSaveGeneratedPlan(activateAfterSave)}
       />
 
@@ -1636,6 +1680,7 @@ export function ProgramScreen() {
         onClose={() => {
           setShowImportModal(false);
           setImportParsedPlan(null);
+          setImportPolicyReport(null);
           setImportPlanText('');
         }}
         t={t}
@@ -1644,6 +1689,7 @@ export function ProgramScreen() {
         importParsing={importParsing}
         onParse={() => void handleParsePlan()}
         importParsedPlan={importParsedPlan}
+        policyReport={importPolicyReport}
         importSaving={importSaving}
         onSave={() => void handleSaveImported()}
       />

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColorScheme } from '@/components/useColorScheme';
 import { AchievementMedalArt, MedalShowcaseModal, getMedalDesignSpec } from '@/src/components/achievements';
 import { GeminiBackdrop, SafeAreaView, ScreenTransition } from '@/src/components/ui';
+import { AnimatedAccordion } from '@/src/components/ui/AnimatedAccordion';
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
 import { MetricCard } from '@/src/components/ui/MetricCard';
@@ -46,11 +47,12 @@ import {
 import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
 import {
   getCurrentCycle,
-  getFormAnalysesBySession,
+  getFormAnalysesForSession,
   getLatestAppliedPlanAdjustment,
   getNewlyUnlockedAchievementsForSession,
   getProgramDayContext,
   getRecentExerciseHistory,
+  getWorkoutSession,
   updateWorkoutSession,
 } from '@/src/repositories';
 import { getLatestBodyweight } from '@/src/repositories/bodyweightRepository';
@@ -133,6 +135,7 @@ export function WorkoutSummaryScreen() {
   const currentLocale = i18n.language;
   const session = useActiveWorkoutStore((state) => state.session);
   const exercises = useActiveWorkoutStore((state) => state.exercises);
+  const patchSession = useActiveWorkoutStore((state) => state.patchSession);
 
   const [aiAnalysis, setAiAnalysis] = useState<NormalizedDailyAnalysis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
@@ -149,6 +152,8 @@ export function WorkoutSummaryScreen() {
     useState<PlanAdjustmentHistoryEntry | null>(null);
   const [showPlanAdjustmentModal, setShowPlanAdjustmentModal] = useState(false);
   const [isRollingBackPlan, setIsRollingBackPlan] = useState(false);
+  const [showSecondaryBreakdown, setShowSecondaryBreakdown] = useState(false);
+  const [aiRefreshNonce, setAiRefreshNonce] = useState(0);
   const analyzingRef = useRef(false);
   const celebratedSessionIdRef = useRef<string | null>(null);
   const isZh = (currentLocale ?? 'zh').toLowerCase().startsWith('zh');
@@ -161,10 +166,29 @@ export function WorkoutSummaryScreen() {
       }
       const sessionId = session.id;
       let cancelled = false;
-      getFormAnalysesBySession(db, sessionId)
+      getFormAnalysesForSession(db, sessionId)
         .then((records) => {
           if (!cancelled) {
-            setFormAnalyses(records);
+            setFormAnalyses(Array.isArray(records) ? records : []);
+          }
+        })
+        .catch(() => undefined);
+      getWorkoutSession(db, sessionId)
+        .then((freshSession) => {
+          if (cancelled || !freshSession) return;
+          if (!freshSession.aiSummaryJson && freshSession.aiSummaryStatus === 'not_requested') {
+            if (session.aiSummaryJson && typeof patchSession === 'function') {
+              patchSession({
+                aiSummaryJson: undefined,
+                aiSummaryStatus: 'not_requested',
+              });
+            }
+            setAiAnalysis((prev) => {
+              if (prev !== null) {
+                setAiRefreshNonce((n) => n + 1);
+              }
+              return null;
+            });
           }
         })
         .catch(() => undefined);
@@ -184,7 +208,7 @@ export function WorkoutSummaryScreen() {
       return () => {
         cancelled = true;
       };
-    }, [db, session?.id]),
+    }, [db, patchSession, session?.aiSummaryJson, session?.id]),
   );
 
   const analysisBySetId = useMemo(() => {
@@ -279,7 +303,7 @@ export function WorkoutSummaryScreen() {
 
   useEffect(() => {
     void refreshIntraWeekCalibration();
-  }, [refreshIntraWeekCalibration, session?.id]);
+  }, [formAnalyses, refreshIntraWeekCalibration, session?.id]);
 
   const handleRollbackIntraWeek = useCallback(() => {
     if (!db || !latestIntraWeekApplied || isRollingBackPlan) return;
@@ -325,10 +349,18 @@ export function WorkoutSummaryScreen() {
     [exercises],
   );
 
-  const summary = calculateWorkoutSummary(
-    exercises.map((exercise) => ({ workoutExercise: exercise, exercise: exercise.exercise, sets: exercise.sets })),
-    session?.durationSeconds ?? 0,
-    { currentPhase, painExerciseIds },
+  const summary = useMemo(
+    () =>
+      calculateWorkoutSummary(
+        exercises.map((exercise) => ({
+          workoutExercise: exercise,
+          exercise: exercise.exercise,
+          sets: exercise.sets,
+        })),
+        session?.durationSeconds ?? 0,
+        { currentPhase, painExerciseIds, formAnalyses },
+      ),
+    [currentPhase, exercises, formAnalyses, painExerciseIds, session?.durationSeconds],
   );
 
   const requestAnalysis = async (force = false) => {
@@ -357,7 +389,7 @@ export function WorkoutSummaryScreen() {
         resolvePhaseContext(),
         formAnalyses.length > 0
           ? Promise.resolve(formAnalyses)
-          : getFormAnalysesBySession(db, session.id).catch(() => [] as SetFormAnalysisRecord[]),
+          : getFormAnalysesForSession(db, session.id).catch(() => [] as SetFormAnalysisRecord[]),
       ]);
       const history = historyGroups.flat();
 
@@ -599,7 +631,7 @@ export function WorkoutSummaryScreen() {
     return () => {
       cancelled = true;
     };
-  }, [db, session?.id]);
+  }, [aiRefreshNonce, db, session?.id]);
 
   return (
     <GeminiBackdrop>
@@ -680,42 +712,97 @@ export function WorkoutSummaryScreen() {
               </View>
             ) : null}
 
-            <SectionHeader title={t('workout.mainLifts')} />
-            {summary.mainLiftPerformance.length > 0 ? (
-              summary.mainLiftPerformance.map((lift, index) => {
-                const primaryLiftName = isZh
-                  ? lift.exerciseNameZh || lift.exerciseNameEn
-                  : lift.exerciseNameEn || lift.exerciseNameZh;
-                const secondaryLiftName = isZh
-                  ? lift.exerciseNameEn && lift.exerciseNameEn !== primaryLiftName
-                    ? lift.exerciseNameEn
-                    : ''
-                  : lift.exerciseNameZh && lift.exerciseNameZh !== primaryLiftName
-                    ? lift.exerciseNameZh
-                    : '';
-
-                return (
-                  <Card key={`${lift.exerciseId}-${index}`} style={styles.card}>
-                    <Text style={styles.cardTitle}>{primaryLiftName}</Text>
-                    {secondaryLiftName ? (
-                      <Text style={styles.cardSubtitle}>{secondaryLiftName}</Text>
-                    ) : null}
-                    <View style={styles.liftStats}>
-                      <Text style={styles.stat}>{lift.topWeight} kg</Text>
-                      <Text style={styles.stat}>{lift.topReps} {t('common.reps')}</Text>
-                      <Text style={styles.stat}>RPE {lift.avgRpe.toFixed(1)}</Text>
-                    </View>
-                    <Text style={[styles.status, { color: lift.allSetsCompleted ? theme.success : theme.warning }]}>
-                      {lift.allSetsCompleted ? t('workoutSummary.allSetsCompleted') : t('workoutSummary.someSetsMissed')}
+            {summary.formHighlights && summary.formHighlights.analyzedSetsCount > 0 ? (
+              <Card style={styles.card} testID="workout-summary-vbt-highlights">
+                <View style={styles.vbtHighlightsHeader}>
+                  <View style={styles.vbtHighlightsTitleRow}>
+                    <NavIcon name="form-check" size={16} color={theme.primary} strokeWidth={1.75} />
+                    <Text style={styles.cardTitle}>
+                      {isZh ? 'VBT 测速与动作摘要' : 'VBT & Form Highlights'}
                     </Text>
-                  </Card>
-                );
-              })
-            ) : (
-              <Card variant="outlined" style={styles.card}>
-                <Text style={styles.empty}>{t('workoutSummary.noMainLiftData')}</Text>
+                  </View>
+                  <View style={styles.exerciseCountPill}>
+                    <Text style={styles.exerciseCountText}>
+                      {isZh
+                        ? `${summary.formHighlights.analyzedSetsCount} 组已测`
+                        : `${summary.formHighlights.analyzedSetsCount} sets`}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.vbtHighlightsMetricsRow}>
+                  <Text style={styles.vbtHighlightStat}>
+                    {isZh
+                      ? `覆盖动作 ${summary.formHighlights.exercisesAnalyzed}`
+                      : `Lifts ${summary.formHighlights.exercisesAnalyzed}`}
+                  </Text>
+                  {summary.formHighlights.avgVelocityLossPct != null ? (
+                    <Text style={styles.vbtHighlightStat}>
+                      {isZh
+                        ? `平均掉速 ${summary.formHighlights.avgVelocityLossPct.toFixed(1)}%`
+                        : `Avg VL ${summary.formHighlights.avgVelocityLossPct.toFixed(1)}%`}
+                    </Text>
+                  ) : null}
+                  {summary.formHighlights.avgDepthPassRate != null ? (
+                    <Text style={styles.vbtHighlightStat}>
+                      {isZh
+                        ? `深度达标 ${Math.round(summary.formHighlights.avgDepthPassRate * 100)}%`
+                        : `Depth Pass ${Math.round(summary.formHighlights.avgDepthPassRate * 100)}%`}
+                    </Text>
+                  ) : null}
+                </View>
+
+                {(isZh
+                  ? summary.formHighlights.highlightsZh
+                  : summary.formHighlights.highlightsEn
+                ).map((line, idx) => (
+                  <Text key={`fh-${idx}`} style={styles.vbtHighlightCue}>
+                    {line}
+                  </Text>
+                ))}
               </Card>
-            )}
+            ) : null}
+
+            <SectionHeader title={t('workout.suggestions')} />
+            <Card style={styles.card}>
+              {summary.suggestions.length > 0 ? (
+                summary.suggestions.map((suggestion, index) => (
+                  <View key={`${suggestion.type}-${index}`} style={styles.suggestion}>
+                    <Text style={[styles.severity, suggestion.severity === 'alert' && styles.alert]}>{suggestion.severity}</Text>
+                    <Text style={styles.suggestionText}>{suggestion.message}</Text>
+                  </View>
+                ))
+              ) : (
+                <Text style={styles.empty}>{t('workoutSummary.noRuleAdjustments')}</Text>
+              )}
+            </Card>
+
+            {showIntraWeekCalibration ? (
+              <PlanCalibrationCard
+                isZh={isZh}
+                titleZh="本周剩余计划校准"
+                titleEn="Intra-Week Plan Calibration"
+                proposal={intraWeekProposal}
+                latestApplied={latestIntraWeekApplied}
+                isRollingBack={isRollingBackPlan}
+                onOpenModal={() => setShowPlanAdjustmentModal(true)}
+                onRollback={latestIntraWeekApplied ? handleRollbackIntraWeek : undefined}
+              />
+            ) : null}
+
+            <SectionHeader
+              title={t('workout.aiCoach')}
+              eyebrow={t('workoutSummary.postSessionReport')}
+              subtitle={t('workoutSummary.loadedOnce')}
+            />
+            <PostWorkoutAiReportCard
+              analysis={aiAnalysis}
+              loading={aiLoading}
+              streamChars={aiStreamChars}
+              error={aiError}
+              canRetry={Boolean(db && session && isAIConfigured())}
+              onReanalyze={() => void requestAnalysis(true)}
+            />
 
             {exercises.length > 0 ? (
               <>
@@ -886,62 +973,128 @@ export function WorkoutSummaryScreen() {
               </>
             ) : null}
 
-            <SectionHeader title={t('workout.rpeDistribution', { defaultValue: 'RPE distribution' })} />
-            <View style={styles.metricsRow}>
-              {(summary.rpeDistribution.recovery ?? 0) > 0 ? (
-                <MetricCard
-                  label={t('analytics.recoveryRpe', {
-                    defaultValue: currentLocale?.startsWith('zh') ? '恢复 (<6)' : 'Recovery (<6)',
-                  })}
-                  value={`${summary.rpeDistribution.recovery ?? 0}`}
-                  color={theme.recovery}
+            {/* Collapsible secondary disclosure for redundant main-lift peaks & RPE distribution */}
+            <View style={styles.secondaryDisclosureWrap}>
+              <Pressable
+                testID="workout-summary-secondary-toggle"
+                onPress={() => setShowSecondaryBreakdown((prev) => !prev)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showSecondaryBreakdown }}
+                style={styles.secondaryDisclosureBtn}
+              >
+                <View style={styles.secondaryDisclosureTextWrap}>
+                  <Text style={styles.secondaryDisclosureTitle}>
+                    {isZh ? '主项峰值与 RPE 分布明细' : 'Main-Lift Peaks & RPE Distribution'}
+                  </Text>
+                  <Text style={styles.secondaryDisclosureSubtitle}>
+                    {isZh
+                      ? `${summary.mainLiftPerformance.length} 项主项 · 有效 ${summary.effectiveSets} 组`
+                      : `${summary.mainLiftPerformance.length} main lifts · ${summary.effectiveSets} effective sets`}
+                  </Text>
+                </View>
+                <NavIcon
+                  name={showSecondaryBreakdown ? 'collapse' : 'expand'}
+                  size={16}
+                  color={theme.textSecondary}
+                  strokeWidth={1.75}
                 />
-              ) : null}
-              <MetricCard label={t('analytics.low', { defaultValue: 'Low' })} value={`${summary.rpeDistribution.low}`} color={theme.rpeLow} />
-              <MetricCard label={t('analytics.med', { defaultValue: 'Med' })} value={`${summary.rpeDistribution.medium}`} color={theme.rpeMedium} />
-              <MetricCard label={t('analytics.high', { defaultValue: 'High' })} value={`${summary.rpeDistribution.high}`} color={theme.rpeHigh} />
+              </Pressable>
+
+              <AnimatedAccordion
+                expanded={showSecondaryBreakdown}
+                unmountOnCollapse
+                contentStyle={styles.secondaryDisclosureBody}
+                testID="workout-summary-secondary-panel"
+              >
+                <Text style={styles.secondarySectionLabel}>{t('workout.mainLifts')}</Text>
+                {summary.mainLiftPerformance.length > 0 ? (
+                  <Card style={styles.card}>
+                    {summary.mainLiftPerformance.map((lift, index) => {
+                      const primaryLiftName = isZh
+                        ? lift.exerciseNameZh || lift.exerciseNameEn
+                        : lift.exerciseNameEn || lift.exerciseNameZh;
+                      const secondaryLiftName = isZh
+                        ? lift.exerciseNameEn && lift.exerciseNameEn !== primaryLiftName
+                          ? lift.exerciseNameEn
+                          : ''
+                        : lift.exerciseNameZh && lift.exerciseNameZh !== primaryLiftName
+                          ? lift.exerciseNameZh
+                          : '';
+
+                      return (
+                        <View
+                          key={`${lift.exerciseId}-${index}`}
+                          style={[
+                            styles.secondaryMainLiftRow,
+                            index > 0 && styles.secondaryMainLiftDivider,
+                          ]}
+                        >
+                          <View style={styles.exerciseHeaderRow}>
+                            <View style={styles.exerciseTitleWrap}>
+                              <Text style={styles.cardTitle}>{primaryLiftName}</Text>
+                              {secondaryLiftName ? (
+                                <Text style={styles.cardSubtitle}>{secondaryLiftName}</Text>
+                              ) : null}
+                            </View>
+                            <Text
+                              style={[
+                                styles.status,
+                                { color: lift.allSetsCompleted ? theme.success : theme.warning },
+                              ]}
+                            >
+                              {lift.allSetsCompleted
+                                ? t('workoutSummary.allSetsCompleted')
+                                : t('workoutSummary.someSetsMissed')}
+                            </Text>
+                          </View>
+                          <View style={styles.liftStats}>
+                            <Text style={styles.stat}>{lift.topWeight} kg</Text>
+                            <Text style={styles.stat}>{lift.topReps} {t('common.reps')}</Text>
+                            <Text style={styles.stat}>RPE {lift.avgRpe.toFixed(1)}</Text>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </Card>
+                ) : (
+                  <Card variant="outlined" style={styles.card}>
+                    <Text style={styles.empty}>{t('workoutSummary.noMainLiftData')}</Text>
+                  </Card>
+                )}
+
+                <Text style={styles.secondarySectionLabel}>
+                  {t('workout.rpeDistribution', {
+                    defaultValue: isZh ? 'RPE 分布' : 'RPE distribution',
+                  })}
+                </Text>
+                <View style={styles.metricsRow}>
+                  {(summary.rpeDistribution.recovery ?? 0) > 0 ? (
+                    <MetricCard
+                      label={t('analytics.recoveryRpe', {
+                        defaultValue: isZh ? '恢复 (<6)' : 'Recovery (<6)',
+                      })}
+                      value={`${summary.rpeDistribution.recovery ?? 0}`}
+                      color={theme.recovery}
+                    />
+                  ) : null}
+                  <MetricCard
+                    label={t('analytics.low', { defaultValue: isZh ? '低' : 'Low' })}
+                    value={`${summary.rpeDistribution.low}`}
+                    color={theme.rpeLow}
+                  />
+                  <MetricCard
+                    label={t('analytics.med', { defaultValue: isZh ? '中' : 'Med' })}
+                    value={`${summary.rpeDistribution.medium}`}
+                    color={theme.rpeMedium}
+                  />
+                  <MetricCard
+                    label={t('analytics.high', { defaultValue: isZh ? '高' : 'High' })}
+                    value={`${summary.rpeDistribution.high}`}
+                    color={theme.rpeHigh}
+                  />
+                </View>
+              </AnimatedAccordion>
             </View>
-
-            <SectionHeader title={t('workout.suggestions')} />
-            <Card style={styles.card}>
-              {summary.suggestions.length > 0 ? (
-                summary.suggestions.map((suggestion, index) => (
-                  <View key={`${suggestion.type}-${index}`} style={styles.suggestion}>
-                    <Text style={[styles.severity, suggestion.severity === 'alert' && styles.alert]}>{suggestion.severity}</Text>
-                    <Text style={styles.suggestionText}>{suggestion.message}</Text>
-                  </View>
-                ))
-              ) : (
-                <Text style={styles.empty}>{t('workoutSummary.noRuleAdjustments')}</Text>
-              )}
-            </Card>
-
-            {showIntraWeekCalibration ? (
-              <PlanCalibrationCard
-                isZh={isZh}
-                titleZh="本周剩余计划校准"
-                titleEn="Intra-Week Plan Calibration"
-                proposal={intraWeekProposal}
-                latestApplied={latestIntraWeekApplied}
-                isRollingBack={isRollingBackPlan}
-                onOpenModal={() => setShowPlanAdjustmentModal(true)}
-                onRollback={latestIntraWeekApplied ? handleRollbackIntraWeek : undefined}
-              />
-            ) : null}
-
-            <SectionHeader
-              title={t('workout.aiCoach')}
-              eyebrow={t('workoutSummary.postSessionReport')}
-              subtitle={t('workoutSummary.loadedOnce')}
-            />
-            <PostWorkoutAiReportCard
-              analysis={aiAnalysis}
-              loading={aiLoading}
-              streamChars={aiStreamChars}
-              error={aiError}
-              canRetry={Boolean(db && session && isAIConfigured())}
-              onReanalyze={() => void requestAnalysis(true)}
-            />
 
             <View style={[styles.buttonRow, isWideLayout && styles.buttonRowWide]}>
               <View style={{ flex: 1 }}>
@@ -1077,6 +1230,95 @@ function createStyles(theme: ColorPalette) {
     vbtActionText: { ...typography.caption, fontWeight: '700' },
     vbtBadge: { backgroundColor: theme.primarySoft, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
     vbtBadgeText: { ...typography.caption, color: theme.primary, fontWeight: '600', fontVariant: ['tabular-nums'] },
+    vbtHighlightsHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    vbtHighlightsTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      flex: 1,
+      minWidth: 0,
+    },
+    vbtHighlightsMetricsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
+    },
+    vbtHighlightStat: {
+      ...typography.caption,
+      fontSize: 12,
+      backgroundColor: theme.surfaceMuted,
+      color: theme.textPrimary,
+      fontWeight: '600',
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.sm,
+      overflow: 'hidden',
+      fontVariant: ['tabular-nums'],
+    },
+    vbtHighlightCue: {
+      ...typography.footnote,
+      color: theme.textSecondary,
+      lineHeight: 19,
+    },
+    secondaryDisclosureWrap: {
+      marginTop: spacing.xs,
+    },
+    secondaryDisclosureBtn: {
+      minHeight: 52,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.md,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.surface,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+    },
+    secondaryDisclosureTextWrap: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    secondaryDisclosureTitle: {
+      ...typography.subhead,
+      fontWeight: '600',
+      color: theme.textPrimary,
+    },
+    secondaryDisclosureSubtitle: {
+      ...typography.caption,
+      fontSize: 12,
+      color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
+    },
+    secondaryDisclosureBody: {
+      paddingTop: spacing.md,
+      gap: spacing.sm,
+    },
+    secondarySectionLabel: {
+      ...typography.caption,
+      fontSize: 12,
+      color: theme.textSecondary,
+      fontWeight: '600',
+      textTransform: 'uppercase',
+      letterSpacing: 0.4,
+      marginTop: spacing.xs,
+    },
+    secondaryMainLiftRow: {
+      gap: spacing.xs,
+      paddingVertical: spacing.xs,
+    },
+    secondaryMainLiftDivider: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.borderLight,
+      paddingTop: spacing.sm,
+    },
     suggestion: { borderBottomColor: theme.borderLight, borderBottomWidth: 1, paddingVertical: spacing.sm },
     severity: { ...typography.caption, color: theme.warning, fontWeight: '700', textTransform: 'uppercase' },
     alert: { color: theme.danger },

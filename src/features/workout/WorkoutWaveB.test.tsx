@@ -95,20 +95,43 @@ jest.mock('@/src/lib/storageNamespace', () => ({
 }));
 
 const mockUpdateWorkoutSession = jest.fn(async (..._args: unknown[]) => undefined);
+const mockGetFormAnalysesForSession = jest.fn(async (..._args: unknown[]) => [] as any[]);
 jest.mock('@/src/repositories', () => ({
   getCurrentCycle: jest.fn(async () => null),
   getExerciseBestBeforeSession: jest.fn(async () => ({})),
+  getFormAnalysesForSession: (...args: unknown[]) => mockGetFormAnalysesForSession(...args),
+  getFormAnalysesBySession: (...args: unknown[]) => mockGetFormAnalysesForSession(...args),
+  getLatestAppliedPlanAdjustment: jest.fn(async () => null),
+  getNewlyUnlockedAchievementsForSession: jest.fn(async () => []),
+  getProgramDayContext: jest.fn(async () => null),
+  getRecentExerciseHistory: jest.fn(async () => []),
   getRecentWorkouts: jest.fn(async () => []),
+  getWorkoutSession: jest.fn(async () => null),
   deleteWorkoutSession: jest.fn(async () => undefined),
   updateWorkoutExercise: jest.fn(async () => undefined),
   updateWorkoutSession: (...args: unknown[]) => mockUpdateWorkoutSession(...args),
+}));
+
+jest.mock('@/src/services/aiService', () => ({
+  isAIConfigured: () => false,
+  requestDailyStrengthAnalysis: jest.fn(),
+}));
+
+jest.mock('@/src/components/program/PlanAdjustmentModal', () => ({
+  PlanAdjustmentModal: () => null,
+}));
+
+jest.mock('@/src/components/achievements', () => ({
+  AchievementMedalArt: () => null,
+  MedalShowcaseModal: () => null,
+  getMedalDesignSpec: () => ({}),
 }));
 
 jest.mock('./ExercisePickerModal', () => ({
   ExercisePickerModal: () => null,
 }));
 
-const mockUpdateSet = jest.fn(async () => undefined);
+const mockUpdateSet = jest.fn(async (..._args: unknown[]) => undefined);
 const mockCompleteSet = jest.fn(async () => undefined);
 const mockDiscardWorkout = jest.fn(async () => undefined);
 const mockPatchSession = jest.fn();
@@ -143,6 +166,7 @@ jest.mock('@/src/stores/useTimerStore', () => {
 
 import {
   WorkoutRecordingScreen,
+  formatDoubleProgressionCue,
   getDefaultRestSecondsForRole,
   getSavedRestPresetForRole,
   resolveFormCheckTargetSet,
@@ -150,6 +174,7 @@ import {
   saveRestPresetForRole,
 } from './WorkoutRecordingScreen';
 import { WorkoutStartScreen } from './WorkoutStartScreen';
+import { WorkoutSummaryScreen } from './WorkoutSummaryScreen';
 
 const makeSet = (overrides: Partial<WorkoutSet> & { id: string; setNumber: number }): WorkoutSet => ({
   id: overrides.id,
@@ -172,6 +197,8 @@ describe('Phase 3 Wave B — Active Workout Ergonomics & Safety', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockStorageBacking.clear();
+    mockGetFormAnalysesForSession.mockResolvedValue([]);
+    mockDb.getAllAsync.mockResolvedValue([]);
     (Platform as any).OS = 'web';
     const g = globalThis as Record<string, any>;
     g.window = g.window ?? {};
@@ -406,5 +433,191 @@ describe('Phase 3 Wave B — Active Workout Ergonomics & Safety', () => {
     const entryBtn = await screen.findByText('formCheck.entryButton');
     fireEvent.press(entryBtn);
     expect(mockPush).toHaveBeenCalledWith('/(tabs)/form-check');
+  });
+
+  it('blocks premature next-set weight increase when linked VBT Form Check detects high velocity loss / shallow depth', async () => {
+    // Set 1 logged at easy RPE 6 (target RPE 8), which without VBT triggers action="add" (+apply-guidance-we-1).
+    // With high velocity loss (28%) + shallow_depth flag from Form Check, guidance holds/blocks load bump!
+    mockGetFormAnalysesForSession.mockResolvedValue([
+      {
+        id: 'fa-1',
+        workoutSetId: 'set-1',
+        workoutSessionId: 'sess-1',
+        exerciseId: 'squat',
+        exerciseNameEn: 'Competition Squat',
+        exerciseNameZh: '比赛深蹲',
+        liftFamily: 'squat',
+        analyzedAt: '2026-12-31T10:05:00.000Z',
+        analyzedDate: '2026-12-31',
+        source: 'video',
+        weightKg: 150,
+        repCount: 5,
+        velocityLossPct: 28,
+        calibrated: true,
+        firstRepMcvMs: 0.62,
+        lastRepMcvMs: 0.45,
+        suggestedRpe: 8.5,
+        actualRpeAtSave: 6,
+        depthPassRate: 0.6,
+        avgTorsoLeanDeg: 40,
+        maxBarDriftNorm: 0.1,
+        flagSummary: { shallow_depth: 2 },
+        reps: [],
+        aiFeedback: null,
+        trackingMode: 'barbell',
+        avgConfidence: 0.92,
+        warnings: [],
+      },
+    ]);
+
+    const screen = render(<WorkoutRecordingScreen />);
+    await waitFor(() => {
+      expect(mockGetFormAnalysesForSession).toHaveBeenCalledWith(mockDb, 'sess-1');
+    });
+
+    // Combined moderate VL (28%) + shallow_depth triggers evidence-based reduce (-5%), never aggressive upward progression
+    await waitFor(() => {
+      const applyBtn = screen.getByTestId('apply-guidance-we-1');
+      expect(applyBtn).toBeTruthy();
+      fireEvent.press(applyBtn);
+    });
+    const updatedWeight = (mockUpdateSet.mock.calls[0]?.[2] as { actualWeight?: number })?.actualWeight;
+    expect(updatedWeight).toBeLessThan(150);
+  });
+
+  it('renders a single-line bilingual Double Progression cue for non-Big-3 / accessory exercises', async () => {
+    expect(
+      formatDoubleProgressionCue(
+        {
+          action: 'add_load',
+          currentWeight: 60,
+          recommendedWeight: 62.5,
+          incrementKg: 2.5,
+          targetRepMin: 8,
+          targetRepMax: 12,
+          recommendedReps: 8,
+          allSetsHitTop: true,
+          avgRpe: 7.5,
+          rationaleZh: '',
+          rationaleEn: '',
+        },
+        false,
+      ),
+    ).toBe('Double Prog · Hit 12 reps → 62.5 kg × 8 today');
+
+    mockWorkoutState.exercises = [
+      {
+        id: 'we-acc',
+        workoutSessionId: 'sess-1',
+        exerciseId: 'lat-pulldown',
+        orderIndex: 0,
+        exercise: {
+          id: 'lat-pulldown',
+          nameEn: 'Lat Pulldown',
+          nameZh: '高位下拉',
+          liftFamily: 'upper',
+          role: 'accessory',
+          category: 'isolation',
+          equipment: 'cable',
+          muscleGroups: ['lats'],
+        },
+        sets: [
+          makeSet({
+            id: 'acc-1',
+            workoutExerciseId: 'we-acc',
+            setNumber: 1,
+            plannedWeight: 60,
+            plannedReps: 10,
+            plannedRpe: 8,
+            completed: false,
+          }),
+        ],
+      },
+    ];
+
+    (mockDb.getAllAsync as jest.Mock).mockResolvedValue([
+      {
+        exercise_id: 'lat-pulldown',
+        session_id: 'prev-sess',
+        date: '2026-12-28',
+        exercise_notes: null,
+        actual_weight: 60,
+        actual_reps: 12,
+        actual_rpe: 7.5,
+        planned_reps: 10,
+        planned_rep_range: '8-12',
+        completed: 1,
+        is_warmup: 0,
+      },
+      {
+        exercise_id: 'lat-pulldown',
+        session_id: 'prev-sess',
+        date: '2026-12-28',
+        exercise_notes: null,
+        actual_weight: 60,
+        actual_reps: 12,
+        actual_rpe: 8,
+        planned_reps: 10,
+        planned_rep_range: '8-12',
+        completed: 1,
+        is_warmup: 0,
+      },
+    ]);
+
+    const screen = render(<WorkoutRecordingScreen />);
+    const cueNode = await screen.findByTestId('double-progression-cue-we-acc');
+    expect(cueNode).toBeTruthy();
+    expect(screen.getByText(/Double Prog · Hit 12 reps/)).toBeTruthy();
+  });
+
+  it('renders VBT highlights on WorkoutSummaryScreen primary fold and folds main-lift peaks & RPE breakdown into secondary disclosure', async () => {
+    mockGetFormAnalysesForSession.mockResolvedValue([
+      {
+        id: 'fa-sum-1',
+        workoutSetId: 'set-1',
+        workoutSessionId: 'sess-1',
+        exerciseId: 'squat',
+        exerciseNameEn: 'Competition Squat',
+        exerciseNameZh: '比赛深蹲',
+        liftFamily: 'squat',
+        analyzedAt: '2026-12-31T10:05:00.000Z',
+        analyzedDate: '2026-12-31',
+        source: 'video',
+        weightKg: 150,
+        repCount: 5,
+        velocityLossPct: 27.4,
+        calibrated: true,
+        firstRepMcvMs: 0.61,
+        lastRepMcvMs: 0.44,
+        suggestedRpe: 8.5,
+        actualRpeAtSave: 6,
+        depthPassRate: 0.8,
+        avgTorsoLeanDeg: 38,
+        maxBarDriftNorm: 0.08,
+        flagSummary: {},
+        reps: [],
+        aiFeedback: null,
+        trackingMode: 'barbell',
+        avgConfidence: 0.91,
+        warnings: [],
+      },
+    ]);
+
+    const screen = render(<WorkoutSummaryScreen />);
+
+    const highlightsCard = await screen.findByTestId('workout-summary-vbt-highlights');
+    expect(highlightsCard).toBeTruthy();
+    expect(screen.getByText('VBT & Form Highlights')).toBeTruthy();
+
+    // Secondary disclosure starts collapsed so primary fold stays sharp
+    const disclosureToggle = screen.getByTestId('workout-summary-secondary-toggle');
+    expect(disclosureToggle.props.accessibilityState?.expanded).toBe(false);
+    expect(screen.queryByText('workout.rpeDistribution')).toBeNull();
+
+    // Expands on tap
+    fireEvent.press(disclosureToggle);
+    await waitFor(() => {
+      expect(screen.getByTestId('workout-summary-secondary-toggle').props.accessibilityState?.expanded).toBe(true);
+    });
   });
 });

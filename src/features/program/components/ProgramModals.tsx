@@ -9,11 +9,15 @@ import {
   View,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import Svg, { Path } from 'react-native-svg';
 
 import { AnimatedSheet, Button, Card, NumberField, SafeAreaView, SectionHeader, SheetHeader, TextField } from '@/src/components/ui';
 import type { Program, ProgramDay } from '@/src/domain/types';
 import type { PlanGenerationResponse } from '@/src/services/aiService';
-import { matchBlacklistedExercise } from '@/src/services/athleteCoachContextService';
+import {
+  validatePlanAgainstAthletePolicy,
+  type PolicyPreflightReport,
+} from '@/src/services/athletePolicyPreflight';
 import type { CurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
 
@@ -71,61 +75,103 @@ function formatWeekdaySchedule(days: number[], isZh: boolean): string {
     : `${labels.join(', ')} (${sorted.length} days/week)`;
 }
 
-function scanPlanForBlacklistedExercises(plan: PlanGenerationResponse | null): {
-  matchedNames: string[];
-  alternatives: string[];
-} {
-  if (!plan) {
-    return { matchedNames: [], alternatives: [] };
+function collectPolicyBannerLines(
+  plan: ReturnType<typeof parsedPlanToImportedPlan> | null,
+  policyReport: PolicyPreflightReport | null | undefined,
+  backendWarnings: string[] | undefined,
+  isZh: boolean,
+): { hasBlacklist: boolean; lines: string[] } {
+  const effectiveReport =
+    policyReport ??
+    (plan ? validatePlanAgainstAthletePolicy(plan) : null);
+
+  const rawLines: string[] = [];
+  if (effectiveReport && !effectiveReport.passed) {
+    const localized = isZh ? effectiveReport.warningsZh : effectiveReport.warningsEn;
+    rawLines.push(...localized);
   }
-
-  const seenNames = new Set<string>();
-  const matchedNames: string[] = [];
-  const seenAlts = new Set<string>();
-  const alternatives: string[] = [];
-
-  const weeks = plan.data?.weeks;
-  if (!Array.isArray(weeks)) {
-    return { matchedNames, alternatives };
-  }
-
-  for (const week of weeks) {
-    const days = week?.days;
-    if (!Array.isArray(days)) {
-      continue;
-    }
-    for (const day of days) {
-      const exercises = day?.exercises;
-      if (!Array.isArray(exercises)) {
-        continue;
-      }
-      for (const ex of exercises) {
-        if (!ex || typeof ex.exerciseNameEn !== 'string' || !ex.exerciseNameEn.trim()) {
-          continue;
-        }
-        const result = matchBlacklistedExercise({
-          nameEn: ex.exerciseNameEn,
-          nameZh: ex.exerciseNameZh,
-        });
-        if (result.isBlacklisted) {
-          const displayName = ex.exerciseNameEn.trim();
-          const normalized = displayName.toLowerCase();
-          if (displayName && !seenNames.has(normalized)) {
-            seenNames.add(normalized);
-            matchedNames.push(displayName);
-          }
-          for (const alt of result.suggestedWhitelist) {
-            if (!seenAlts.has(alt)) {
-              seenAlts.add(alt);
-              alternatives.push(alt);
-            }
-          }
-        }
+  if (Array.isArray(backendWarnings)) {
+    for (const warning of backendWarnings) {
+      if (typeof warning === 'string' && warning.trim()) {
+        rawLines.push(warning.trim());
       }
     }
   }
 
-  return { matchedNames, alternatives };
+  const deduped = Array.from(new Set(rawLines));
+  const hasBlacklist =
+    Boolean(effectiveReport && effectiveReport.blacklistedMatches.length > 0) ||
+    Boolean(backendWarnings?.some((w) => /blacklist/i.test(w)));
+
+  return { hasBlacklist, lines: deduped };
+}
+
+function PolicyPreflightBanner({
+  lines,
+  hasBlacklist,
+  t,
+  isZh,
+  testID,
+  theme,
+  styles,
+}: {
+  lines: string[];
+  hasBlacklist: boolean;
+  t: TranslateFn;
+  isZh: boolean;
+  testID: string;
+  theme: ColorPalette;
+  styles: ReturnType<typeof createStyles>;
+}) {
+  if (lines.length === 0) return null;
+  const accentColor = hasBlacklist ? theme.danger : theme.warning;
+
+  return (
+    <View
+      style={[
+        styles.policyBanner,
+        hasBlacklist ? styles.policyBannerDanger : styles.policyBannerWarning,
+      ]}
+      testID={testID}
+    >
+      <View style={styles.policyBannerHeader}>
+        <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+          <Path
+            d="M12 9v4M12 17h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"
+            stroke={accentColor}
+            strokeWidth={1.75}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </Svg>
+        <Text
+          style={[
+            styles.policyBannerTitle,
+            { color: accentColor },
+          ]}
+        >
+          {t('program.policyPreflightTitle', {
+            defaultValue: isZh ? '运动员策略预检提示' : 'Athlete Policy Preflight',
+          })}
+        </Text>
+      </View>
+      <Text style={styles.policyBannerSubtitle}>
+        {t('program.policyPreflightSubtitle', {
+          count: lines.length,
+          defaultValue: isZh
+            ? `检测到 ${lines.length} 项动作限制或周容量提醒（仍可按需保存）：`
+            : `${lines.length} exercise restriction or weekly volume note(s) detected (you may still save):`,
+        })}
+      </Text>
+      <View style={styles.policyBannerList}>
+        {lines.map((line, index) => (
+          <Text key={`${index}-${line}`} style={styles.policyBannerBody}>
+            {`• ${line}`}
+          </Text>
+        ))}
+      </View>
+    </View>
+  );
 }
 
 export interface AIProgramGeneratorModalProps {
@@ -172,6 +218,7 @@ export interface AIProgramGeneratorModalProps {
   streamProgress?: { chars: number; elapsedSec: number; model?: string } | null;
   onCancelGenerate?: () => void;
   generatedPlan?: PlanGenerationResponse | null;
+  policyReport?: PolicyPreflightReport | null;
   savingGeneratedPlan?: boolean;
   onBackToForm?: () => void;
   onSaveGenerated?: (activateAfterSave: boolean) => void;
@@ -188,9 +235,15 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
     () => (props.generatedPlan ? parsedPlanToImportedPlan(props.generatedPlan) : null),
     [props.generatedPlan],
   );
-  const blacklistScan = useMemo(
-    () => scanPlanForBlacklistedExercises(props.generatedPlan ?? null),
-    [props.generatedPlan],
+  const policyBanner = useMemo(
+    () =>
+      collectPolicyBannerLines(
+        previewPlan,
+        props.policyReport,
+        props.generatedPlan?.data?.policyWarnings,
+        isZh,
+      ),
+    [previewPlan, props.policyReport, props.generatedPlan?.data?.policyWarnings, isZh],
   );
   const isPreviewMode = Boolean(props.generatedPlan && previewPlan && !props.generating);
 
@@ -219,23 +272,15 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                 title={previewPlan.name}
                 subtitle={`${previewPlan.weeks.length} ${t('programOpts.weeks')}`}
               />
-              {blacklistScan.matchedNames.length > 0 ? (
-                <View style={styles.blacklistBanner} testID="ai-plan-blacklist-warning">
-                  <Text style={styles.blacklistBannerTitle}>
-                    {t('program.blacklistPlanWarningTitle', {
-                      defaultValue: 'Restricted exercises detected',
-                    })}
-                  </Text>
-                  <Text style={styles.blacklistBannerBody}>
-                    {t('program.blacklistPlanWarningBody', {
-                      count: blacklistScan.matchedNames.length,
-                      names: blacklistScan.matchedNames.join(', '),
-                      alternatives: blacklistScan.alternatives.join(' / ') || '—',
-                      defaultValue: `Plan contains ${blacklistScan.matchedNames.length} blacklisted exercise(s): ${blacklistScan.matchedNames.join(', ')}. Suggested alternatives: ${blacklistScan.alternatives.join(' / ') || '—'}`,
-                    })}
-                  </Text>
-                </View>
-              ) : null}
+              <PolicyPreflightBanner
+                lines={policyBanner.lines}
+                hasBlacklist={policyBanner.hasBlacklist}
+                t={t}
+                isZh={isZh}
+                testID="ai-plan-policy-banner"
+                theme={theme}
+                styles={styles}
+              />
               <ImportedPlanPreview plan={previewPlan} />
             </>
           ) : (
@@ -882,6 +927,7 @@ export interface ExternalPlanImportModalProps {
   importParsing: boolean;
   onParse: () => void;
   importParsedPlan: PlanGenerationResponse | null;
+  policyReport?: PolicyPreflightReport | null;
   importSaving: boolean;
   onSave: () => void;
 }
@@ -893,9 +939,19 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
   const { t } = props;
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
 
-  const blacklistScan = useMemo(
-    () => scanPlanForBlacklistedExercises(props.importParsedPlan),
+  const parsedPreviewPlan = useMemo(
+    () => (props.importParsedPlan ? parsedPlanToImportedPlan(props.importParsedPlan) : null),
     [props.importParsedPlan],
+  );
+  const policyBanner = useMemo(
+    () =>
+      collectPolicyBannerLines(
+        parsedPreviewPlan,
+        props.policyReport,
+        props.importParsedPlan?.data?.policyWarnings,
+        isZh,
+      ),
+    [parsedPreviewPlan, props.policyReport, props.importParsedPlan?.data?.policyWarnings, isZh],
   );
 
   return (
@@ -931,30 +987,22 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
             fullWidth
           />
 
-          {props.importParsedPlan ? (
+          {props.importParsedPlan && parsedPreviewPlan ? (
             <>
               <SectionHeader
                 title={t('program.parsedPreview', { defaultValue: 'Parsed Preview' })}
                 subtitle={props.importParsedPlan.data.name}
               />
-              {blacklistScan.matchedNames.length > 0 ? (
-                <View style={styles.blacklistBanner} testID="import-blacklist-warning">
-                  <Text style={styles.blacklistBannerTitle}>
-                    {t('program.blacklistPlanWarningTitle', {
-                      defaultValue: 'Restricted exercises detected',
-                    })}
-                  </Text>
-                  <Text style={styles.blacklistBannerBody}>
-                    {t('program.blacklistPlanWarningBody', {
-                      count: blacklistScan.matchedNames.length,
-                      names: blacklistScan.matchedNames.join(', '),
-                      alternatives: blacklistScan.alternatives.join(' / ') || '—',
-                      defaultValue: `Plan contains ${blacklistScan.matchedNames.length} blacklisted exercise(s): ${blacklistScan.matchedNames.join(', ')}. Suggested alternatives: ${blacklistScan.alternatives.join(' / ') || '—'}`,
-                    })}
-                  </Text>
-                </View>
-              ) : null}
-              <ImportedPlanPreview plan={parsedPlanToImportedPlan(props.importParsedPlan)} />
+              <PolicyPreflightBanner
+                lines={policyBanner.lines}
+                hasBlacklist={policyBanner.hasBlacklist}
+                t={t}
+                isZh={isZh}
+                testID="import-plan-policy-banner"
+                theme={theme}
+                styles={styles}
+              />
+              <ImportedPlanPreview plan={parsedPreviewPlan} />
               <Button
                 title={
                   props.importSaving
@@ -1122,22 +1170,42 @@ const createStyles = (theme: ColorPalette) =>
       color: theme.primaryText,
       fontWeight: '700',
     },
-    blacklistBanner: {
-      borderRadius: radius.lg,
-      backgroundColor: theme.dangerSoft,
+    policyBanner: {
+      borderRadius: radius.md,
       borderWidth: 1,
-      borderColor: theme.dangerBorder,
       padding: spacing.md,
       gap: spacing.xs,
     },
-    blacklistBannerTitle: {
+    policyBannerDanger: {
+      backgroundColor: theme.dangerSoft,
+      borderColor: theme.dangerBorder,
+    },
+    policyBannerWarning: {
+      backgroundColor: theme.warningSoft,
+      borderColor: theme.warningBorder,
+    },
+    policyBannerHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    policyBannerTitle: {
       ...typography.subhead,
-      color: theme.danger,
       fontWeight: '700',
     },
-    blacklistBannerBody: {
+    policyBannerSubtitle: {
+      ...typography.footnote,
+      color: theme.textPrimary,
+      fontWeight: '500',
+      fontVariant: ['tabular-nums'],
+    },
+    policyBannerList: {
+      gap: spacing.xs,
+    },
+    policyBannerBody: {
       ...typography.footnote,
       color: theme.textSecondary,
       lineHeight: 19,
+      fontVariant: ['tabular-nums'],
     },
   });

@@ -10,6 +10,7 @@ import {
   resolveFullMacroTargets,
   summarizeNutritionPeriod,
 } from '@/src/lib/nutrition';
+import { resolveBaselineNutritionTargets } from '@/src/services/nutritionTargetsFacade';
 import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
@@ -28,6 +29,31 @@ export interface WeeklyNutritionSummaryCardProps {
 const DEFAULT_TOTAL_DAYS = 7;
 const MAX_VISIBLE_STATUS_TAGS = 4;
 const NARROW_WIDTH_BREAKPOINT = 400;
+
+interface TargetAdherenceSummary {
+  overallPct: number | null;
+  trainingPct: number | null;
+  restPct: number | null;
+  proteinPct: number | null;
+  validDays: number;
+  ignoredPartialDays: number;
+}
+
+const clamp = (value: number, min: number, max: number): number =>
+  Math.max(min, Math.min(max, value));
+
+const round1 = (value: number): number => Math.round(value * 10) / 10;
+
+const avg = (values: number[]): number | null => {
+  if (values.length === 0) return null;
+  return values.reduce((sum, v) => sum + v, 0) / values.length;
+};
+
+const scoreCalorieAdherence = (actual: number, target: number): number => {
+  if (!(target > 0)) return 100;
+  const relErr = Math.abs(actual - target) / target;
+  return clamp(round1((1 - relErr) * 100), 0, 100);
+};
 
 export function WeeklyNutritionSummaryCard({
   entries,
@@ -48,6 +74,16 @@ export function WeeklyNutritionSummaryCard({
     [profile, latestBodyweightKg],
   );
 
+  const baselineTargets = useMemo(
+    () =>
+      resolveBaselineNutritionTargets({
+        profile,
+        latestBodyweightKg,
+        trainingDaysPerWeek: trainingDatesSet ? Math.min(7, trainingDatesSet.size) : undefined,
+      }),
+    [profile, latestBodyweightKg, trainingDatesSet],
+  );
+
   const summary = useMemo(
     () => summarizeNutritionPeriod(entries, fullTargets, totalDays),
     [entries, fullTargets, totalDays],
@@ -58,32 +94,103 @@ export function WeeklyNutritionSummaryCard({
     [summary, fullTargets.fatFloorGrams],
   );
 
-  const trainingRestCompare = useMemo(() => {
-    if (!trainingDatesSet) return null;
+  const targetAdherence = useMemo<TargetAdherenceSummary>(() => {
+    const allScores: number[] = [];
+    const trainingScores: number[] = [];
+    const restScores: number[] = [];
+    const proteinScores: number[] = [];
+    let ignoredPartialDays = 0;
 
-    let trainingSum = 0;
-    let trainingCount = 0;
-    let restSum = 0;
-    let restCount = 0;
+    for (const entry of entries) {
+      if (entry.isPartialLog) {
+        ignoredPartialDays += 1;
+        continue;
+      }
 
-    for (const point of summary.dailySeries ?? []) {
-      if (point.calories <= 0) continue;
-      if (trainingDatesSet.has(point.date)) {
-        trainingSum += point.calories;
-        trainingCount += 1;
-      } else {
-        restSum += point.calories;
-        restCount += 1;
+      const calories = entry.totalCalories ?? 0;
+      if (!(calories > 0)) continue;
+
+      const dayType =
+        entry.dayTypeOverride ??
+        (trainingDatesSet?.has(entry.date) ? 'training' : 'rest');
+
+      const calTarget =
+        typeof entry.resolvedCalorieTarget === 'number' &&
+        entry.resolvedCalorieTarget > 0
+          ? entry.resolvedCalorieTarget
+          : dayType === 'rest'
+            ? baselineTargets.dayTypeCalories.rest
+            : baselineTargets.dayTypeCalories.training;
+
+      if (calTarget > 0) {
+        const score = scoreCalorieAdherence(calories, calTarget);
+        allScores.push(score);
+        if (dayType === 'rest') {
+          restScores.push(score);
+        } else {
+          trainingScores.push(score);
+        }
+      }
+
+      const protTarget =
+        typeof entry.resolvedProteinTarget === 'number' &&
+        entry.resolvedProteinTarget > 0
+          ? entry.resolvedProteinTarget
+          : fullTargets.proteinTarget;
+
+      if (
+        protTarget > 0 &&
+        typeof entry.totalProtein === 'number' &&
+        Number.isFinite(entry.totalProtein)
+      ) {
+        proteinScores.push(
+          clamp(round1((entry.totalProtein / protTarget) * 100), 0, 100),
+        );
       }
     }
 
-    if (trainingCount === 0 || restCount === 0) return null;
+    const overallAvg = avg(allScores);
+    const trainingAvg = avg(trainingScores);
+    const restAvg = avg(restScores);
+    const proteinAvg = avg(proteinScores);
 
     return {
-      trainingAvg: Math.round(trainingSum / trainingCount),
-      restAvg: Math.round(restSum / restCount),
+      overallPct: overallAvg !== null ? Math.round(overallAvg) : null,
+      trainingPct: trainingAvg !== null ? Math.round(trainingAvg) : null,
+      restPct: restAvg !== null ? Math.round(restAvg) : null,
+      proteinPct: proteinAvg !== null ? Math.round(proteinAvg) : null,
+      validDays: allScores.length,
+      ignoredPartialDays,
     };
-  }, [trainingDatesSet, summary.dailySeries]);
+  }, [entries, trainingDatesSet, baselineTargets, fullTargets.proteinTarget]);
+
+  const targetAdherenceColor =
+    targetAdherence.overallPct === null
+      ? theme.textSecondary
+      : targetAdherence.overallPct >= 85
+        ? theme.success
+        : targetAdherence.overallPct >= 70
+          ? theme.primary
+          : theme.warning;
+
+  const dayTypeAdherenceText = useMemo(() => {
+    const parts: string[] = [];
+    if (targetAdherence.trainingPct !== null) {
+      parts.push(
+        isZh
+          ? `训练日 ${targetAdherence.trainingPct}%`
+          : `Train ${targetAdherence.trainingPct}%`,
+      );
+    }
+    if (targetAdherence.restPct !== null) {
+      parts.push(
+        isZh
+          ? `休息日 ${targetAdherence.restPct}%`
+          : `Rest ${targetAdherence.restPct}%`,
+      );
+    }
+    return parts.length > 0 ? parts.join(' · ') : null;
+  }, [targetAdherence.trainingPct, targetAdherence.restPct, isZh]);
 
   const tdeeInsight = useMemo(() => {
     if (!adaptiveTdee) return null;
@@ -133,7 +240,7 @@ export function WeeklyNutritionSummaryCard({
 
   const hasLogs = summary.loggedDays > 0;
 
-  const title = isZh ? '本周营养与蛋白达成' : 'Weekly Nutrition & Protein';
+  const title = isZh ? '本周营养与目标达标' : 'Weekly Nutrition & Adherence';
   const badgeText = hasLogs
     ? `${summary.loggedDays}/${summary.totalDays} ${isZh ? '天' : 'd'}`
     : isZh
@@ -141,11 +248,12 @@ export function WeeklyNutritionSummaryCard({
       : 'No logs';
 
   const proteinGoalMet =
-    summary.avgProtein !== null &&
-    fullTargets.proteinTarget > 0 &&
-    summary.avgProtein >= fullTargets.proteinTarget;
+    (targetAdherence.proteinPct !== null && targetAdherence.proteinPct >= 95) ||
+    (summary.avgProtein !== null &&
+      fullTargets.proteinTarget > 0 &&
+      summary.avgProtein >= fullTargets.proteinTarget);
 
-  const proteinRate = summary.proteinAdherenceRate;
+  const proteinRate = targetAdherence.proteinPct ?? summary.proteinAdherenceRate;
   const proteinSub =
     proteinRate !== null
       ? isNarrow
@@ -153,26 +261,31 @@ export function WeeklyNutritionSummaryCard({
           ? `目标 ${fullTargets.proteinTarget}g · 达标 ${proteinRate}%`
           : `Target ${fullTargets.proteinTarget}g · ${proteinRate}% hit`
         : isZh
-          ? `≥${fullTargets.proteinTarget}g · ${proteinRate}%`
-          : `≥${fullTargets.proteinTarget}g · ${proteinRate}%`
+          ? `达标率 ${proteinRate}%`
+          : `${proteinRate}% adherence`
       : isZh
         ? `目标 ${fullTargets.proteinTarget}g`
         : `Target ${fullTargets.proteinTarget}g`;
 
-  const caloriesSub = isNarrow
-    ? isZh
-      ? `周均目标 ${fullTargets.calorieTarget} kcal`
-      : `Weekly avg ${fullTargets.calorieTarget} kcal`
-    : isZh
-      ? `周均 ${fullTargets.calorieTarget}`
-      : `Wk avg ${fullTargets.calorieTarget}`;
+  const caloriesSub =
+    targetAdherence.overallPct !== null
+      ? isZh
+        ? `目标达标 ${targetAdherence.overallPct}%`
+        : `${targetAdherence.overallPct}% of target`
+      : isNarrow
+        ? isZh
+          ? `周均目标 ${fullTargets.calorieTarget} kcal`
+          : `Weekly avg ${fullTargets.calorieTarget} kcal`
+        : isZh
+          ? `周均 ${fullTargets.calorieTarget}`
+          : `Wk avg ${fullTargets.calorieTarget}`;
 
   const fatFloorViolationDays = adherence.fatFloorViolationDays;
   const hasFatViolation = fatFloorViolationDays > 0;
   const fatFloorSub = hasFatViolation
     ? isZh
-      ? `⚠ 底线 ≥ ${fullTargets.fatFloorGrams}g`
-      : `⚠ Floor ≥ ${fullTargets.fatFloorGrams}g`
+      ? `低于底线 ≥ ${fullTargets.fatFloorGrams}g`
+      : `Below ≥ ${fullTargets.fatFloorGrams}g`
     : isZh
       ? `底线 ≥ ${fullTargets.fatFloorGrams}g`
       : `Floor ≥ ${fullTargets.fatFloorGrams}g`;
@@ -186,7 +299,7 @@ export function WeeklyNutritionSummaryCard({
   const visibleStatusTags = summary.topStatusTags.slice(0, MAX_VISIBLE_STATUS_TAGS);
 
   return (
-    <Card variant="glass" padding={spacing.lg}>
+    <Card variant="glass" padding={spacing.lg} testID="weekly-nutrition-summary-card">
       <View style={styles.content}>
         <View style={styles.header}>
           <Text
@@ -218,8 +331,8 @@ export function WeeklyNutritionSummaryCard({
         {!hasLogs ? (
           <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
             {isZh
-              ? '本周暂未记录饮食。在首页「今日营养」打卡后，AI 周报将结合蛋白达标率与热量给出更精准的恢复建议。'
-              : 'No nutrition logged this week. Log your meals in “Today’s Nutrition” on the Home tab, and the AI weekly review will combine protein adherence and calories for sharper recovery guidance.'}
+              ? '本周暂未记录饮食。在首页「今日营养」打卡后，AI 周报将结合目标达标率与蛋白达成给出更精准的恢复建议。'
+              : 'No nutrition logged this week. Log your meals in “Today’s Nutrition” on the Home tab, and the AI weekly review will combine target adherence and protein intake for sharper recovery guidance.'}
           </Text>
         ) : (
           <>
@@ -232,6 +345,9 @@ export function WeeklyNutritionSummaryCard({
                 unit={summary.avgCalories !== null ? 'kcal' : undefined}
                 valueColor={theme.textPrimary}
                 sub={caloriesSub}
+                subColor={
+                  targetAdherence.overallPct !== null ? targetAdherenceColor : undefined
+                }
               />
               <StatCell
                 theme={theme}
@@ -269,11 +385,26 @@ export function WeeklyNutritionSummaryCard({
               />
             </View>
 
-            {trainingRestCompare ? (
+            {targetAdherence.overallPct !== null ? (
               <InsightRow
                 theme={theme}
-                label={isZh ? '训练日均 vs 休息日均' : 'Training vs Rest Avg'}
-                value={`${trainingRestCompare.trainingAvg} vs ${trainingRestCompare.restAvg} kcal`}
+                testID="weekly-nutrition-target-adherence"
+                label={isZh ? '目标达标率' : 'Target Adherence'}
+                value={
+                  targetAdherence.proteinPct !== null
+                    ? `${targetAdherence.overallPct}% · ${isZh ? '蛋白' : 'Protein'} ${targetAdherence.proteinPct}%`
+                    : `${targetAdherence.overallPct}%`
+                }
+                valueColor={targetAdherenceColor}
+              />
+            ) : null}
+
+            {dayTypeAdherenceText ? (
+              <InsightRow
+                theme={theme}
+                testID="weekly-nutrition-daytype-adherence"
+                label={isZh ? '按日型达标率' : 'By Day Type'}
+                value={dayTypeAdherenceText}
               />
             ) : null}
 
@@ -289,14 +420,20 @@ export function WeeklyNutritionSummaryCard({
               <View
                 style={[
                   styles.coverageRow,
-                  { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight },
+                  { backgroundColor: theme.surfaceMuted },
                 ]}
               >
                 <Text style={[styles.coverageText, { color: theme.textSecondary }]}>
                   {coverageLabel}
                 </Text>
                 <Text style={[styles.coverageValue, { color: theme.textPrimary }]}>
-                  {`${summary.macroLoggedDays}/${summary.totalDays} ${isZh ? '天' : 'd'} · ${coveragePctText}`}
+                  {`${summary.macroLoggedDays}/${summary.totalDays} ${isZh ? '天' : 'd'} · ${coveragePctText}${
+                    targetAdherence.ignoredPartialDays > 0
+                      ? isZh
+                        ? ` · 跳过 ${targetAdherence.ignoredPartialDays} 天不完整`
+                        : ` · ${targetAdherence.ignoredPartialDays} partial excl.`
+                      : ''
+                  }`}
                 </Text>
               </View>
 
@@ -404,7 +541,8 @@ function StatCell({
         isNarrow ? styles.statCellNarrow : styles.statCellWide,
         {
           backgroundColor: isWarningTone ? theme.warningSoft : theme.surfaceMuted,
-          borderColor: isWarningTone ? theme.warningBorder : theme.borderLight,
+          borderWidth: isWarningTone ? StyleSheet.hairlineWidth : 0,
+          borderColor: isWarningTone ? theme.warningBorder : 'transparent',
         },
       ]}
     >
@@ -450,14 +588,17 @@ interface InsightRowProps {
   theme: ColorPalette;
   label: string;
   value: string;
+  valueColor?: string;
+  testID?: string;
 }
 
-function InsightRow({ theme, label, value }: InsightRowProps) {
+function InsightRow({ theme, label, value, valueColor, testID }: InsightRowProps) {
   return (
     <View
+      testID={testID}
       style={[
         styles.insightRow,
-        { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight },
+        { backgroundColor: theme.surfaceMuted },
       ]}
     >
       <Text
@@ -467,7 +608,7 @@ function InsightRow({ theme, label, value }: InsightRowProps) {
         {label}
       </Text>
       <Text
-        style={[styles.insightValue, { color: theme.textPrimary }]}
+        style={[styles.insightValue, { color: valueColor ?? theme.textPrimary }]}
         numberOfLines={2}
       >
         {value}
@@ -519,7 +660,6 @@ const styles = StyleSheet.create({
   statCell: {
     minWidth: 0,
     borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.sm,
     gap: 2,
@@ -571,20 +711,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 6,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
     borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   insightLabel: {
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
     flexShrink: 0,
   },
   insightValue: {
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
@@ -626,31 +765,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 6,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
     borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   coverageText: {
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
   },
   coverageValue: {
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+    textAlign: 'right',
   },
   warningChip: {
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 6,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
   },
   warningChipText: {
-    fontSize: 11,
-    lineHeight: 16,
+    fontSize: 12,
+    lineHeight: 17,
     fontWeight: '600',
   },
 });

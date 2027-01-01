@@ -67,7 +67,10 @@ import {
   type MuscleRecoveryEntry,
   type WeeklyMuscleGroupHardSets,
 } from '@/src/repositories/analyticsRepository';
-import { getRecentSetFormAnalyses } from '@/src/repositories/formAnalysisRepository';
+import {
+  getMatchedFormAnalysesForAnalytics,
+  getRecentSetFormAnalyses,
+} from '@/src/repositories/formAnalysisRepository';
 import { parseWeeklyVolumeBounds } from '@/src/services/athleteCoachContextService';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
@@ -93,6 +96,7 @@ interface AnalyticsSnapshot {
   profile: Profile | null;
   personalRecords: ExercisePersonalRecord[];
   recentVbtRecords: SetFormAnalysisRecord[];
+  matchedFormAnalyses: SetFormAnalysisRecord[];
   achievementsResult: AchievementEvaluationResult | null;
 }
 
@@ -102,7 +106,7 @@ const EMPTY_SNAPSHOT: AnalyticsSnapshot = {
   bodyweight: [], muscleVolume: [], muscleRecovery: [], weeklyHardSets: [],
   volumeBounds: { min: 8, max: 16 }, weeklySessionProgress: { completed: 0, total: 0 },
   recentNutrition: [], recentTrainingDates: new Set(), profile: null,
-  personalRecords: [], recentVbtRecords: [], achievementsResult: null,
+  personalRecords: [], recentVbtRecords: [], matchedFormAnalyses: [], achievementsResult: null,
 };
 
 const DATE_RANGE_CONFIG: Record<
@@ -158,7 +162,8 @@ async function fetchAnalyticsSnapshot(
   const [
     weeklyVolume, sqE1rm, bnE1rm, dlE1rm, rpe, completionRate, bodyweight, muscleVolume,
     muscleRecovery, weeklyHardSets, sqCur, bnCur, dlCur, maxes, weekSessions, recent30dSessions,
-    activeCycle, recentNutrition, profile, personalRecords, recentVbtRecords, achievementsResult,
+    activeCycle, recentNutrition, profile, personalRecords, recentVbtRecords, matchedFormAnalyses,
+    achievementsResult,
   ] = await Promise.all([
     getWeeklyVolume(db, rangeCfg.weeks),
     getE1RMHistory(db, 'squat', rangeCfg.e1rmLimit),
@@ -180,7 +185,8 @@ async function fetchAnalyticsSnapshot(
     getRecentNutrition(db, 30),
     getProfile(db),
     getPersonalRecords(db, 10),
-    getRecentSetFormAnalyses(db, 3).catch(() => [] as SetFormAnalysisRecord[]),
+    getRecentSetFormAnalyses(db, 50).catch(() => [] as SetFormAnalysisRecord[]),
+    getMatchedFormAnalysesForAnalytics(db, 50).catch(() => [] as SetFormAnalysisRecord[]),
     getEvaluatedAchievements(db, { athleteSex }).catch(() => null as AchievementEvaluationResult | null),
   ]);
 
@@ -193,7 +199,8 @@ async function fetchAnalyticsSnapshot(
 
   return {
     weeklyVolume, rpe, completionRate, bodyweight, muscleVolume, muscleRecovery, weeklyHardSets,
-    volumeBounds, recentNutrition, profile, personalRecords, recentVbtRecords, achievementsResult,
+    volumeBounds, recentNutrition, profile, personalRecords, recentVbtRecords, matchedFormAnalyses,
+    achievementsResult,
     e1rmData: { squat: sqE1rm, bench: bnE1rm, deadlift: dlE1rm },
     currentE1rm: { squat: sqCur, bench: bnCur, deadlift: dlCur },
     savedMaxes: resolveSavedMaxes(maxes),
@@ -620,6 +627,7 @@ export function AnalyticsScreen() {
                 e1rmData={snapshot.e1rmData}
                 personalRecords={snapshot.personalRecords}
                 recentVbtRecords={snapshot.recentVbtRecords}
+                matchedFormAnalyses={snapshot.matchedFormAnalyses}
                 rpe={snapshot.rpe}
                 activeRangeLabel={activeRangeLabel}
                 isWideLayout={isWideLayout}

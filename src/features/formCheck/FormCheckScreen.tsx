@@ -12,7 +12,7 @@ import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { showAlert } from '@/src/lib/alert';
 import { triggerHapticSuccess } from '@/src/lib/haptics';
 import { saveSetFormAnalysis, updateSetFormAnalysisAiFeedback } from '@/src/repositories/formAnalysisRepository';
-import { updateWorkoutSet } from '@/src/repositories/workoutRepository';
+import { clearSessionAiSummary, updateWorkoutSet } from '@/src/repositories/workoutRepository';
 import { isAIConfigured, requestFormAnalysis } from '@/src/services/aiService';
 import { buildSetFormNoteSummary, recalculateReportWithCalibration } from '@/src/services/formAnalysis/analyzers';
 import { normalizeLiftFamily } from '@/src/services/formAnalysis/geometry';
@@ -698,6 +698,12 @@ export default function FormCheckScreen({
       flagSummary: current.flagSummary,
       reps: current.reps,
       aiFeedback: aiFeedbackRef.current,
+      trackingMode: current.trackingMode ?? 'barbell',
+      avgConfidence:
+        typeof current.avgConfidence === 'number' && Number.isFinite(current.avgConfidence)
+          ? current.avgConfidence
+          : null,
+      warnings: Array.isArray(current.warnings) ? current.warnings : [],
     });
 
     setSavedAnalysisId(saved.id);
@@ -705,6 +711,49 @@ export default function FormCheckScreen({
     setHistoryRefreshToken((n) => n + 1);
     return saved;
   }, [db, effectiveExerciseId, effectiveNameEn, effectiveNameZh, effectiveSessionId, effectiveSetId, weightKg]);
+
+  const resolveExistingLinkedSetState = useCallback(
+    async (
+      targetSetId: string,
+      targetWorkoutExerciseId: string | null,
+    ): Promise<{ existingNotes: string | undefined; existingAthleteRpe: number | null }> => {
+      const storeSet = findWorkoutSet(targetSetId, targetWorkoutExerciseId);
+      let dbRow: { notes: string | null; actual_rpe?: number | null } | null = null;
+      if (db && (storeSet?.notes === undefined || storeSet?.actualRpe === undefined)) {
+        dbRow = await db.getFirstAsync<{ notes: string | null; actual_rpe?: number | null }>(
+          'SELECT notes, actual_rpe FROM workout_sets WHERE id = ? LIMIT 1',
+          [targetSetId],
+        );
+      }
+
+      const existingNotes =
+        storeSet?.notes ?? linkedTarget?.existingNotes ?? dbRow?.notes ?? undefined;
+      const existingAthleteRpe =
+        typeof storeSet?.actualRpe === 'number' && Number.isFinite(storeSet.actualRpe)
+          ? storeSet.actualRpe
+          : typeof dbRow?.actual_rpe === 'number' && Number.isFinite(dbRow.actual_rpe)
+            ? dbRow.actual_rpe
+            : null;
+
+      return { existingNotes, existingAthleteRpe };
+    },
+    [db, linkedTarget?.existingNotes],
+  );
+
+  const invalidateLinkedSessionAiSummary = useCallback(
+    async (targetSessionId: string | null) => {
+      if (!db || !targetSessionId) return;
+      await clearSessionAiSummary(db, targetSessionId);
+      const activeState = useActiveWorkoutStore.getState();
+      if (activeState.session?.id === targetSessionId && typeof activeState.patchSession === 'function') {
+        activeState.patchSession({
+          aiSummaryJson: undefined,
+          aiSummaryStatus: 'not_requested',
+        });
+      }
+    },
+    [db],
+  );
 
   /* ---------------------------------------------------------------------- AI */
 
@@ -838,7 +887,9 @@ export default function FormCheckScreen({
 
     setSaving(true);
     try {
-      const appliedRpe = applyRpe && current.suggestedRpe != null ? current.suggestedRpe : null;
+      const vbtRpe = current.suggestedRpe != null ? current.suggestedRpe : null;
+      const shouldWriteActualRpe = applyRpe && vbtRpe != null;
+      let independentAthleteRpeAtSave: number | null = null;
 
       if (effectiveSetId) {
         const activeState = useActiveWorkoutStore.getState();
@@ -846,15 +897,11 @@ export default function FormCheckScreen({
           (effectiveSessionId && activeState.session?.id === effectiveSessionId) ||
             findWorkoutSet(effectiveSetId, effectiveWorkoutExerciseId),
         );
-        const storeSet = findWorkoutSet(effectiveSetId, effectiveWorkoutExerciseId);
-        let existingNotes = storeSet?.notes ?? linkedTarget?.existingNotes ?? undefined;
-        if (existingNotes === undefined) {
-          const row = await db.getFirstAsync<{ notes: string | null }>(
-            'SELECT notes FROM workout_sets WHERE id = ? LIMIT 1',
-            [effectiveSetId],
-          );
-          existingNotes = row?.notes ?? undefined;
-        }
+        const { existingNotes, existingAthleteRpe } = await resolveExistingLinkedSetState(
+          effectiveSetId,
+          effectiveWorkoutExerciseId,
+        );
+        independentAthleteRpeAtSave = existingAthleteRpe;
 
         const nextNotes = buildSetNotes(
           existingNotes,
@@ -863,7 +910,8 @@ export default function FormCheckScreen({
 
         const setUpdates = {
           ...(typeof reps === 'number' && Number.isFinite(reps) ? { actualReps: reps } : {}),
-          ...(appliedRpe != null ? { actualRpe: appliedRpe } : {}),
+          ...(vbtRpe != null ? { vbtSuggestedRpe: vbtRpe } : {}),
+          ...(shouldWriteActualRpe ? { actualRpe: vbtRpe } : {}),
           notes: nextNotes,
         };
 
@@ -874,7 +922,10 @@ export default function FormCheckScreen({
         }
       }
 
-      await persistAnalysisRecord(appliedRpe);
+      await persistAnalysisRecord(independentAthleteRpeAtSave);
+      if (effectiveSetId) {
+        await invalidateLinkedSessionAiSummary(effectiveSessionId);
+      }
       setShowBackfillModal(false);
 
       if (!embeddedInTab && Boolean(setId)) {
@@ -909,9 +960,10 @@ export default function FormCheckScreen({
     effectiveSetNumber,
     effectiveWorkoutExerciseId,
     embeddedInTab,
-    linkedTarget?.existingNotes,
+    invalidateLinkedSessionAiSummary,
     locale,
     persistAnalysisRecord,
+    resolveExistingLinkedSetState,
     router,
     setId,
   ]);
@@ -932,33 +984,33 @@ export default function FormCheckScreen({
     setSaving(true);
     try {
       const repsToApply = current.repCount > 0 ? current.repCount : (effectivePlannedReps ?? 1);
-      const appliedRpe = current.suggestedRpe != null ? current.suggestedRpe : null;
+      const vbtRpe = current.suggestedRpe != null ? current.suggestedRpe : null;
 
       const activeState = useActiveWorkoutStore.getState();
       const isInActiveStore = Boolean(
         (effectiveSessionId && activeState.session?.id === effectiveSessionId) ||
           findWorkoutSet(effectiveSetId, effectiveWorkoutExerciseId),
       );
-      const storeSet = findWorkoutSet(effectiveSetId, effectiveWorkoutExerciseId);
-      let existingNotes = storeSet?.notes ?? linkedTarget?.existingNotes ?? undefined;
-      if (existingNotes === undefined) {
-        const row = await db.getFirstAsync<{ notes: string | null }>(
-          'SELECT notes FROM workout_sets WHERE id = ? LIMIT 1',
-          [effectiveSetId],
-        );
-        existingNotes = row?.notes ?? undefined;
-      }
+      const { existingNotes, existingAthleteRpe } = await resolveExistingLinkedSetState(
+        effectiveSetId,
+        effectiveWorkoutExerciseId,
+      );
 
       const nextNotes = buildSetNotes(
         existingNotes,
         buildSetFormNoteSummary(current, repsToApply, locale),
       );
 
+      // Always persist vbtSuggestedRpe independently; only prefill actualRpe when
+      // the athlete has not already logged their own actualRpe on this set.
+      const shouldPrefillEmptyActualRpe = existingAthleteRpe == null && vbtRpe != null;
+
       const setUpdates = {
         ...(typeof repsToApply === 'number' && Number.isFinite(repsToApply)
           ? { actualReps: repsToApply }
           : {}),
-        ...(appliedRpe != null ? { actualRpe: appliedRpe } : {}),
+        ...(vbtRpe != null ? { vbtSuggestedRpe: vbtRpe } : {}),
+        ...(shouldPrefillEmptyActualRpe ? { actualRpe: vbtRpe } : {}),
         notes: nextNotes,
       };
 
@@ -968,7 +1020,8 @@ export default function FormCheckScreen({
         await updateWorkoutSet(db, effectiveSetId, setUpdates);
       }
 
-      await persistAnalysisRecord(appliedRpe);
+      await persistAnalysisRecord(existingAthleteRpe);
+      await invalidateLinkedSessionAiSummary(effectiveSessionId);
       triggerHapticSuccess();
 
       if (!embeddedInTab) {
@@ -997,9 +1050,10 @@ export default function FormCheckScreen({
     effectiveSetId,
     effectiveWorkoutExerciseId,
     embeddedInTab,
-    linkedTarget?.existingNotes,
+    invalidateLinkedSessionAiSummary,
     locale,
     persistAnalysisRecord,
+    resolveExistingLinkedSetState,
     router,
     saving,
   ]);
@@ -1386,6 +1440,14 @@ export default function FormCheckScreen({
 
   const oneTapReps = report ? (report.repCount > 0 ? report.repCount : (effectivePlannedReps ?? 1)) : 0;
   const oneTapRpe = report?.suggestedRpe ?? null;
+  const liveLinkedStoreSet = effectiveSetId
+    ? findWorkoutSet(effectiveSetId, effectiveWorkoutExerciseId)
+    : null;
+  const liveLoggedAthleteRpe =
+    typeof liveLinkedStoreSet?.actualRpe === 'number' &&
+    Number.isFinite(liveLinkedStoreSet.actualRpe)
+      ? liveLinkedStoreSet.actualRpe
+      : null;
 
   const oneTapApplyHeaderNode =
     Boolean(setId) && report ? (
@@ -1404,9 +1466,13 @@ export default function FormCheckScreen({
           </Text>
           <Text style={[styles.oneTapApplySummary, { color: colors.textSecondary }]}>
             {oneTapRpe != null
-              ? (locale === 'en'
-                  ? `Writes ${oneTapReps} reps + VBT RPE ${formatRpeBadge(oneTapRpe)} and returns to your active set.`
-                  : `直接写入 ${oneTapReps} 次与 VBT 建议 RPE ${formatRpeBadge(oneTapRpe)}，并立即返回训练记录。`)
+              ? liveLoggedAthleteRpe != null
+                ? (locale === 'en'
+                    ? `Writes ${oneTapReps} reps + VBT RPE ${formatRpeBadge(oneTapRpe)} (preserves your logged RPE ${formatRpeBadge(liveLoggedAthleteRpe)}) and returns.`
+                    : `写入 ${oneTapReps} 次与 VBT RPE ${formatRpeBadge(oneTapRpe)}（保留你已填的 RPE ${formatRpeBadge(liveLoggedAthleteRpe)}），并返回训练。`)
+                : (locale === 'en'
+                    ? `Writes ${oneTapReps} reps + VBT RPE ${formatRpeBadge(oneTapRpe)} and returns to your active set.`
+                    : `直接写入 ${oneTapReps} 次与 VBT 建议 RPE ${formatRpeBadge(oneTapRpe)}，并立即返回训练记录。`)
               : (locale === 'en'
                   ? `Writes ${oneTapReps} reps and returns to your active set.`
                   : `直接写入 ${oneTapReps} 次并立即返回训练记录。`)}

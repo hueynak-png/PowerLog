@@ -1175,18 +1175,27 @@ export const enhanceProposalWithAi = async (
           }))
       : undefined;
 
+    const clampText = (value: string, maxLen: number): string =>
+      value.length <= maxLen ? value : `${value.slice(0, Math.max(0, maxLen - 1))}…`;
+
     const deterministicOpsSummary = proposal.operations.slice(0, 30).map((op) => {
+      let line: string;
       if (op.kind === 'update_set') {
-        return `W${op.weekNumber}D${op.dayNumber} ${op.exerciseNameEn} Set ${op.setNumber}: ${op.before.targetLoad ?? 'RPE'} -> ${op.after.targetLoad ?? op.after.targetRpe ?? 'same'} (${op.reasonEn})`;
+        line = `W${op.weekNumber}D${op.dayNumber} ${op.exerciseNameEn} Set ${op.setNumber}: ${op.before.targetLoad ?? 'RPE'} -> ${op.after.targetLoad ?? op.after.targetRpe ?? 'same'} (${op.reasonEn})`;
+      } else if (op.kind === 'remove_set') {
+        line = `W${op.weekNumber}D${op.dayNumber} ${op.exerciseNameEn} Set ${op.setNumber}: remove (${op.reasonEn})`;
+      } else if (op.kind === 'update_week_phase') {
+        line = `Week ${op.weekNumber}: phase ${op.beforePhase} -> ${op.afterPhase}`;
+      } else {
+        line = op.reasonEn;
       }
-      if (op.kind === 'remove_set') {
-        return `W${op.weekNumber}D${op.dayNumber} ${op.exerciseNameEn} Set ${op.setNumber}: remove (${op.reasonEn})`;
-      }
-      if (op.kind === 'update_week_phase') {
-        return `Week ${op.weekNumber}: phase ${op.beforePhase} -> ${op.afterPhase}`;
-      }
-      return op.reasonEn;
+      return clampText(line, 240);
     });
+
+    const rawPainNotes =
+      proposal.signals.painNotes.length > 0
+        ? clampText(proposal.signals.painNotes.join('; '), 500)
+        : undefined;
 
     const enrichedPayload: FatigueAdjustmentRequest = {
       programId: proposal.programId,
@@ -1207,10 +1216,7 @@ export const enhanceProposalWithAi = async (
         recentRpeDeviation: proposal.signals.overallAvgRpeDeviation ?? undefined,
         lastDeloadWeeksAgo: proposal.signals.lastDeloadWeeksAgo ?? undefined,
         avgRpe: proposal.signals.overallAvgRpe ?? undefined,
-        painNotes:
-          proposal.signals.painNotes.length > 0
-            ? proposal.signals.painNotes.join('; ')
-            : undefined,
+        painNotes: rawPainNotes,
       },
       liftTrends,
       ...(muscleRecoverySummary && muscleRecoverySummary.length > 0
@@ -1221,9 +1227,9 @@ export const enhanceProposalWithAi = async (
       ...(recentOutcomes.length > 0
         ? {
             recentInterventionOutcomes: recentOutcomes.map((item) => ({
-              appliedAt: item.appliedAt,
-              triggerType: item.triggerType,
-              summary: item.summary,
+              appliedAt: clampText(item.appliedAt, 40),
+              triggerType: clampText(item.triggerType, 60),
+              summary: clampText(item.summary, 240),
               rpeDeviationBefore: item.rpeDeviationBefore,
               rpeDeviationAfter: item.rpeDeviationAfter,
               verdict: item.verdict,

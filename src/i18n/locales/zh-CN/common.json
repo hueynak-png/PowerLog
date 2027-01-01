@@ -502,7 +502,9 @@
     "plateIncrementStandard": "标准 2.5 kg",
     "plateIncrementFineBench": "卧推 1.25 kg 微调",
     "blacklistPlanWarningTitle": "计划包含禁用动作",
-    "blacklistPlanWarningBody": "计划包含 {{count}} 个黑名单动作：{{names}}。建议替换为：{{alternatives}}"
+    "blacklistPlanWarningBody": "计划包含 {{count}} 个黑名单动作：{{names}}。建议替换为：{{alternatives}}",
+    "policyPreflightTitle": "运动员策略预检提示",
+    "policyPreflightSubtitle": "检测到 {{count}} 项动作限制或周容量提醒（仍可按需保存）："
   },
   "review": {
     "weeklyReview": "周报",

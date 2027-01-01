@@ -1564,4 +1564,85 @@ describe('Plan Adjustment Engine (microcycle & macrocycle)', () => {
     mockIsAIConfigured.mockReturnValue(false);
     mockRequestFatigueAdjustment.mockReset();
   });
+
+  it('defensively clamps painNotes (<=500), deterministicOpsSummary (<=240), and recentInterventionOutcomes[].summary (<=240) for backend Zod bounds', async () => {
+    const db = await createMigratedDb();
+    const fixture = await seedTestProgram(db);
+    const longPain = `[PAIN] ${'shoulder discomfort '.repeat(40)}`;
+    const longReason = 'long outcome summary '.repeat(20);
+
+    await db.runAsync(
+      `INSERT INTO plan_adjustment_history (
+        id, program_id, scope, trigger_source, mode, status, summary_text,
+        reason_codes_json, operations_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'pah-long-1',
+        fixture.programId,
+        'intra_week',
+        'manual_program',
+        'targeted_load',
+        'applied',
+        longReason,
+        '[]',
+        '[]',
+        '2026-05-01T10:00:00.000Z',
+      ],
+    );
+
+    await logCompletedSession(db, {
+      id: 'ws-ai-clamp',
+      programDayId: fixture.w1d1Id,
+      date: '2026-05-04',
+      exercises: [
+        {
+          id: 'we-ai-clamp',
+          exerciseId: fixture.squatExId,
+          sets: [
+            {
+              id: 'wset-clamp-1',
+              setNumber: 1,
+              actualWeight: 160,
+              plannedReps: 5,
+              actualReps: 5,
+              plannedRpe: 7.5,
+              actualRpe: 9.5,
+              notes: longPain,
+            },
+          ],
+        },
+      ],
+    });
+
+    mockIsAIConfigured.mockReturnValue(true);
+    mockRequestFatigueAdjustment.mockResolvedValue({
+      adjustments: [],
+      summary: { overallReadiness: 'fatigued', mainReason: 'Test', setsAdjusted: 0, averageAdjustment: 0 },
+    });
+
+    await evaluateIntraWeekAdjustment(db, fixture.programId, {
+      referenceDate: '2026-05-05',
+      useAi: true,
+    });
+
+    expect(mockRequestFatigueAdjustment).toHaveBeenCalledTimes(1);
+    const payload = mockRequestFatigueAdjustment.mock.calls[0]?.[0] as {
+      fatigueSignals?: { painNotes?: string };
+      deterministicOpsSummary?: string[];
+      recentInterventionOutcomes?: Array<{ summary: string }>;
+    };
+
+    expect(payload.fatigueSignals?.painNotes).toBeDefined();
+    expect((payload.fatigueSignals?.painNotes ?? '').length).toBeLessThanOrEqual(500);
+    for (const line of payload.deterministicOpsSummary ?? []) {
+      expect(line.length).toBeLessThanOrEqual(240);
+    }
+    expect(payload.recentInterventionOutcomes?.length).toBeGreaterThan(0);
+    for (const outcome of payload.recentInterventionOutcomes ?? []) {
+      expect(outcome.summary.length).toBeLessThanOrEqual(240);
+    }
+
+    mockIsAIConfigured.mockReturnValue(false);
+    mockRequestFatigueAdjustment.mockReset();
+  });
 });

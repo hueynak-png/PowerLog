@@ -84,8 +84,10 @@ jest.mock('@/src/repositories/formAnalysisRepository', () => ({
 }));
 
 const mockRepoUpdateWorkoutSet = jest.fn(async (..._args: unknown[]) => undefined);
+const mockClearSessionAiSummary = jest.fn(async (..._args: unknown[]) => undefined);
 jest.mock('@/src/repositories/workoutRepository', () => ({
   updateWorkoutSet: (...args: unknown[]) => mockRepoUpdateWorkoutSet(...args),
+  clearSessionAiSummary: (...args: unknown[]) => mockClearSessionAiSummary(...args),
   getRecentWorkouts: jest.fn(async () => []),
   getWorkoutExercises: jest.fn(async () => []),
   getWorkoutSets: jest.fn(async () => []),
@@ -310,7 +312,7 @@ describe('Phase 3 Wave B — FormCheck VBT Loop, Design Primitives & English Loc
 
     mockActiveWorkoutState = {
       isActive: true,
-      session: { id: 'sess-1', date: '2026-12-31' },
+      session: { id: 'sess-1', date: '2026-12-31', aiSummaryJson: '{"verdict":"stale"}' },
       exercises: [
         {
           id: 'we-1',
@@ -318,6 +320,7 @@ describe('Phase 3 Wave B — FormCheck VBT Loop, Design Primitives & English Loc
         },
       ],
       updateSet: mockStoreUpdateSet,
+      patchSession: jest.fn(),
     };
     mockTimerState = {
       restRemainingSec: 95,
@@ -333,7 +336,7 @@ describe('Phase 3 Wave B — FormCheck VBT Loop, Design Primitives & English Loc
     const texts = collectAllStrings(screen.toJSON());
     expect(texts.filter((str) => CJK_REGEX.test(str))).toEqual([]);
 
-    // 1 tap writes reps + VBT RPE, persists analysis record, and returns immediately
+    // 1 tap writes reps + vbtSuggestedRpe + prefills empty actualRpe, saves v23 provenance, and invalidates stale AI summary
     fireEvent.press(oneTapBtn);
 
     await waitFor(() => {
@@ -342,6 +345,7 @@ describe('Phase 3 Wave B — FormCheck VBT Loop, Design Primitives & English Loc
         'set-1',
         expect.objectContaining({
           actualReps: 5,
+          vbtSuggestedRpe: 8,
           actualRpe: 8,
           notes: expect.stringContaining('[Form]'),
         }),
@@ -352,10 +356,79 @@ describe('Phase 3 Wave B — FormCheck VBT Loop, Design Primitives & English Loc
       expect.objectContaining({
         workoutSetId: 'set-1',
         repCount: 5,
-        actualRpeAtSave: 8,
+        suggestedRpe: 8,
+        actualRpeAtSave: null,
+        trackingMode: 'barbell',
+        avgConfidence: 0.94,
+        warnings: [],
       }),
     );
+    expect(mockClearSessionAiSummary).toHaveBeenCalledWith(mockDb, 'sess-1');
+    expect(mockActiveWorkoutState.patchSession).toHaveBeenCalledWith({
+      aiSummaryJson: undefined,
+      aiSummaryStatus: 'not_requested',
+    });
     expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves existing athlete-entered actualRpe while persisting vbtSuggestedRpe and v23 provenance', async () => {
+    mockSearchParams = {
+      sessionId: 'sess-1',
+      workoutExerciseId: 'we-1',
+      setId: 'set-1',
+      setNumber: '1',
+      exerciseId: 'squat',
+      liftFamily: 'squat',
+      nameEn: 'Competition Squat',
+      nameZh: '比赛深蹲',
+      weight: '160',
+    };
+
+    const mockPatch = jest.fn();
+    mockActiveWorkoutState = {
+      isActive: true,
+      session: { id: 'sess-1', date: '2026-12-31' },
+      exercises: [
+        {
+          id: 'we-1',
+          sets: [{ id: 'set-1', setNumber: 1, actualRpe: 7, notes: 'Belt on' }],
+        },
+      ],
+      updateSet: mockStoreUpdateSet,
+      patchSession: mockPatch,
+    };
+
+    const screen = render(<FormCheckScreen initialReport={syntheticReport} />);
+    const oneTapBtn = await screen.findByTestId('one-tap-apply-return-btn');
+
+    // Summary explicitly notes that logged RPE 7 is preserved (zero raw Chinese)
+    const texts = collectAllStrings(screen.toJSON());
+    expect(texts.filter((str) => CJK_REGEX.test(str))).toEqual([]);
+    expect(texts.join(' ')).toContain('preserves your logged RPE 7');
+
+    fireEvent.press(oneTapBtn);
+
+    await waitFor(() => {
+      expect(mockStoreUpdateSet).toHaveBeenCalledTimes(1);
+    });
+    const setPatchPayload = (mockStoreUpdateSet.mock.calls[0] as unknown[])[2] as Record<string, unknown>;
+    expect(setPatchPayload.actualReps).toBe(5);
+    expect(setPatchPayload.vbtSuggestedRpe).toBe(8);
+    // Must NEVER silently overwrite existing athlete-entered actualRpe (7)
+    expect('actualRpe' in setPatchPayload).toBe(false);
+
+    expect(mockSaveSetFormAnalysis).toHaveBeenCalledWith(
+      mockDb,
+      expect.objectContaining({
+        workoutSetId: 'set-1',
+        suggestedRpe: 8,
+        actualRpeAtSave: 7,
+        trackingMode: 'barbell',
+        avgConfidence: 0.94,
+        warnings: [],
+      }),
+    );
+    expect(mockClearSessionAiSummary).toHaveBeenCalledWith(mockDb, 'sess-1');
   });
 
   it('renders FormReportSection, FormCheckModals, and WorkoutSetLinkerModal via AnimatedSheet + SheetHeader with zero Chinese leak in English', async () => {
