@@ -25,6 +25,7 @@ jest.mock('./syncService', () => {
   return {
     getLocalSyncStatus: () => mockStatus,
     getSyncStatus: jest.fn(),
+    getWebClientId: () => 'test-client',
     isSyncConflictError: (error: unknown) =>
       error instanceof MockSyncConflictError || (error instanceof Error && error.name === 'SyncConflictError'),
     subscribeToSyncStatus: jest.fn(),
@@ -38,11 +39,23 @@ jest.mock('@/src/db/database', () => ({
 }));
 jest.mock('@/src/db/persistenceEvents', () => ({
   subscribeToDatabasePersisted: jest.fn(),
+  runWithoutPersistenceNotification: async <T,>(fn: () => Promise<T>): Promise<T> => fn(),
+  isPersistenceNotificationSuppressed: () => false,
 }));
 jest.mock('@/src/lib/storageNamespace', () => ({
   getActiveUserId: jest.fn(() => null),
 }));
 
+import { getActiveDatabase } from '@/src/db/database';
+import { createTables } from '@/src/db/schema';
+import type { PowerLogDatabase } from '@/src/db/types';
+import initSqlJs from 'sql.js/dist/sql-asm.js';
+import {
+  captureTableState,
+  loadDeltaSyncState,
+  saveDeltaSyncState,
+  SNAPSHOT_CHECKPOINT_DELTA_OPS_THRESHOLD,
+} from './deltaSyncService';
 import {
   checkSyncState,
   createInitialCloudBackup,
@@ -618,5 +631,225 @@ describe('web automatic cloud backup', () => {
       disposeAutoSync();
       jest.useRealTimers();
     }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 5.1 A2: Delta-First primary channel + low-frequency archival checkpoint
+  // ---------------------------------------------------------------------------
+  describe('Phase 5.1 A2 delta-first sync with real SQLite _sync_state', () => {
+    const createSqlTestDb = async (): Promise<PowerLogDatabase> => {
+      const SQL = await initSqlJs();
+      const raw = new SQL.Database();
+      raw.run('PRAGMA foreign_keys = ON');
+      const norm = (params?: unknown[]) => (params ?? []).map((v) => (v === undefined ? null : v));
+      const db = {
+        runAsync: async (sql: string, params?: unknown[]) => {
+          raw.run(sql, norm(params) as (string | number | null | Uint8Array)[]);
+          return { changes: raw.getRowsModified(), lastInsertRowId: 0 };
+        },
+        getAllAsync: async <T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> => {
+          const stmt = raw.prepare(sql);
+          stmt.bind(norm(params) as (string | number | null | Uint8Array)[]);
+          const rows: T[] = [];
+          while (stmt.step()) rows.push(stmt.getAsObject() as T);
+          stmt.free();
+          return rows;
+        },
+        getFirstAsync: async <T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | null> => {
+          const stmt = raw.prepare(sql);
+          stmt.bind(norm(params) as (string | number | null | Uint8Array)[]);
+          const row = stmt.step() ? (stmt.getAsObject() as T) : null;
+          stmt.free();
+          return row;
+        },
+        execAsync: async (sql: string) => { raw.exec(sql); },
+        withBatchAsync: async <T>(fn: () => Promise<T>): Promise<T> => {
+          raw.run('BEGIN TRANSACTION');
+          try {
+            const res = await fn();
+            raw.run('COMMIT');
+            return res;
+          } catch (err) {
+            raw.run('ROLLBACK');
+            throw err;
+          }
+        },
+      } as unknown as PowerLogDatabase;
+      await createTables(db);
+      return db;
+    };
+
+    afterEach(() => {
+      jest.mocked(getActiveDatabase).mockReturnValue(null);
+      jest.restoreAllMocks();
+    });
+
+    it('syncs normal set/nutrition edits via delta-only without uploading a full snapshot when checkpoint is fresh', async () => {
+      const db = await createSqlTestDb();
+      jest.mocked(getActiveDatabase).mockReturnValue(db);
+      const baseline = await captureTableState(db);
+      const freshSnapshotAt = new Date().toISOString();
+      await saveDeltaSyncState(db, {
+        initialized: true,
+        lastSeq: 10,
+        fingerprints: baseline.fingerprints,
+        lastSnapshotAt: freshSnapshotAt,
+        lastSnapshotSha256: localPayload.meta.sha256,
+        lastSnapshotSeq: 10,
+        deltaOpsSinceSnapshot: 0,
+      });
+
+      mockStatus = {
+        state: 'pending',
+        pending: true,
+        conflict: false,
+        latestSnapshot: remoteSnapshot(localPayload.meta.sha256),
+        lastSyncedSha256: localPayload.meta.sha256,
+        lastSyncedAt: freshSnapshotAt,
+      };
+
+      await db.runAsync(
+        'INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)',
+        ['bw-delta-only', '2026-12-29', 82.4, 'quick mobile log'],
+      );
+
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/api/sync/delta/pull')) {
+          return new Response(JSON.stringify({
+            success: true,
+            data: { ops: [], nextSeq: 10, latestSeq: 10, hasMore: false, earliestSeq: 1, historyTruncated: false },
+          }), { status: 200 });
+        }
+        if (url.includes('/api/sync/delta/push')) {
+          return new Response(JSON.stringify({
+            success: true,
+            data: { accepted: 1, latestSeq: 11, opSeqs: {} },
+          }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      });
+
+      const ok = await flushAutoSync();
+      expect(ok).toBe(true);
+      expect(mockStatus.state).toBe('synced');
+      expect(mockStatus.pending).toBe(false);
+      // Primary delta channel succeeded; zero full snapshots uploaded!
+      expect(mockUploadSnapshot).not.toHaveBeenCalled();
+      expect(fetchSpy.mock.calls.some(([url]) => String(url).includes('/api/sync/delta/push'))).toBe(true);
+      expect((await loadDeltaSyncState(db)).deltaOpsSinceSnapshot).toBe(1);
+    });
+
+    it('uploads a low-frequency archival snapshot checkpoint once delta ops hit threshold and resets counter', async () => {
+      const db = await createSqlTestDb();
+      jest.mocked(getActiveDatabase).mockReturnValue(db);
+      const baseline = await captureTableState(db);
+      const recentAt = new Date().toISOString();
+      await saveDeltaSyncState(db, {
+        initialized: true,
+        lastSeq: 59,
+        fingerprints: baseline.fingerprints,
+        lastSnapshotAt: recentAt,
+        lastSnapshotSha256: localPayload.meta.sha256,
+        lastSnapshotSeq: 10,
+        deltaOpsSinceSnapshot: SNAPSHOT_CHECKPOINT_DELTA_OPS_THRESHOLD - 1,
+      });
+
+      mockStatus = {
+        state: 'pending',
+        pending: true,
+        conflict: false,
+        latestSnapshot: remoteSnapshot(localPayload.meta.sha256),
+        lastSyncedSha256: localPayload.meta.sha256,
+        lastSyncedAt: recentAt,
+      };
+
+      const checkpointHash = '9'.repeat(64);
+      mockCreateSnapshotUploadPayload.mockResolvedValue({
+        ...localPayload,
+        meta: { ...localPayload.meta, sha256: checkpointHash },
+      });
+      mockUploadSnapshot.mockResolvedValue({
+        ...remoteSnapshot(checkpointHash),
+        deltaSeq: 60,
+      });
+
+      await db.runAsync(
+        'INSERT INTO rest_days (date, reason, created_at) VALUES (?, ?, ?)',
+        ['2026-12-30', 'deload rest', '2026-12-30T08:00:00.000Z'],
+      );
+
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/api/sync/delta/pull')) {
+          return new Response(JSON.stringify({
+            success: true,
+            data: { ops: [], nextSeq: 59, latestSeq: 59, hasMore: false, earliestSeq: 1, historyTruncated: false },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          success: true,
+          data: { accepted: 1, latestSeq: 60, opSeqs: {} },
+        }), { status: 200 });
+      });
+
+      const ok = await flushAutoSync();
+      expect(ok).toBe(true);
+      expect(mockUploadSnapshot).toHaveBeenCalledTimes(1);
+      expect(mockUploadSnapshot).toHaveBeenCalledWith(
+        expect.any(Uint8Array),
+        expect.objectContaining({ sha256: checkpointHash }),
+        'auto',
+        expect.objectContaining({ expectedSha256: localPayload.meta.sha256, deltaSeq: 59 }),
+      );
+      expect((await loadDeltaSyncState(db)).deltaOpsSinceSnapshot).toBe(0);
+    });
+
+    it('checkSyncState resolves cleanly via delta sync without raising false conflict when local DB hash differs from older archival snapshot', async () => {
+      const db = await createSqlTestDb();
+      jest.mocked(getActiveDatabase).mockReturnValue(db);
+      const baseline = await captureTableState(db);
+      await saveDeltaSyncState(db, {
+        initialized: true,
+        lastSeq: 10,
+        fingerprints: baseline.fingerprints,
+        lastSnapshotAt: new Date().toISOString(),
+        lastSnapshotSha256: 'a'.repeat(64),
+        lastSnapshotSeq: 10,
+        deltaOpsSinceSnapshot: 2,
+      });
+
+      mockStatus = {
+        state: 'synced',
+        pending: false,
+        conflict: false,
+        latestSnapshot: remoteSnapshot('a'.repeat(64)),
+        lastSyncedSha256: 'a'.repeat(64),
+      };
+      mockGetSyncStatus.mockResolvedValue({
+        syncId: 'sync-1',
+        createdAt: '2026-07-24T00:00:00.000Z',
+        latestSnapshot: remoteSnapshot('b'.repeat(64)),
+      });
+      mockCreateSnapshotUploadPayload.mockResolvedValue({
+        ...localPayload,
+        meta: { ...localPayload.meta, sha256: 'c'.repeat(64) },
+      });
+
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/api/sync/delta/pull')) {
+          return new Response(JSON.stringify({
+            success: true,
+            data: { ops: [], nextSeq: 10, latestSeq: 10, hasMore: false, earliestSeq: 1, historyTruncated: false },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true, data: { accepted: 0, latestSeq: 10, opSeqs: {} } }), { status: 200 });
+      });
+
+      const status = await checkSyncState();
+      expect(status.state).toBe('synced');
+      expect(status.conflict).toBe(false);
+    });
   });
 });

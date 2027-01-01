@@ -69,6 +69,8 @@ export const restoreLatestCloudSnapshot = async (
   const restored = await restoreSnapshotBytes(bytes, {
     supportedSchemaVersion: dependencies.supportedSchemaVersion,
     runReplacement: dependencies.runLocalReplacement,
+    deltaRestoreCursorSeq: meta.deltaSeq,
+    snapshotMeta: { createdAt: meta.createdAt, sha256: meta.sha256 },
     validateDatabaseSnapshot: dependencies.validateDatabaseSnapshot,
     exportLocalSnapshot: dependencies.exportLocalSnapshot,
     createPreRestoreBackup: dependencies.createPreRestoreBackup,

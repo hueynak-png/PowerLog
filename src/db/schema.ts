@@ -318,5 +318,26 @@ CREATE TABLE IF NOT EXISTS program_day_reschedules (
       rpe_deload_rules TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS _sync_state (
+      id TEXT PRIMARY KEY NOT NULL,
+      initialized INTEGER NOT NULL DEFAULT 0,
+      last_seq INTEGER NOT NULL DEFAULT 0,
+      pending_cursor_advance INTEGER NOT NULL DEFAULT 0,
+      deferred_ops_json TEXT,
+      last_snapshot_at TEXT,
+      last_snapshot_sha256 TEXT,
+      last_snapshot_seq INTEGER,
+      delta_ops_since_snapshot INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS _sync_row_fingerprints (
+      table_name TEXT NOT NULL,
+      row_id TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      last_server_seq INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (table_name, row_id)
+    );
 `);
 };

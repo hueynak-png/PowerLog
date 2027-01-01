@@ -83,7 +83,7 @@ describe('runMigrations PRAGMA gate and v22 migration', () => {
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
     expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(23);
+    expect(CURRENT_SCHEMA_VERSION).toBe(24);
   });
 
   it('migrates legacy localStorage athlete-coach SSOT profile into SQLite during v21 -> v22 upgrade', async () => {
@@ -143,7 +143,7 @@ describe('runMigrations PRAGMA gate and v22 migration', () => {
     const versionRow = await db.getFirstAsync<{ version: number }>(
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
-    expect(versionRow?.version).toBe(23);
+    expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
   });
 
   it('upgrades a v22 database to v23 adding VBT provenance and intervention ledger columns with zero subsequent PRAGMAs', async () => {
@@ -228,6 +228,80 @@ describe('runMigrations PRAGMA gate and v22 migration', () => {
     queries.length = 0;
     await runMigrations(db);
     expect(queries.filter((sql) => sql.startsWith('PRAGMA table_info('))).toEqual([]);
+  });
+
+  it('migrates legacy localStorage delta sync state into SQLite _sync_state and _sync_row_fingerprints during v23 -> v24 upgrade and clears localStorage', async () => {
+    const storage = new Map<string, string>();
+    storage.set(
+      'ironbase-delta-sync-state-v1',
+      JSON.stringify({
+        version: 1,
+        initialized: true,
+        lastSeq: 42,
+        rowHashes: {
+          rest_days: {
+            '2026-12-28': '{"date":"2026-12-28"}',
+          },
+        },
+        deferredOps: [],
+        pendingCursorAdvance: true,
+      }),
+    );
+    const localStorageMock = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    };
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        localStorage: localStorageMock,
+      },
+    });
+
+    const { db } = await createSqlJsTestDb();
+    await db.execAsync(`
+      CREATE TABLE schema_version (version INTEGER NOT NULL);
+      INSERT INTO schema_version (version) VALUES (23);
+    `);
+
+    await runMigrations(db);
+
+    const syncState = await db.getFirstAsync<{
+      id: string;
+      initialized: number;
+      last_seq: number;
+      pending_cursor_advance: number;
+    }>('SELECT * FROM _sync_state WHERE id = ?', ['default']);
+    expect(syncState).toMatchObject({
+      id: 'default',
+      initialized: 1,
+      last_seq: 42,
+      pending_cursor_advance: 1,
+    });
+
+    const fingerprintRow = await db.getFirstAsync<{
+      table_name: string;
+      row_id: string;
+      fingerprint: string;
+      last_server_seq: number;
+    }>('SELECT * FROM _sync_row_fingerprints WHERE table_name = ? AND row_id = ?', [
+      'rest_days',
+      '2026-12-28',
+    ]);
+    expect(fingerprintRow).toMatchObject({
+      table_name: 'rest_days',
+      row_id: '2026-12-28',
+      fingerprint: '{"date":"2026-12-28"}',
+      last_server_seq: 0,
+    });
+
+    expect(localStorageMock.getItem('ironbase-delta-sync-state-v1')).toBeNull();
+
+    const versionRow = await db.getFirstAsync<{ version: number }>(
+      'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
+    );
+    expect(versionRow?.version).toBe(24);
   });
 
   it('still adds missing columns when upgrading from an older schema version (< CURRENT_SCHEMA_VERSION)', async () => {

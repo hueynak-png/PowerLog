@@ -10,12 +10,14 @@ import {
 } from '@/src/db/database';
 import { createTables } from '@/src/db/schema';
 import type { PowerLogDatabase } from '@/src/db/types';
+import { getScopedLocalStorageItem } from '@/src/lib/storageNamespace';
 
 import {
   captureTableState,
+  clearDeltaSyncState,
   diffFingerprintsToOps,
-  loadPersistedDeltaState,
-  savePersistedDeltaState,
+  loadDeltaSyncState,
+  saveDeltaSyncState,
   syncDeltaWithCloud,
 } from './deltaSyncService';
 import { importBackupFile } from './localBackupService';
@@ -141,7 +143,8 @@ describe('local backup file import', () => {
     const validBytes = await createValidSnapshotBytes();
     backupFile = { arrayBuffer: async () => validBytes.buffer.slice(validBytes.byteOffset, validBytes.byteOffset + validBytes.byteLength) } as unknown as File;
     // The device is fully synced with the cloud before the import.
-    savePersistedDeltaState({ initialized: true, lastSeq: 20, fingerprints: (await captureTableState(db)).fingerprints });
+    await clearDeltaSyncState(db);
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 20, fingerprints: (await captureTableState(db)).fingerprints });
 
     jest.mocked(getDatabase).mockResolvedValue(db);
     jest.mocked(exportDatabaseSnapshot).mockResolvedValue(new Uint8Array([1]));
@@ -161,15 +164,16 @@ describe('local backup file import', () => {
   });
 
   it('re-baselines delta sync after the import so the next sync pushes 0 ops', async () => {
-    const staleState = loadPersistedDeltaState();
+    const staleState = await loadDeltaSyncState(db);
     const cloud = createCloud();
     jest.spyOn(globalThis, 'fetch').mockImplementation(cloud.fetchImpl);
 
     await expect(importBackupFile(backupFile)).resolves.toEqual(preRestoreBackup);
+    expect(getScopedLocalStorageItem('ironbase-delta-sync-state-v1')).toBeNull();
 
     // Without the rebaseline, the stale baseline would push the import as a mass diff.
     expect(diffFingerprintsToOps(staleState, await captureTableState(db))).toHaveLength(3);
-    expect(loadPersistedDeltaState()).toEqual({
+    expect(await loadDeltaSyncState(db)).toMatchObject({
       initialized: true, lastSeq: 21, fingerprints: (await captureTableState(db)).fingerprints,
     });
 
@@ -183,8 +187,9 @@ describe('local backup file import', () => {
     jest.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
 
     await expect(importBackupFile(backupFile)).resolves.toEqual(preRestoreBackup);
+    expect(getScopedLocalStorageItem('ironbase-delta-sync-state-v1')).toBeNull();
 
-    expect(loadPersistedDeltaState()).toEqual({
+    expect(await loadDeltaSyncState(db)).toMatchObject({
       initialized: true,
       lastSeq: 20,
       fingerprints: (await captureTableState(db)).fingerprints,
@@ -193,11 +198,11 @@ describe('local backup file import', () => {
     const cloud = createCloud();
     const result = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
     expect(result).toMatchObject({ pushedOps: 0, appliedRemoteOps: 0, latestSeq: 21 });
-    expect(loadPersistedDeltaState().pendingCursorAdvance).toBeUndefined();
+    expect((await loadDeltaSyncState(db)).pendingCursorAdvance).toBeUndefined();
   });
 
   it('rolls back and leaves the delta baseline untouched when the replacement fails', async () => {
-    const before = loadPersistedDeltaState();
+    const before = await loadDeltaSyncState(db);
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     jest.mocked(replaceDatabaseSnapshot)
       .mockRejectedValueOnce(new Error('IndexedDB write failed'))
@@ -207,6 +212,6 @@ describe('local backup file import', () => {
 
     expect(replaceDatabaseSnapshot).toHaveBeenLastCalledWith(new Uint8Array([1]));
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(loadPersistedDeltaState()).toEqual(before);
+    expect(await loadDeltaSyncState(db)).toEqual(before);
   });
 });

@@ -43,6 +43,7 @@ export interface UploadSnapshotHeaders {
   appVersion?: string;
   platform?: string;
   clientId?: string;
+  deltaSeq?: string;
 }
 
 const textEncoder = new TextEncoder();
@@ -57,6 +58,26 @@ const sha256Hex = async (input: string | Uint8Array | ArrayBuffer): Promise<stri
   return toHex(await crypto.subtle.digest('SHA-256', data as BufferSource));
 };
 
+const parseOptionalNonNegInt = (value?: string): number | undefined => {
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+};
+
+const resolveLatestDeltaSeq = async (env: Env, syncKeyId: string): Promise<number | undefined> => {
+  try {
+    const row = await env.SYNC_DB.prepare(
+      'SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM sync_delta_ops WHERE sync_key_id = ?',
+    ).bind(syncKeyId).first<{ latest_seq: number }>();
+    if (!row) return undefined;
+    const latest = Number(row.latest_seq);
+    return Number.isFinite(latest) ? latest : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 const latestSnapshotForKey = async (env: Env, syncKeyId: string): Promise<SnapshotManifestRow | null> =>
   env.SYNC_DB.prepare(
     `SELECT id, sync_key_id, r2_key, created_at, size_bytes, sha256, schema_version, app_version, platform, client_id
@@ -66,7 +87,7 @@ const latestSnapshotForKey = async (env: Env, syncKeyId: string): Promise<Snapsh
      LIMIT 1`,
   ).bind(syncKeyId).first<SnapshotManifestRow>();
 
-const toSnapshotMeta = (row: SnapshotManifestRow) => ({
+const toSnapshotMeta = (row: SnapshotManifestRow, deltaSeq?: number) => ({
   id: row.id,
   createdAt: row.created_at,
   sizeBytes: row.size_bytes,
@@ -75,9 +96,14 @@ const toSnapshotMeta = (row: SnapshotManifestRow) => ({
   appVersion: row.app_version ?? undefined,
   platform: row.platform ?? undefined,
   clientId: row.client_id ?? undefined,
+  ...(deltaSeq !== undefined ? { deltaSeq } : {}),
 });
 
-const snapshotDownloadResponse = (row: SnapshotManifestRow, body: ReadableStream | null): Response =>
+const snapshotDownloadResponse = (
+  row: SnapshotManifestRow,
+  body: ReadableStream | null,
+  deltaSeq?: number,
+): Response =>
   new Response(body, {
     status: 200,
     headers: {
@@ -89,6 +115,9 @@ const snapshotDownloadResponse = (row: SnapshotManifestRow, body: ReadableStream
       'X-PowerLog-Schema-Version': String(row.schema_version),
       'X-PowerLog-Snapshot-Id': row.id,
       'X-PowerLog-Snapshot-Sha256': row.sha256,
+      ...(deltaSeq !== undefined
+        ? { 'X-PowerLog-Snapshot-Delta-Seq': String(deltaSeq) }
+        : {}),
     },
   });
 
@@ -164,7 +193,7 @@ export const listSnapshotsForKey = async (env: Env, syncKeyId: string): Promise<
      LIMIT ?`,
   ).bind(syncKeyId, MAX_HISTORY_SNAPSHOTS).all<SnapshotManifestRow>();
 
-  return jsonResponse({ success: true, data: (result.results ?? []).map(toSnapshotMeta) });
+  return jsonResponse({ success: true, data: (result.results ?? []).map((row) => toSnapshotMeta(row)) });
 };
 
 export const downloadLatestSnapshotForKey = async (env: Env, syncKeyId: string): Promise<Response> => {
@@ -174,7 +203,10 @@ export const downloadLatestSnapshotForKey = async (env: Env, syncKeyId: string):
   const object = await env.SYNC_SNAPSHOTS.get(latest.r2_key);
   if (!object) return jsonResponse({ error: 'Snapshot object missing' }, 404);
 
-  return snapshotDownloadResponse(latest, object.body);
+  const deltaSeq = parseOptionalNonNegInt(
+    (object as { customMetadata?: Record<string, string> }).customMetadata?.deltaSeq,
+  );
+  return snapshotDownloadResponse(latest, object.body, deltaSeq);
 };
 
 export const downloadSnapshotByIdForKey = async (
@@ -198,7 +230,10 @@ export const downloadSnapshotByIdForKey = async (
   const object = await env.SYNC_SNAPSHOTS.get(row.r2_key);
   if (!object) return jsonResponse({ error: 'Snapshot object missing' }, 404);
 
-  return snapshotDownloadResponse(row, object.body);
+  const deltaSeq = parseOptionalNonNegInt(
+    (object as { customMetadata?: Record<string, string> }).customMetadata?.deltaSeq,
+  );
+  return snapshotDownloadResponse(row, object.body, deltaSeq);
 };
 
 export const uploadSnapshotForKey = async (
@@ -231,6 +266,14 @@ export const uploadSnapshotForKey = async (
     }
   }
 
+  let headerDeltaSeq: number | undefined;
+  if (rawHeaders.deltaSeq !== undefined) {
+    headerDeltaSeq = parseOptionalNonNegInt(rawHeaders.deltaSeq);
+    if (headerDeltaSeq === undefined) {
+      return jsonResponse({ error: 'Invalid X-PowerLog-Delta-Seq header' }, 400);
+    }
+  }
+
   if (snapshot.byteLength === 0) {
     return jsonResponse({ error: 'Snapshot body is empty' }, 400);
   }
@@ -244,6 +287,11 @@ export const uploadSnapshotForKey = async (
   }
 
   const existingSnapshot = await latestSnapshotForKey(env, syncKeyId);
+
+  const snapshotDeltaSeq =
+    headerDeltaSeq !== undefined
+      ? headerDeltaSeq
+      : await resolveLatestDeltaSeq(env, syncKeyId);
 
   if (expectedSha === 'none') {
     if (existingSnapshot) {
@@ -267,7 +315,10 @@ export const uploadSnapshotForKey = async (
     existingSnapshot &&
     existingSnapshot.sha256.toLowerCase() === actualHash
   ) {
-    return jsonResponse({ success: true, data: toSnapshotMeta(existingSnapshot), deduplicated: true }, 201);
+    return jsonResponse(
+      { success: true, data: toSnapshotMeta(existingSnapshot, snapshotDeltaSeq), deduplicated: true },
+      201,
+    );
   }
 
   const syncKeyRow = await env.SYNC_DB.prepare(
@@ -289,6 +340,7 @@ export const uploadSnapshotForKey = async (
       sha256: actualHash,
       schemaVersion: String(parsedHeaders.data.schemaVersion),
       createdAt,
+      ...(snapshotDeltaSeq !== undefined ? { deltaSeq: String(snapshotDeltaSeq) } : {}),
     },
   });
 
@@ -416,7 +468,7 @@ export const uploadSnapshotForKey = async (
     await pruneOldSnapshots(env, syncKeyId);
   }
 
-  return jsonResponse({ success: true, data: toSnapshotMeta(inserted) }, 201);
+  return jsonResponse({ success: true, data: toSnapshotMeta(inserted, snapshotDeltaSeq) }, 201);
 };
 
 // ---------------------------------------------------------------------------
@@ -585,6 +637,25 @@ export const pushDeltaOpsForKey = async (
 
     const latestSeq = Number(latestRow?.latest_seq ?? 0);
 
+    const opSeqs: Record<string, number> = {};
+    const OP_SEQ_QUERY_CHUNK_SIZE = 80;
+    for (let offset = 0; offset < ops.length; offset += OP_SEQ_QUERY_CHUNK_SIZE) {
+      const chunk = ops.slice(offset, offset + OP_SEQ_QUERY_CHUNK_SIZE);
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(', ');
+      const seqRows = await env.SYNC_DB.prepare(
+        `SELECT id, seq FROM sync_delta_ops WHERE sync_key_id = ? AND id IN (${placeholders})`,
+      )
+        .bind(syncKeyId, ...chunk.map((op) => op.id))
+        .all<{ id: string; seq: number }>();
+      for (const row of seqRows.results ?? []) {
+        const seq = Number(row.seq);
+        if (Number.isFinite(seq)) {
+          opSeqs[row.id] = seq;
+        }
+      }
+    }
+
     if (ops.length > 0) {
       if (executionCtx && typeof executionCtx.waitUntil === 'function') {
         try {
@@ -603,6 +674,7 @@ export const pushDeltaOpsForKey = async (
         data: {
           accepted: ops.length,
           latestSeq,
+          opSeqs,
         },
       },
       200,
@@ -654,10 +726,13 @@ export const pullDeltaOpsForKey = async (
     const pageRows = hasMore ? allRows.slice(0, limit) : allRows;
 
     const latestRow = await env.SYNC_DB.prepare(
-      'SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM sync_delta_ops WHERE sync_key_id = ?',
-    ).bind(syncKeyId).first<{ latest_seq: number }>();
+      'SELECT COALESCE(MAX(seq), 0) AS latest_seq, MIN(seq) AS earliest_seq FROM sync_delta_ops WHERE sync_key_id = ?',
+    ).bind(syncKeyId).first<{ latest_seq: number; earliest_seq: number | null }>();
 
     const latestSeq = Number(latestRow?.latest_seq ?? 0);
+    const earliestSeq = latestRow?.earliest_seq != null ? Number(latestRow.earliest_seq) : null;
+    const historyTruncated =
+      sinceSeq > 0 && earliestSeq !== null && sinceSeq < earliestSeq - 1;
     const nextSeq = pageRows.length > 0 ? Number(pageRows[pageRows.length - 1].seq) : sinceSeq;
 
     const ops = pageRows.map((row) => {
@@ -690,6 +765,8 @@ export const pullDeltaOpsForKey = async (
           nextSeq,
           latestSeq,
           hasMore,
+          earliestSeq,
+          historyTruncated,
         },
       },
       200,

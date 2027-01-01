@@ -144,10 +144,15 @@ export const createMemoryD1 = async (
 
 export const createMemoryR2 = () => {
   const objects = new Map<string, Uint8Array>();
+  const customMetadataMap = new Map<string, Record<string, string>>();
   const encoder = new TextEncoder();
 
   const bucket = {
-    async put(key: string, value: ReadableStream | ArrayBuffer | ArrayBufferView | string) {
+    async put(
+      key: string,
+      value: ReadableStream | ArrayBuffer | ArrayBufferView | string,
+      options?: { customMetadata?: Record<string, string> },
+    ) {
       let bytes: Uint8Array;
       if (value instanceof Uint8Array) {
         bytes = new Uint8Array(value);
@@ -161,7 +166,12 @@ export const createMemoryR2 = () => {
         bytes = new Uint8Array(await new Response(value).arrayBuffer());
       }
       objects.set(key, bytes);
-      return { key, size: bytes.byteLength } as unknown as R2Object;
+      if (options?.customMetadata) {
+        customMetadataMap.set(key, { ...options.customMetadata });
+      } else {
+        customMetadataMap.delete(key);
+      }
+      return { key, size: bytes.byteLength, customMetadata: customMetadataMap.get(key) } as unknown as R2Object;
     },
     async get(key: string) {
       const bytes = objects.get(key);
@@ -169,6 +179,7 @@ export const createMemoryR2 = () => {
       return {
         key,
         size: bytes.byteLength,
+        customMetadata: customMetadataMap.get(key),
         body: new ReadableStream({
           start(controller) {
             controller.enqueue(bytes);

@@ -1,4 +1,4 @@
-import { getScopedLocalStorageItem } from '@/src/lib/storageNamespace';
+import { getScopedLocalStorageItem, removeScopedLocalStorageItem } from '@/src/lib/storageNamespace';
 
 import {
   runPostSeedLegacyMigrations,
@@ -11,10 +11,12 @@ import { seedPrograms } from './seedPrograms';
 import { seedProgramSummaries } from './seedProgramSummaries';
 import type { PowerLogDatabase } from './types';
 
-export const CURRENT_SCHEMA_VERSION = 23;
+export const CURRENT_SCHEMA_VERSION = 24;
 
 const LEGACY_COACH_PROFILE_STORAGE_KEY = 'ironbase-athlete-coach-ssot';
 const DEFAULT_COACH_PROFILE_ROW_ID = 'default';
+const LEGACY_DELTA_SYNC_STATE_STORAGE_KEY = 'ironbase-delta-sync-state-v1';
+const DEFAULT_SYNC_STATE_ROW_ID = 'default';
 
 /**
  * Ensures all declarative columns for a table exist using a single
@@ -187,6 +189,106 @@ const migrateLegacyCoachProfileToSqlite = async (db: PowerLogDatabase): Promise<
   }
 };
 
+/**
+ * v23→v24: One-time best-effort migration of the legacy localStorage delta sync
+ * state (`ironbase-delta-sync-state-v1`) into the local-only SQLite
+ * `_sync_state` and `_sync_row_fingerprints` tables.
+ *
+ * Idempotent: bails out immediately when the `_sync_state` default row already
+ * exists. On success the legacy localStorage key is removed so the 5 MB
+ * localStorage quota is freed right away.
+ */
+const migrateLegacyDeltaSyncStateToSqlite = async (db: PowerLogDatabase): Promise<void> => {
+  try {
+    const existing = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM _sync_state WHERE id = ? LIMIT 1',
+      [DEFAULT_SYNC_STATE_ROW_ID],
+    );
+    if (existing) return;
+
+    const raw = getScopedLocalStorageItem(LEGACY_DELTA_SYNC_STATE_STORAGE_KEY);
+    if (!raw) return;
+
+    let parsed: Record<string, unknown>;
+    try {
+      const json = JSON.parse(raw) as unknown;
+      if (!json || typeof json !== 'object' || Array.isArray(json)) return;
+      parsed = json as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const initialized = parsed.initialized === true ? 1 : 0;
+    const numericLastSeq = Number(parsed.lastSeq);
+    const lastSeq =
+      Number.isFinite(numericLastSeq) && numericLastSeq >= 0 ? Math.floor(numericLastSeq) : 0;
+    const pendingCursorAdvance = parsed.pendingCursorAdvance === true ? 1 : 0;
+    const deferredOpsJson =
+      Array.isArray(parsed.deferredOps) && parsed.deferredOps.length > 0
+        ? JSON.stringify(parsed.deferredOps)
+        : null;
+    const rawHashes = parsed.rowHashes ?? parsed.fingerprints;
+
+    const fingerprints: Array<{ tableName: string; rowId: string; fingerprint: string }> = [];
+    if (rawHashes && typeof rawHashes === 'object' && !Array.isArray(rawHashes)) {
+      for (const [tableName, rowMap] of Object.entries(rawHashes as Record<string, unknown>)) {
+        if (typeof tableName !== 'string' || tableName.length === 0) continue;
+        if (!rowMap || typeof rowMap !== 'object' || Array.isArray(rowMap)) continue;
+        for (const [rowId, rawFingerprint] of Object.entries(rowMap as Record<string, unknown>)) {
+          if (typeof rowId !== 'string' || rowId.length === 0) continue;
+          if (rawFingerprint === null || rawFingerprint === undefined) continue;
+          const fingerprint =
+            typeof rawFingerprint === 'string' ? rawFingerprint : String(rawFingerprint);
+          if (fingerprint.length === 0) continue;
+          fingerprints.push({ tableName, rowId, fingerprint });
+        }
+      }
+    }
+
+    const updatedAt = new Date().toISOString();
+
+    const writeState = async (): Promise<void> => {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO _sync_state (
+          id, initialized, last_seq, pending_cursor_advance, deferred_ops_json,
+          delta_ops_since_snapshot, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          DEFAULT_SYNC_STATE_ROW_ID,
+          initialized,
+          lastSeq,
+          pendingCursorAdvance,
+          deferredOpsJson,
+          0,
+          updatedAt,
+        ],
+      );
+
+      for (const entry of fingerprints) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO _sync_row_fingerprints (table_name, row_id, fingerprint, last_server_seq)
+           VALUES (?, ?, ?, ?)`,
+          [entry.tableName, entry.rowId, entry.fingerprint, 0],
+        );
+      }
+    };
+
+    const batchRunner = (
+      db as unknown as { withBatchAsync?: (task: () => Promise<void>) => Promise<void> }
+    ).withBatchAsync;
+
+    if (typeof batchRunner === 'function') {
+      await batchRunner.call(db, writeState);
+    } else {
+      await writeState();
+    }
+
+    removeScopedLocalStorageItem(LEGACY_DELTA_SYNC_STATE_STORAGE_KEY);
+  } catch {
+    // Best-effort migration: never block DB boot.
+  }
+};
+
 export const runMigrations = async (db: PowerLogDatabase): Promise<void> => {
   await db.execAsync(`
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -210,6 +312,9 @@ CREATE TABLE IF NOT EXISTS schema_version (
   // v21→v22: adds `athlete_coach_profile` table and migrates legacy localStorage SSOT.
   // v22→v23: adds VBT provenance columns (`set_form_analyses`, `workout_sets`) and
   //          intervention outcome ledger columns (`plan_adjustment_history`).
+  // v23→v24: adds local-only `_sync_state` and `_sync_row_fingerprints` tables and
+  //          migrates legacy `localStorage` delta sync state
+  //          (`ironbase-delta-sync-state-v1`) into SQLite.
 
   if (fromVersion < CURRENT_SCHEMA_VERSION) {
     await ensureTableColumns(db);
@@ -244,7 +349,7 @@ CREATE TABLE IF NOT EXISTS schema_version (
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Post-seed legacy data migrations (v < 18) & recent upgrades (v20..v22)
+  // 4. Post-seed legacy data migrations (v < 18) & recent upgrades (v20..v23)
   // ---------------------------------------------------------------------------
   await runPostSeedLegacyMigrations(db, fromVersion);
 
@@ -272,6 +377,11 @@ CREATE TABLE IF NOT EXISTS schema_version (
   // v21→v22: Migrate any existing localStorage coach profile into SQLite.
   if (fromVersion < 22) {
     await migrateLegacyCoachProfileToSqlite(db);
+  }
+
+  // v23→v24: Migrate legacy localStorage delta sync state into SQLite `_sync_state`.
+  if (fromVersion < 24) {
+    await migrateLegacyDeltaSyncStateToSqlite(db);
   }
 
   // ---------------------------------------------------------------------------

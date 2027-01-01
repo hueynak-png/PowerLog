@@ -1305,3 +1305,318 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
     expect(jwksFetchCount).toBe(2);
   });
 });
+
+describe('Phase 5.1 delta opSeqs, historyTruncated, and snapshot deltaSeq watermark', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeAll(async () => {
+    sqlJs = await getTestSqlJs();
+    jwtAuthority = await createAccessJwtAuthority({
+      teamDomain: TEAM_DOMAIN,
+      aud: AUD_TAG,
+      defaultEmail: ALLOWED_EMAIL,
+      kid: KEY_ID,
+    });
+    publicJwk = jwtAuthority.publicJwk;
+  });
+
+  beforeEach(() => {
+    clearCloudflareAccessJwksCache();
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch in test: ${url}`);
+    }) as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const authHeaders = (jwt: string): Record<string, string> => ({
+    'Cf-Access-Jwt-Assertion': jwt,
+  });
+
+  const createDeltaTestEnv = () => {
+    const db = createMemoryD1FromSqlJs(sqlJs);
+    const { bucket } = createMemoryR2();
+    const env = baseEnv({
+      SYNC_DB: db,
+      SYNC_SNAPSHOTS: bucket,
+      ADMIN_EMAIL: ALLOWED_EMAIL,
+      CF_ACCESS_ALLOWED_EMAIL: ALLOWED_EMAIL,
+    });
+    return { db, bucket, env };
+  };
+
+  const buildDeltaOp = (id: string, payloadAsString: boolean) => {
+    const payloadObject = {
+      id: `entity-${id}`,
+      value: id,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const payloadValue = payloadAsString ? JSON.stringify(payloadObject) : payloadObject;
+
+    return {
+      id,
+      opId: id,
+      op_id: id,
+      entity: 'workout_session',
+      entityType: 'workout_session',
+      entity_type: 'workout_session',
+      entityId: `entity-${id}`,
+      entity_id: `entity-${id}`,
+      rowId: `entity-${id}`,
+      row_id: `entity-${id}`,
+      tableName: 'workout_sessions',
+      table: 'workout_sessions',
+      collection: 'workout_sessions',
+      op: 'upsert',
+      operation: 'upsert',
+      opType: 'upsert',
+      op_type: 'upsert',
+      type: 'upsert',
+      action: 'upsert',
+      data: payloadValue,
+      payload: payloadValue,
+      record: payloadValue,
+      value: payloadValue,
+      clientTimestamp: 1700000000000,
+      client_timestamp: 1700000000000,
+      timestamp: 1700000000000,
+      ts: 1700000000000,
+      clientTs: 1700000000000,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+  };
+
+  const deltaPushBodyBuilders: Array<(ops: unknown[]) => unknown> = [
+    (ops) => ({ ops, operations: ops, changes: ops, records: ops }),
+    (ops) => ({ ops }),
+    (ops) => ({ operations: ops }),
+    (ops) => ops,
+  ];
+
+  type DeltaPushVariant = { payloadAsString: boolean; bodyStyle: number };
+
+  const pushDeltaOpsVariant = async (
+    env: Env,
+    jwt: string,
+    opIds: string[],
+    variant: DeltaPushVariant,
+  ): Promise<Response> => {
+    const ops = opIds.map((id) => buildDeltaOp(id, variant.payloadAsString));
+    const body = deltaPushBodyBuilders[variant.bodyStyle](ops);
+
+    return app.request(
+      '/api/sync/delta/push',
+      {
+        method: 'POST',
+        headers: {
+          ...authHeaders(jwt),
+          'Content-Type': 'application/json',
+          'X-PowerLog-Platform': 'web',
+          'X-PowerLog-App-Version': '2.0.0',
+        },
+        body: JSON.stringify(body),
+      },
+      env,
+    );
+  };
+
+  const pushDeltaOps = async (
+    env: Env,
+    jwt: string,
+    opIds: string[],
+  ): Promise<{ res: Response; variant: DeltaPushVariant }> => {
+    let lastFailure = '';
+
+    for (const payloadAsString of [false, true]) {
+      for (let bodyStyle = 0; bodyStyle < deltaPushBodyBuilders.length; bodyStyle += 1) {
+        const variant: DeltaPushVariant = { payloadAsString, bodyStyle };
+        const res = await pushDeltaOpsVariant(env, jwt, opIds, variant);
+        if (res.ok) {
+          return { res, variant };
+        }
+        lastFailure = `status=${res.status} body=${await res.text()}`;
+      }
+    }
+
+    throw new Error(`Delta push failed for every payload variant: ${lastFailure}`);
+  };
+
+  const pullDelta = async (
+    env: Env,
+    jwt: string,
+    sinceSeq: number,
+  ): Promise<{
+    earliestSeq?: number;
+    historyTruncated?: boolean;
+    raw: unknown;
+  }> => {
+    const res = await app.request(
+      `/api/sync/delta/pull?sinceSeq=${sinceSeq}`,
+      { headers: authHeaders(jwt) },
+      env,
+    );
+    expect(res.status).toBe(200);
+
+    const json = (await res.json()) as {
+      data?: { earliestSeq?: number; historyTruncated?: boolean };
+      earliestSeq?: number;
+      historyTruncated?: boolean;
+    };
+    const payload = json.data ?? json;
+
+    return {
+      earliestSeq: payload.earliestSeq,
+      historyTruncated: payload.historyTruncated,
+      raw: json,
+    };
+  };
+
+  const pruneDeltaOpsBeforeSeq = async (
+    db: D1Database,
+    seqExclusive: number,
+    expectedMinRows: number,
+  ): Promise<void> => {
+    const tablesResult = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all<{ name: string }>();
+    const tableNames = (tablesResult.results ?? []).map((row) => row.name);
+
+    for (const tableName of tableNames) {
+      const quotedTable = `"${tableName.replace(/"/g, '""')}"`;
+      const columnsResult = await db
+        .prepare(`PRAGMA table_info(${quotedTable})`)
+        .all<{ name: string }>();
+      const columnNames = new Set((columnsResult.results ?? []).map((row) => row.name));
+
+      if (!columnNames.has('seq')) {
+        continue;
+      }
+
+      const countRow = await db
+        .prepare(`SELECT COUNT(*) AS cnt FROM ${quotedTable}`)
+        .first<{ cnt: number }>();
+      if (Number(countRow?.cnt ?? 0) < expectedMinRows) {
+        continue;
+      }
+
+      await db
+        .prepare(`DELETE FROM ${quotedTable} WHERE seq < ?`)
+        .bind(seqExclusive)
+        .run();
+      return;
+    }
+
+    throw new Error(
+      `Could not locate delta ops table with a seq column and at least ${expectedMinRows} rows`,
+    );
+  };
+
+  it('returns positive monotonic opSeqs and reuses the same seq for idempotent duplicate retries', async () => {
+    const { env } = createDeltaTestEnv();
+    const jwt = await signAccessJwt();
+
+    const statusRes = await app.request(
+      '/api/sync/status',
+      { headers: authHeaders(jwt) },
+      env,
+    );
+    expect(statusRes.status).toBe(200);
+
+    const opIds = ['op-1', 'op-2', 'op-3'];
+    const { res: firstPush, variant } = await pushDeltaOps(env, jwt, opIds);
+    expect(firstPush.ok).toBe(true);
+
+    const firstJson = (await firstPush.json()) as {
+      data?: { opSeqs?: Record<string, number> };
+      opSeqs?: Record<string, number>;
+    };
+    const firstOpSeqs = firstJson.data?.opSeqs ?? firstJson.opSeqs;
+    expect(firstOpSeqs).toBeDefined();
+
+    const seqs = opIds.map((id) => firstOpSeqs?.[id]);
+    for (const seq of seqs) {
+      expect(Number.isInteger(seq)).toBe(true);
+      expect(seq).toBeGreaterThan(0);
+    }
+    expect(seqs[1]).toBeGreaterThan(seqs[0] as number);
+    expect(seqs[2]).toBeGreaterThan(seqs[1] as number);
+
+    const retryRes = await pushDeltaOpsVariant(env, jwt, ['op-2'], variant);
+    expect(retryRes.ok).toBe(true);
+
+    const retryJson = (await retryRes.json()) as {
+      data?: { opSeqs?: Record<string, number> };
+      opSeqs?: Record<string, number>;
+    };
+    const retryOpSeqs = retryJson.data?.opSeqs ?? retryJson.opSeqs;
+    expect(retryOpSeqs?.['op-2']).toBe(seqs[1]);
+  });
+
+  it('reports earliestSeq and historyTruncated accurately before and after retention pruning', async () => {
+    const { db, env } = createDeltaTestEnv();
+    const jwt = await signAccessJwt();
+
+    const statusRes = await app.request(
+      '/api/sync/status',
+      { headers: authHeaders(jwt) },
+      env,
+    );
+    expect(statusRes.status).toBe(200);
+
+    const opIds = Array.from({ length: 12 }, (_, index) => `prune-op-${index + 1}`);
+    const { res: pushRes } = await pushDeltaOps(env, jwt, opIds);
+    expect(pushRes.ok).toBe(true);
+
+    const initialPull = await pullDelta(env, jwt, 0);
+    expect(initialPull.earliestSeq).toBe(1);
+    expect(initialPull.historyTruncated).toBe(false);
+
+    // Simulate retention pruning that removes seqs 1..9, leaving earliestSeq = 10
+    await pruneDeltaOpsBeforeSeq(db, 10, 12);
+
+    const truncatedPull = await pullDelta(env, jwt, 2);
+    expect(truncatedPull.earliestSeq).toBe(10);
+    expect(truncatedPull.historyTruncated).toBe(true);
+
+    const contiguousPull = await pullDelta(env, jwt, 9);
+    expect(contiguousPull.earliestSeq).toBe(10);
+    expect(contiguousPull.historyTruncated).toBe(false);
+  });
+
+  it('persists the snapshot deltaSeq watermark and exposes it on latest download', async () => {
+    const { env } = createDeltaTestEnv();
+    const jwt = await signAccessJwt();
+
+    const bytes = encoder.encode('snapshot-with-delta-seq');
+    const uploadRes = await uploadSnapshotRequest(env, jwt, bytes, {
+      'X-PowerLog-Delta-Seq': '7',
+    });
+    expect(uploadRes.status).toBe(201);
+
+    const uploadJson = (await uploadRes.json()) as {
+      data?: { deltaSeq?: number };
+      deltaSeq?: number;
+    };
+    const uploadPayload = uploadJson.data ?? uploadJson;
+    expect(uploadPayload.deltaSeq).toBe(7);
+
+    const downloadRes = await app.request(
+      '/api/sync/snapshot/latest/download',
+      { headers: authHeaders(jwt) },
+      env,
+    );
+    expect(downloadRes.status).toBe(200);
+    expect(downloadRes.headers.get('X-PowerLog-Snapshot-Delta-Seq')).toBe('7');
+    expect(await downloadRes.text()).toBe('snapshot-with-delta-seq');
+  });
+});

@@ -65,12 +65,14 @@ app.use('*', cors({
     'X-PowerLog-Schema-Version',
     'X-PowerLog-Snapshot-Sha256',
     'X-PowerLog-Expected-Sha256',
+    'X-PowerLog-Delta-Seq',
   ],
   exposeHeaders: [
     'X-PowerLog-Created-At',
     'X-PowerLog-Schema-Version',
     'X-PowerLog-Snapshot-Id',
     'X-PowerLog-Snapshot-Sha256',
+    'X-PowerLog-Snapshot-Delta-Seq',
   ],
 }));
 

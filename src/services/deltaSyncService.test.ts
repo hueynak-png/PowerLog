@@ -17,14 +17,20 @@ import { restoreLatestCloudSnapshot, type CloudSnapshotRestoreDependencies } fro
 import {
   applyRemoteDeltaOps,
   captureTableState,
+  clearDeltaSyncState,
   clearPersistedDeltaState,
   DELTA_TABLE_COLUMNS,
   DELTA_TRACKED_TABLES,
   diffFingerprintsToOps,
+  loadDeltaSyncState,
   loadPersistedDeltaState,
   pullDeltaOpsFromCloud,
+  recordSnapshotCheckpoint,
   resetDeltaSyncBaseline,
-  savePersistedDeltaState,
+  saveDeltaSyncState,
+  shouldUploadSnapshotCheckpoint,
+  SNAPSHOT_CHECKPOINT_DELTA_OPS_THRESHOLD,
+  SNAPSHOT_CHECKPOINT_INTERVAL_MS,
   syncDeltaWithCloud,
   type RemoteDeltaOp,
 } from './deltaSyncService';
@@ -159,7 +165,7 @@ describe('deltaSyncService', () => {
       ['bw-1', '2026-12-27', 82.4, 'morning'],
     );
     const baseline = await captureTableState(db);
-    savePersistedDeltaState({
+    await saveDeltaSyncState(db, {
       initialized: true,
       lastSeq: 5,
       fingerprints: baseline.fingerprints,
@@ -176,7 +182,7 @@ describe('deltaSyncService', () => {
     );
 
     const afterInsert = await captureTableState(db);
-    const ops1 = diffFingerprintsToOps(loadPersistedDeltaState(), afterInsert, '2026-12-28T08:00:00.000Z');
+    const ops1 = diffFingerprintsToOps(await loadDeltaSyncState(db), afterInsert, '2026-12-28T08:00:00.000Z');
     expect(ops1).toHaveLength(2);
     expect(ops1.map((o) => `${o.opType}:${o.tableName}:${o.rowId}`).sort()).toEqual([
       'upsert:bodyweight_entries:bw-1',
@@ -184,14 +190,14 @@ describe('deltaSyncService', () => {
     ]);
 
     // Update baseline, then delete bw-2 -> 1 delete op
-    savePersistedDeltaState({
+    await saveDeltaSyncState(db, {
       initialized: true,
       lastSeq: 7,
       fingerprints: afterInsert.fingerprints,
     });
     await db.runAsync('DELETE FROM bodyweight_entries WHERE id = ?', ['bw-2']);
     const afterDelete = await captureTableState(db);
-    const ops2 = diffFingerprintsToOps(loadPersistedDeltaState(), afterDelete, '2026-12-28T09:00:00.000Z');
+    const ops2 = diffFingerprintsToOps(await loadDeltaSyncState(db), afterDelete, '2026-12-28T09:00:00.000Z');
     expect(ops2).toHaveLength(1);
     expect(ops2[0]).toMatchObject({
       opType: 'delete',
@@ -425,16 +431,15 @@ describe('deltaSyncService', () => {
       '/api/sync/delta/pull?sinceSeq=5&limit=1',
     ]);
     expect(await captureTableState(db)).toEqual(restored);
-    expect(loadPersistedDeltaState()).toEqual({ initialized: true, lastSeq: 10, fingerprints: restored.fingerprints });
-    expect(JSON.parse(getScopedLocalStorageItem('ironbase-delta-sync-state-v1')!)).toEqual({
-      version: 1, initialized: true, lastSeq: 10, rowHashes: restored.fingerprints,
-    });
+    expect(await loadDeltaSyncState(db)).toMatchObject({ initialized: true, lastSeq: 10, fingerprints: restored.fingerprints });
+    // Legacy localStorage key is removed after migration into SQLite `_sync_state`.
+    expect(getScopedLocalStorageItem('ironbase-delta-sync-state-v1')).toBeNull();
   });
 
   it('keeps the previous cursor when skipping the pull or when the cloud is offline', async () => {
     const db = await createTestDb();
     const before = await captureTableState(db);
-    savePersistedDeltaState({ initialized: true, lastSeq: 5, fingerprints: before.fingerprints });
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 5, fingerprints: before.fingerprints });
     await db.runAsync('INSERT INTO rest_days (date, created_at) VALUES (?, ?)', [
       '2026-12-28', '2026-12-28T08:00:00.000Z',
     ]);
@@ -443,7 +448,7 @@ describe('deltaSyncService', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
     await resetDeltaSyncBaseline(db, { fetchImpl });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(loadPersistedDeltaState()).toEqual({
+    expect(await loadDeltaSyncState(db)).toMatchObject({
       initialized: true,
       lastSeq: 5,
       fingerprints: (await captureTableState(db)).fingerprints,
@@ -493,7 +498,7 @@ describe('deltaSyncService', () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(clearTimeoutSpy).toHaveBeenCalledWith(uploadTimer.mock.results[0].value);
-      expect(loadPersistedDeltaState()).toEqual({
+      expect(await loadDeltaSyncState(db)).toMatchObject({
         initialized: true, lastSeq: 12, fingerprints: (await captureTableState(db)).fingerprints,
       });
     } finally {
@@ -523,7 +528,7 @@ describe('deltaSyncService', () => {
 
     // Establish initial baseline
     const initialCapture = await captureTableState(db);
-    savePersistedDeltaState({
+    await saveDeltaSyncState(db, {
       initialized: true,
       lastSeq: 3,
       fingerprints: initialCapture.fingerprints,
@@ -578,13 +583,15 @@ describe('deltaSyncService', () => {
       clientId: 'client-desktop',
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       pulledOps: 1,
       appliedRemoteOps: 1,
       pushedOps: 1,
       latestSeq: 4,
       hasMore: false,
       deferredOps: 0,
+      historyTruncated: false,
+      deltaOpsSinceSnapshot: 2,
     });
     expect(pushedBodies).toHaveLength(1);
     expect(pushedBodies[0].ops).toHaveLength(1);
@@ -603,7 +610,7 @@ describe('deltaSyncService', () => {
 
     // The cursor stays at the highest pulled seq (4), not the push response head (5): our own
     // pushed op comes back once and is skipped by client id, and the next diff is empty.
-    const nextState = loadPersistedDeltaState();
+    const nextState = await loadDeltaSyncState(db);
     expect(nextState.lastSeq).toBe(4);
     const nextDiff = diffFingerprintsToOps(nextState, await captureTableState(db));
     expect(nextDiff).toHaveLength(0);
@@ -707,7 +714,7 @@ describe('deltaSyncService', () => {
 
   it('persists only the received cursor across >10 pages so a later cycle applies every remaining op', async () => {
     const db = await createTestDb();
-    savePersistedDeltaState({ initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
     const ops = Array.from({ length: 14 }, (_, index) => bodyweightOp(index + 1, `bw-${index + 1}`, 'phone'));
     let stallAfter = 11;
     const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
@@ -719,7 +726,7 @@ describe('deltaSyncService', () => {
 
     const first = await syncDeltaWithCloud(db, { fetchImpl, clientId: 'desktop' });
     expect(first).toMatchObject({ pulledOps: 11, appliedRemoteOps: 11, latestSeq: 11, hasMore: true });
-    expect(loadPersistedDeltaState().lastSeq).toBe(11);
+    expect((await loadDeltaSyncState(db)).lastSeq).toBe(11);
 
     stallAfter = Number.POSITIVE_INFINITY;
     const second = await syncDeltaWithCloud(db, { fetchImpl, clientId: 'desktop' });
@@ -729,7 +736,7 @@ describe('deltaSyncService', () => {
 
   it('does not skip another device op that lands between our pull and our push', async () => {
     const db = await createTestDb();
-    savePersistedDeltaState({ initialized: true, lastSeq: 3, fingerprints: (await captureTableState(db)).fingerprints });
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 3, fingerprints: (await captureTableState(db)).fingerprints });
     await db.runAsync(
       'INSERT INTO maxes (id, lift_type, one_rm, source, date, notes) VALUES (?, ?, ?, ?, ?, ?)',
       ['max-local', 'bench', 140, 'manual', '2026-12-28', null],
@@ -756,7 +763,7 @@ describe('deltaSyncService', () => {
 
   it('keeps local writes made while the pull was in flight dirty instead of swallowing them', async () => {
     const db = await createTestDb();
-    savePersistedDeltaState({ initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
     const cloud = createCloudLog([bodyweightOp(1, 'bw-remote', 'phone')], {
       onPull: async (sinceSeq) => {
         if (sinceSeq === 0) {
@@ -769,13 +776,13 @@ describe('deltaSyncService', () => {
 
     const first = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
     expect(first).toMatchObject({ appliedRemoteOps: 1, pushedOps: 0 });
-    const pending = diffFingerprintsToOps(loadPersistedDeltaState(), await captureTableState(db));
+    const pending = diffFingerprintsToOps(await loadDeltaSyncState(db), await captureTableState(db));
     expect(pending.map((op) => [op.tableName, op.rowId, op.opType])).toEqual([['rest_days', '2026-12-29', 'upsert']]);
 
     const second = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
     expect(second.pushedOps).toBe(1);
     expect(cloud.pushes[0].ops).toEqual([expect.objectContaining({ tableName: 'rest_days', rowId: '2026-12-29' })]);
-    expect(diffFingerprintsToOps(loadPersistedDeltaState(), await captureTableState(db))).toEqual([]);
+    expect(diffFingerprintsToOps(await loadDeltaSyncState(db), await captureTableState(db))).toEqual([]);
   });
 
   it('defers remote ops whose FK parent is missing and applies them once the parent arrives', async () => {
@@ -784,7 +791,7 @@ describe('deltaSyncService', () => {
       INSERT INTO exercises (id, name_en, name_zh, category, lift_family, role, muscle_groups)
       VALUES ('squat', 'Squat', 'Squat', 'strength', 'squat', 'main', '[]');
     `);
-    savePersistedDeltaState({ initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
     const childOp: RemoteDeltaOp = {
       seq: 1,
       id: 'child',
@@ -809,16 +816,16 @@ describe('deltaSyncService', () => {
 
     const first = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
     expect(first).toMatchObject({ appliedRemoteOps: 0, deferredOps: 1, latestSeq: 1, pushedOps: 0 });
-    expect(loadPersistedDeltaState().deferredOps).toEqual([expect.objectContaining({ id: 'child', attempts: 1 })]);
+    expect((await loadDeltaSyncState(db)).deferredOps).toEqual([expect.objectContaining({ id: 'child', attempts: 1 })]);
     expect(await db.getFirstAsync('SELECT id FROM workout_exercises')).toBeNull();
 
     cloud.log.push(parentOp);
     const second = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
     expect(second).toMatchObject({ appliedRemoteOps: 2, deferredOps: 0, latestSeq: 2, pushedOps: 0 });
-    expect(loadPersistedDeltaState().deferredOps).toBeUndefined();
+    expect((await loadDeltaSyncState(db)).deferredOps).toBeUndefined();
     expect(await db.getFirstAsync('SELECT workout_session_id FROM workout_exercises WHERE id = ?', ['we-1']))
       .toEqual({ workout_session_id: 's-remote' });
-    expect(diffFingerprintsToOps(loadPersistedDeltaState(), await captureTableState(db))).toEqual([]);
+    expect(diffFingerprintsToOps(await loadDeltaSyncState(db), await captureTableState(db))).toEqual([]);
   });
 
   it('does not swallow a local write made while the reset fetches the cloud cursor', async () => {
@@ -832,7 +839,7 @@ describe('deltaSyncService', () => {
     });
 
     await resetDeltaSyncBaseline(db, { advanceRemoteCursor: true, fetchImpl: cloud.fetchImpl });
-    expect(loadPersistedDeltaState().lastSeq).toBe(2);
+    expect((await loadDeltaSyncState(db)).lastSeq).toBe(2);
     expect(await db.getFirstAsync('SELECT id FROM bodyweight_entries')).toBeNull();
 
     const result = await syncDeltaWithCloud(db, { fetchImpl: cloud.fetchImpl, clientId: 'desktop' });
@@ -845,10 +852,10 @@ describe('deltaSyncService', () => {
     await db.runAsync('INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)', [
       'bw-restored', '2026-12-01', 82, 'restored',
     ]);
-    savePersistedDeltaState({ initialized: true, lastSeq: 2, fingerprints: {} as never });
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 2, fingerprints: {} as never });
     const offline = jest.fn<typeof fetch>().mockRejectedValue(new TypeError('Failed to fetch'));
     await resetDeltaSyncBaseline(db, { advanceRemoteCursor: true, fetchImpl: offline });
-    expect(loadPersistedDeltaState()).toMatchObject({ initialized: true, lastSeq: 2, pendingCursorAdvance: true });
+    expect(await loadDeltaSyncState(db)).toMatchObject({ initialized: true, lastSeq: 2, pendingCursorAdvance: true });
 
     // Ops 3-4 predate the restore; replaying them would clobber the restored row.
     const cloud = createCloudLog([
@@ -863,7 +870,7 @@ describe('deltaSyncService', () => {
     ]);
     expect(result).toMatchObject({ pulledOps: 0, appliedRemoteOps: 0, pushedOps: 0, latestSeq: 4 });
     expect(await db.getAllAsync('SELECT id FROM bodyweight_entries')).toEqual([{ id: 'bw-restored' }]);
-    expect(loadPersistedDeltaState().pendingCursorAdvance).toBeUndefined();
+    expect((await loadDeltaSyncState(db)).pendingCursorAdvance).toBeUndefined();
   });
 
   it('does not let a remote op overwrite a row edited locally while the pull was in flight', async () => {
@@ -871,7 +878,7 @@ describe('deltaSyncService', () => {
     await db.runAsync('INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)', [
       'bw-shared', '2026-12-28', 82, 'v1',
     ]);
-    savePersistedDeltaState({ initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 0, fingerprints: (await captureTableState(db)).fingerprints });
     const cloud = createCloudLog(
       [bodyweightOp(1, 'bw-shared', 'phone', { payload: { id: 'bw-shared', date: '2026-12-28', bodyweight: 82, notes: 'remote' } })],
       {
@@ -906,7 +913,7 @@ describe('deltaSyncService', () => {
     const upload = jest.spyOn(syncService, 'uploadSnapshot').mockResolvedValue(meta);
     // This device is behind (cursor 2) and the user chose "overwrite cloud with this device".
     // The phone row at seq 3 is exactly what the overwrite discards.
-    savePersistedDeltaState({ initialized: true, lastSeq: 2, fingerprints: (await captureTableState(db)).fingerprints });
+    await saveDeltaSyncState(db, { initialized: true, lastSeq: 2, fingerprints: (await captureTableState(db)).fingerprints });
     const cloud = createCloudLog([
       bodyweightOp(1, 'bw-ancient', 'phone'),
       bodyweightOp(3, 'bw-discarded', 'phone'),
@@ -916,11 +923,16 @@ describe('deltaSyncService', () => {
 
     try {
       await expect(overwriteCloudWithLocal()).resolves.toEqual(meta);
-      expect(upload).toHaveBeenCalledWith(expect.any(Uint8Array), expect.any(Object), 'manual', { force: true });
+      expect(upload).toHaveBeenCalledWith(
+        expect.any(Uint8Array),
+        expect.any(Object),
+        'manual',
+        expect.objectContaining({ force: true, deltaSeq: 2 }),
+      );
       expect(pullUrls(fetchSpy as unknown as jest.MockedFunction<typeof fetch>)).toEqual([
         '/api/sync/delta/pull?sinceSeq=2&limit=1',
       ]);
-      expect(loadPersistedDeltaState()).toEqual({
+      expect(await loadDeltaSyncState(db)).toMatchObject({
         initialized: true, lastSeq: 4, fingerprints: (await captureTableState(db)).fingerprints,
       });
 
@@ -930,5 +942,176 @@ describe('deltaSyncService', () => {
     } finally {
       jest.mocked(getActiveDatabase).mockReturnValue(null);
     }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phase 5.1 regressions: A1 SQLite state, A2 archival checkpoints & tail restore,
+  // A3 server-monotonic seq conflict authority & truncation detection.
+  // ---------------------------------------------------------------------------
+
+  it('Phase 5.1 A1: migrates legacy localStorage delta state into SQLite and frees localStorage', async () => {
+    const db = await createTestDb();
+    setScopedLocalStorageItem('ironbase-delta-sync-state-v1', JSON.stringify({
+      version: 1,
+      initialized: true,
+      lastSeq: 19,
+      rowHashes: { rest_days: { '2026-12-28': '{"date":"2026-12-28"}' } },
+    }));
+
+    const loaded = await loadDeltaSyncState(db);
+    expect(loaded).toMatchObject({
+      initialized: true,
+      lastSeq: 19,
+      fingerprints: expect.objectContaining({
+        rest_days: { '2026-12-28': '{"date":"2026-12-28"}' },
+      }),
+    });
+    expect(getScopedLocalStorageItem('ironbase-delta-sync-state-v1')).toBeNull();
+
+    const rowCount = await db.getFirstAsync<{ count: number }>(
+      'SELECT COUNT(*) AS count FROM _sync_row_fingerprints',
+    );
+    expect(rowCount?.count).toBe(1);
+    await clearDeltaSyncState(db);
+    expect((await loadDeltaSyncState(db)).initialized).toBe(false);
+  });
+
+  it('Phase 5.1 A2: evaluates archival snapshot checkpoint cadence and resets counter on record', async () => {
+    const db = await createTestDb();
+    const baseMs = Date.parse('2026-12-28T00:00:00.000Z');
+    const state0 = await loadDeltaSyncState(db);
+    expect(shouldUploadSnapshotCheckpoint(state0, baseMs)).toBe(true);
+
+    const afterCheckpoint = await recordSnapshotCheckpoint(db, {
+      snapshotAt: '2026-12-28T00:00:00.000Z',
+      sha256: 'a'.repeat(64),
+      seq: 15,
+    });
+    expect(afterCheckpoint.deltaOpsSinceSnapshot).toBe(0);
+    expect(shouldUploadSnapshotCheckpoint(afterCheckpoint, baseMs + 60_000)).toBe(false);
+    expect(
+      shouldUploadSnapshotCheckpoint(afterCheckpoint, baseMs + SNAPSHOT_CHECKPOINT_INTERVAL_MS),
+    ).toBe(true);
+    expect(
+      shouldUploadSnapshotCheckpoint(
+        { ...afterCheckpoint, deltaOpsSinceSnapshot: SNAPSHOT_CHECKPOINT_DELTA_OPS_THRESHOLD },
+        baseMs + 60_000,
+      ),
+    ).toBe(true);
+  });
+
+  it('Phase 5.1 A2: cloud snapshot restore with deltaSeq replays tail delta ops instead of skipping them', async () => {
+    const db = await createTestDb();
+    const timestamp = '2026-12-28T08:00:00.000Z';
+    const meta = {
+      id: 'snap-ckpt',
+      createdAt: timestamp,
+      sizeBytes: 1,
+      sha256: 'd'.repeat(64),
+      schemaVersion: 24,
+      deltaSeq: 10,
+    };
+    const bytes = new Uint8Array([1]);
+    jest.mocked(getDatabase).mockResolvedValue(db);
+
+    const cloud = createCloudLog([
+      bodyweightOp(10, 'bw-already-in-snap', 'phone'),
+      bodyweightOp(11, 'bw-tail-1', 'phone', {
+        payload: { id: 'bw-tail-1', date: '2026-12-28', bodyweight: 84.5, notes: 'tail 1' },
+      }),
+      bodyweightOp(12, 'bw-tail-2', 'phone', {
+        payload: { id: 'bw-tail-2', date: '2026-12-29', bodyweight: 84.2, notes: 'tail 2' },
+      }),
+    ]);
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(cloud.fetchImpl);
+
+    try {
+      await restoreLatestCloudSnapshot({
+        downloadLatestSnapshot: async () => ({ bytes, meta }),
+        sha256Hex: async () => meta.sha256,
+        exportLocalSnapshot: async () => new Uint8Array([0]),
+        createPreRestoreBackup: async () => ({ backupId: 'pre-restore', createdAt: timestamp }),
+        validateDatabaseSnapshot: jest.fn<CloudSnapshotRestoreDependencies['validateDatabaseSnapshot']>(),
+        validateLocalDatabaseSnapshot: jest.fn<CloudSnapshotRestoreDependencies['validateLocalDatabaseSnapshot']>(),
+        replaceLocalSnapshot: async () => {
+          await db.runAsync(
+            'INSERT INTO bodyweight_entries (id, date, bodyweight, notes) VALUES (?, ?, ?, ?)',
+            ['bw-already-in-snap', '2026-12-27', 84.0, 'from snapshot'],
+          );
+        },
+      });
+
+      expect(pullUrls(fetchSpy as unknown as jest.MockedFunction<typeof fetch>)).toEqual([
+        '/api/sync/delta/pull?sinceSeq=10&limit=200',
+      ]);
+      const rows = await db.getAllAsync<{ id: string }>(
+        'SELECT id FROM bodyweight_entries ORDER BY id ASC',
+      );
+      expect(rows.map((r) => r.id)).toEqual(['bw-already-in-snap', 'bw-tail-1', 'bw-tail-2']);
+      expect((await loadDeltaSyncState(db)).lastSeq).toBe(12);
+    } finally {
+      cancelScheduledAutoSync();
+    }
+  });
+
+  it('Phase 5.1 A3: resolves remote conflicts by server-monotonic seq over skewed client clocks and ignores stale ops', async () => {
+    const db = await createTestDb();
+    const ops: RemoteDeltaOp[] = [
+      {
+        seq: 5,
+        id: 'op-skewed-future-clock',
+        tableName: 'bodyweight_entries',
+        rowId: 'bw-race',
+        opType: 'upsert',
+        payload: { id: 'bw-race', date: '2026-12-28', bodyweight: 99.9, notes: 'skewed clock' },
+        updatedAt: '2030-01-01T00:00:00.000Z',
+        clientId: 'phone-skewed',
+      },
+      {
+        seq: 10,
+        id: 'op-newer-server-seq',
+        tableName: 'bodyweight_entries',
+        rowId: 'bw-race',
+        opType: 'upsert',
+        payload: { id: 'bw-race', date: '2026-12-28', bodyweight: 82.3, notes: 'canonical server seq' },
+        updatedAt: '2026-12-28T08:00:00.000Z',
+        clientId: 'phone-real',
+      },
+    ];
+
+    const first = await applyRemoteDeltaOps(db, ops, 'desktop', new Set());
+    expect(first.appliedTotal).toBe(1);
+    expect(first.appliedRowSeqs.get('bodyweight_entries:bw-race')).toBe(10);
+    expect(await db.getFirstAsync('SELECT bodyweight, notes FROM bodyweight_entries WHERE id = ?', ['bw-race']))
+      .toEqual({ bodyweight: 82.3, notes: 'canonical server seq' });
+
+    // Stale remote op with seq <= 10 must be ignored when existingRowServerSeqs has 10.
+    const staleAttempt = await applyRemoteDeltaOps(
+      db,
+      [{ ...ops[0], seq: 9, id: 'op-stale-9' }],
+      'desktop',
+      new Set(),
+      { bodyweight_entries: { 'bw-race': 10 } },
+    );
+    expect(staleAttempt.appliedTotal).toBe(0);
+    expect(await db.getFirstAsync('SELECT bodyweight FROM bodyweight_entries WHERE id = ?', ['bw-race']))
+      .toEqual({ bodyweight: 82.3 });
+  });
+
+  it('Phase 5.1 A3: surfaces historyTruncated when backend reports pruned delta log gap', async () => {
+    const db = await createTestDb();
+    await saveDeltaSyncState(db, {
+      initialized: true,
+      lastSeq: 5,
+      fingerprints: (await captureTableState(db)).fingerprints,
+    });
+    const truncatedFetch = jest.fn(async () =>
+      jsonResponse({
+        data: { ops: [], nextSeq: 5, latestSeq: 6000, hasMore: false, earliestSeq: 1001, historyTruncated: true },
+      }),
+    ) as unknown as typeof fetch;
+
+    const result = await syncDeltaWithCloud(db, { fetchImpl: truncatedFetch, clientId: 'desktop' });
+    expect(result.historyTruncated).toBe(true);
   });
 });

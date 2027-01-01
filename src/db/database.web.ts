@@ -3,7 +3,10 @@ import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import { getActiveUserId, isOwnerUser, scopedStorageKey } from '@/src/lib/storageNamespace';
 
 import { runMigrations } from './migrations';
-import { notifyDatabasePersisted } from './persistenceEvents';
+import {
+  isPersistenceNotificationSuppressed,
+  notifyDatabasePersisted,
+} from './persistenceEvents';
 import type { PowerLogDatabase } from './types';
 
 const IDB_NAME = 'PowerLogStorage';
@@ -506,6 +509,7 @@ const createWebDatabase = async (
 
   let batchDepth = 0;
   let batchDirty = false;
+  let pendingNotify = false;
   let persistQueue: Promise<void> = Promise.resolve();
   let pendingPersistPromise: Promise<void> | null = null;
   let persistInFlightCount = 0;
@@ -593,7 +597,11 @@ const createWebDatabase = async (
         } finally {
           persistInFlightCount -= 1;
         }
-        notifyDatabasePersisted();
+        const shouldNotify = pendingNotify;
+        pendingNotify = false;
+        if (shouldNotify) {
+          notifyDatabasePersisted();
+        }
         if (pendingPeerRevision > (appliedRevisions.get(targetKey) ?? 0) && isIdleForPeerReload()) {
           void maybeReloadFromPeer();
         }
@@ -615,6 +623,9 @@ const createWebDatabase = async (
 
   const runWrite = async <T>(fn: () => T): Promise<T> => {
     const result = fn();
+    if (!isPersistenceNotificationSuppressed()) {
+      pendingNotify = true;
+    }
     if (batchDepth > 0) {
       batchDirty = true;
       return result;

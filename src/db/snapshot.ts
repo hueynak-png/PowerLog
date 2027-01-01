@@ -16,7 +16,15 @@ export interface SnapshotValidationResult {
   schemaVersion: number;
 }
 
-export type LocalReplacementRunner = <T>(replace: () => Promise<T>) => Promise<T>;
+export interface LocalReplacementOptions {
+  deltaRestoreCursorSeq?: number;
+  snapshotMeta?: { createdAt?: string; sha256?: string };
+}
+
+export type LocalReplacementRunner = <T>(
+  replace: () => Promise<T>,
+  options?: LocalReplacementOptions,
+) => Promise<T>;
 
 export interface RestoreSnapshotOptions {
   supportedSchemaVersion?: number;
@@ -26,6 +34,13 @@ export interface RestoreSnapshotOptions {
    * delta sync is re-baselined immediately afterwards.
    */
   runReplacement?: LocalReplacementRunner;
+  /**
+   * Optional cloud snapshot delta watermark (`X-PowerLog-Snapshot-Delta-Seq`).
+   * When present, post-restore delta sync resumes from this seq and replays tail ops
+   * instead of skipping to the cloud head.
+   */
+  deltaRestoreCursorSeq?: number;
+  snapshotMeta?: { createdAt?: string; sha256?: string };
   /**
    * Optional callback executed inside the replacement window immediately after
    * post-replacement validation succeeds (e.g., `markSnapshotRestored`).
@@ -152,10 +167,10 @@ export const validateLocalDatabaseSnapshot = async (
   return { schemaVersion };
 };
 
-const defaultRunReplacement: LocalReplacementRunner = async (replace) => {
+const defaultRunReplacement: LocalReplacementRunner = async (replace, options) => {
   const { runLocalDatabaseReplacement } =
     require('@/src/services/autoSyncService') as typeof import('@/src/services/autoSyncService');
-  return runLocalDatabaseReplacement(replace, getDatabase);
+  return runLocalDatabaseReplacement(replace, getDatabase, options);
 };
 
 /**
@@ -184,42 +199,50 @@ export const restoreSnapshotBytes = async (
   // Step 1: validate before touching IndexedDB, backups, or sync state.
   await validateIncoming(bytes, supportedSchemaVersion);
 
-  const restored = await runReplacement(async () => {
-    let originalBytes: Uint8Array | null = null;
-    try {
-      originalBytes = await exportOriginal();
-    } catch (exportError) {
-      if (!options.allowMissingOriginal) throw exportError;
-    }
-
-    const backup =
-      originalBytes !== null
-        ? await createBackup(originalBytes)
-        : { backupId: 'none', createdAt: new Date().toISOString() };
-
-    try {
-      await replaceLocal(bytes);
-      const localValidation = await validateLocal(supportedSchemaVersion);
-      await options.onValidated?.(localValidation ?? { schemaVersion: supportedSchemaVersion });
-      return {
-        backupId: backup.backupId,
-        createdAt: backup.createdAt,
-        schemaVersion: localValidation?.schemaVersion ?? supportedSchemaVersion,
-      };
-    } catch (restoreError) {
-      if (originalBytes) {
-        try {
-          await replaceLocal(originalBytes);
-          await validateLocal(supportedSchemaVersion);
-        } catch (rollbackError) {
-          throw new Error(
-            `恢复失败且本地回滚失败。Restore error: ${restoreError instanceof Error ? restoreError.message : 'unknown error'}. Rollback error: ${rollbackError instanceof Error ? rollbackError.message : 'unknown error'}.`,
-          );
-        }
+  const restored = await runReplacement(
+    async () => {
+      let originalBytes: Uint8Array | null = null;
+      try {
+        originalBytes = await exportOriginal();
+      } catch (exportError) {
+        if (!options.allowMissingOriginal) throw exportError;
       }
-      throw restoreError;
-    }
-  });
+
+      const backup =
+        originalBytes !== null
+          ? await createBackup(originalBytes)
+          : { backupId: 'none', createdAt: new Date().toISOString() };
+
+      try {
+        await replaceLocal(bytes);
+        const localValidation = await validateLocal(supportedSchemaVersion);
+        await options.onValidated?.(localValidation ?? { schemaVersion: supportedSchemaVersion });
+        return {
+          backupId: backup.backupId,
+          createdAt: backup.createdAt,
+          schemaVersion: localValidation?.schemaVersion ?? supportedSchemaVersion,
+        };
+      } catch (restoreError) {
+        if (originalBytes) {
+          try {
+            await replaceLocal(originalBytes);
+            await validateLocal(supportedSchemaVersion);
+          } catch (rollbackError) {
+            throw new Error(
+              `恢复失败且本地回滚失败。Restore error: ${restoreError instanceof Error ? restoreError.message : 'unknown error'}. Rollback error: ${rollbackError instanceof Error ? rollbackError.message : 'unknown error'}.`,
+            );
+          }
+        }
+        throw restoreError;
+      }
+    },
+    options.deltaRestoreCursorSeq !== undefined || options.snapshotMeta !== undefined
+      ? {
+          deltaRestoreCursorSeq: options.deltaRestoreCursorSeq,
+          snapshotMeta: options.snapshotMeta,
+        }
+      : undefined,
+  );
 
   if (options.resetRuntime) {
     const { resetClientRuntimeAfterRestore } =

@@ -295,6 +295,7 @@ webApiRoutes.all('/sync/snapshot/latest', async (c) => {
       schemaVersion: c.req.header('X-PowerLog-Schema-Version'),
       sha256: c.req.header('X-PowerLog-Snapshot-Sha256'),
       expectedSha256: c.req.header('X-PowerLog-Expected-Sha256'),
+      deltaSeq: c.req.header('X-PowerLog-Delta-Seq'),
       appVersion: c.req.header('X-PowerLog-App-Version'),
       platform: c.req.header('X-PowerLog-Platform'),
       clientId: c.req.header('X-PowerLog-Client-Id'),

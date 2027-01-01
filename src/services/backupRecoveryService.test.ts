@@ -43,9 +43,10 @@ import {
 } from './localBackupService';
 import {
   captureTableState,
+  clearDeltaSyncState,
   diffFingerprintsToOps,
-  loadPersistedDeltaState,
-  savePersistedDeltaState,
+  loadDeltaSyncState,
+  saveDeltaSyncState,
   syncDeltaWithCloud,
 } from './deltaSyncService';
 
@@ -234,8 +235,8 @@ describe('backup recovery metadata', () => {
         INSERT INTO maxes (id, lift_type, one_rm, source, date) VALUES ('max-current', 'squat', 180, 'manual', '2026-12-20');
         INSERT INTO rest_days (date, reason, created_at) VALUES ('2026-12-21', 'current', '2026-12-21T00:00:00.000Z');
       `);
-      savePersistedDeltaState({ initialized: true, lastSeq: 30, fingerprints: (await captureTableState(live)).fingerprints });
-      const staleState = loadPersistedDeltaState();
+      await saveDeltaSyncState(live, { initialized: true, lastSeq: 30, fingerprints: (await captureTableState(live)).fingerprints });
+      const staleState = await loadDeltaSyncState(live);
 
       const currentBytes = await createSnapshot(2, 2);
       storedDatabases.set(backupKey, await createSnapshot(1, 1));
@@ -269,7 +270,7 @@ describe('backup recovery metadata', () => {
       await expect(restoreFromBackup(backupKey)).resolves.toEqual({ preRestoreBackupId: 'pre-restore' });
 
       expect(diffFingerprintsToOps(staleState, await captureTableState(live)).length).toBeGreaterThan(0);
-      expect(loadPersistedDeltaState()).toEqual({
+      expect(await loadDeltaSyncState(live)).toMatchObject({
         initialized: true, lastSeq: 32, fingerprints: (await captureTableState(live)).fingerprints,
       });
       const result = await syncDeltaWithCloud(live, { fetchImpl, clientId: 'desktop' });

@@ -13,12 +13,13 @@ const KEEPALIVE_MAX_BYTES = 60_000;
 
 export interface RemoteSnapshotMeta {
   id: string; createdAt: string; sizeBytes: number; sha256: string; schemaVersion: number;
-  appVersion?: string; platform?: string; clientId?: string;
+  appVersion?: string; platform?: string; clientId?: string; deltaSeq?: number;
 }
 export interface UploadSnapshotOptions {
   expectedSha256?: string | null;
   force?: boolean;
   keepalive?: boolean;
+  deltaSeq?: number;
 }
 export class SyncConflictError extends Error {
   readonly latestSnapshot: RemoteSnapshotMeta | null;
@@ -217,6 +218,13 @@ export const uploadSnapshot = async (
   if (!options?.force && expectedSha256) {
     headers['X-PowerLog-Expected-Sha256'] = expectedSha256;
   }
+  if (
+    typeof options?.deltaSeq === 'number' &&
+    Number.isSafeInteger(options.deltaSeq) &&
+    options.deltaSeq >= 0
+  ) {
+    headers['X-PowerLog-Delta-Seq'] = String(options.deltaSeq);
+  }
 
   const useKeepalive = options?.keepalive === true && bytes.byteLength < KEEPALIVE_MAX_BYTES;
 
@@ -265,7 +273,22 @@ const parseDownloadedSnapshot = async (response: Response): Promise<{ bytes: Uin
       throw new Error('Downloaded cloud snapshot integrity mismatch');
     }
   }
-  return { bytes, meta: { id: response.headers.get('X-PowerLog-Snapshot-Id') ?? '', createdAt: response.headers.get('X-PowerLog-Created-At') ?? '', sizeBytes: bytes.byteLength, sha256, schemaVersion } };
+  const rawDeltaSeq = response.headers.get('X-PowerLog-Snapshot-Delta-Seq');
+  const deltaSeq =
+    rawDeltaSeq && /^\d+$/.test(rawDeltaSeq) && Number.isSafeInteger(Number(rawDeltaSeq))
+      ? Number(rawDeltaSeq)
+      : undefined;
+  return {
+    bytes,
+    meta: {
+      id: response.headers.get('X-PowerLog-Snapshot-Id') ?? '',
+      createdAt: response.headers.get('X-PowerLog-Created-At') ?? '',
+      sizeBytes: bytes.byteLength,
+      sha256,
+      schemaVersion,
+      ...(deltaSeq !== undefined ? { deltaSeq } : {}),
+    },
+  };
 };
 export const downloadLatestSnapshot = async (): Promise<{ bytes: Uint8Array; meta: RemoteSnapshotMeta }> =>
   withAbortTimeout(TRANSFER_TIMEOUT_MS, false, async (signal) => {
