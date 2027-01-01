@@ -1,24 +1,31 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/src/components/ui/Button';
+import { SegmentedSlider, type SegmentedOption } from '@/src/components/ui/MotionPrimitives';
 import { getAppVersion, releaseNotes } from '@/src/services/versionService';
 import {
   hasPwaUpdateAvailable,
   reloadForPwaUpdate,
   subscribeToPwaUpdates,
 } from '@/src/services/pwaUpdateService';
-import { useThemeStore } from '@/src/stores/useThemeStore';
-import { useThemeColors } from '@/src/theme/colors';
+import { useThemeStore, type ThemeMode } from '@/src/stores/useThemeStore';
+import { radius, spacing, typography, useThemeColors } from '@/src/theme';
 import { CollapsibleSettingsCard } from './CollapsibleSettingsCard';
 
-const getThemeOptions = (isZh: boolean) =>
-  [
-    { value: 'system', label: isZh ? '跟随系统' : 'System' },
-    { value: 'light', label: isZh ? '浅色' : 'Light' },
-    { value: 'dark', label: isZh ? '深色' : 'Dark' },
-  ] as const;
+type AppLanguage = 'zh-CN' | 'en';
+
+const getThemeOptions = (isZh: boolean): Array<SegmentedOption<ThemeMode>> => [
+  { value: 'system', label: isZh ? '跟随系统' : 'System' },
+  { value: 'light', label: isZh ? '浅色' : 'Light' },
+  { value: 'dark', label: isZh ? '深色' : 'Dark' },
+];
+
+const LANGUAGE_OPTIONS: Array<SegmentedOption<AppLanguage>> = [
+  { value: 'zh-CN', label: '中文' },
+  { value: 'en', label: 'English' },
+];
 
 type NormalizedReleaseNote = {
   id: string;
@@ -88,6 +95,7 @@ export function AppearanceSection() {
   const { i18n } = useTranslation();
   const lang = i18n?.resolvedLanguage ?? i18n?.language;
   const isZh = !lang || lang.toLowerCase().startsWith('zh');
+  const activeLanguage: AppLanguage = isZh ? 'zh-CN' : 'en';
   const mode = useThemeStore((state) => state.mode);
   const setMode = useThemeStore((state) => state.setMode);
   const theme = useThemeColors();
@@ -95,53 +103,43 @@ export function AppearanceSection() {
   const currentLabel =
     themeOptions.find((option) => option.value === mode)?.label ??
     (isZh ? '跟随系统' : 'System');
+  const languageBadge = isZh ? '中文' : 'EN';
 
   return (
     <CollapsibleSettingsCard
-      title={isZh ? '外观主题' : 'Appearance'}
-      summary={isZh ? '浅色、深色或跟随系统' : 'Light, dark, or match system'}
-      badge={currentLabel}
+      title={isZh ? '外观与语言' : 'Appearance & Language'}
+      summary={
+        isZh
+          ? '浅色、深色、跟随系统与界面语言'
+          : 'Theme mode and interface language'
+      }
+      badge={`${currentLabel} · ${languageBadge}`}
       badgeTone="primary"
     >
-      <View
-        style={[
-          styles.segmentedContainer,
-          { backgroundColor: theme.surfaceMuted },
-        ]}
-      >
-        {themeOptions.map((option) => {
-          const selected = mode === option.value;
+      <View style={styles.controlBlock}>
+        <Text style={[styles.controlLabel, { color: theme.textSecondary }]}>
+          {isZh ? '外观主题' : 'Theme'}
+        </Text>
+        <SegmentedSlider
+          testID="theme-mode"
+          options={themeOptions}
+          value={mode}
+          onChange={setMode}
+        />
+      </View>
 
-          return (
-            <Pressable
-              key={option.value}
-              accessibilityRole="radio"
-              accessibilityState={{ selected }}
-              testID={`theme-mode-${option.value}`}
-              onPress={() => setMode(option.value)}
-              style={({ pressed }) => [
-                styles.segment,
-                {
-                  backgroundColor: selected ? theme.primary : 'transparent',
-                },
-                pressed && !selected ? styles.segmentPressed : null,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.segmentLabel,
-                  {
-                    color: selected
-                      ? theme.primaryText
-                      : theme.textSecondary,
-                  },
-                ]}
-              >
-                {option.label}
-              </Text>
-            </Pressable>
-          );
-        })}
+      <View style={styles.controlBlock}>
+        <Text style={[styles.controlLabel, { color: theme.textSecondary }]}>
+          {isZh ? '界面语言' : 'Language'}
+        </Text>
+        <SegmentedSlider
+          testID="language-mode"
+          options={LANGUAGE_OPTIONS}
+          value={activeLanguage}
+          onChange={(nextLanguage) => {
+            void i18n?.changeLanguage?.(nextLanguage);
+          }}
+        />
       </View>
     </CollapsibleSettingsCard>
   );
@@ -217,7 +215,7 @@ export function AboutAndVersionSection() {
               key={note.id}
               style={[
                 styles.noteItem,
-                { borderColor: theme.surfaceMuted },
+                { borderColor: theme.border },
               ]}
             >
               {note.title || note.date ? (
@@ -259,7 +257,7 @@ export function AboutAndVersionSection() {
       ) : null}
 
       <View
-        style={[styles.divider, { backgroundColor: theme.surfaceMuted }]}
+        style={[styles.divider, { backgroundColor: theme.divider }]}
       />
 
       <Text
@@ -274,61 +272,46 @@ export function AboutAndVersionSection() {
 }
 
 const styles = StyleSheet.create({
-  segmentedContainer: {
-    flexDirection: 'row',
-    borderRadius: 14,
-    padding: 4,
-    gap: 4,
+  controlBlock: {
+    gap: spacing.sm,
   },
-  segment: {
-    minHeight: 44,
-    flex: 1,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 10,
-  },
-  segmentPressed: {
-    opacity: 0.72,
-  },
-  segmentLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    textAlign: 'center',
+  controlLabel: {
+    ...typography.footnote,
+    fontWeight: '500',
   },
   notesList: {
-    gap: 12,
+    gap: spacing.md,
   },
   noteItem: {
     borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-    gap: 8,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    gap: spacing.sm,
   },
   noteHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: spacing.sm,
   },
   noteTitle: {
-    fontSize: 14,
-    fontWeight: '700',
+    ...typography.subhead,
+    fontWeight: '600',
   },
   noteDate: {
-    fontSize: 12,
+    ...typography.caption,
   },
   noteLine: {
-    fontSize: 13,
+    ...typography.footnote,
     lineHeight: 20,
   },
   divider: {
     height: StyleSheet.hairlineWidth,
     width: '100%',
-    marginVertical: 18,
+    marginVertical: spacing.lg,
   },
   attribution: {
-    fontSize: 12,
+    ...typography.caption,
     lineHeight: 18,
     textAlign: 'center',
   },

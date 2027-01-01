@@ -215,7 +215,7 @@ export function BackupRecoveryScreen() {
           <Button
             title={isZh ? '恢复' : 'Restore'}
             onPress={() => handleRestore(key)}
-            variant="danger"
+            variant="secondary"
             size="sm"
             loading={isRestoring}
             disabled={restoringKey !== null}
@@ -487,6 +487,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
     metaValue: {
       ...typography.headline,
       color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
     },
     backupCard: {
       marginBottom: spacing.sm,
@@ -506,14 +507,17 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
       ...typography.subhead,
       color: theme.textPrimary,
       fontWeight: '600',
+      fontVariant: ['tabular-nums'],
     },
     backupSize: {
       ...typography.footnote,
       color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
     },
     backupDetail: {
       ...typography.footnote,
       color: theme.textSecondary,
+      fontVariant: ['tabular-nums'],
     },
     emptyNotice: {
       ...typography.footnote,

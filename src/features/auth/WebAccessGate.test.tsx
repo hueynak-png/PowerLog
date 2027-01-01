@@ -1,6 +1,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { Platform, Text } from 'react-native';
 
+import i18n from '@/src/i18n';
 import { useAuthStore } from '@/src/stores/useAuthStore';
 
 let WebAccessGate: typeof import('./WebAccessGate').WebAccessGate;
@@ -32,8 +33,9 @@ describe('WebAccessGate (Cloudflare Access)', () => {
   let storageMock: ReturnType<typeof createMockStorage>;
   let windowListeners: Map<string, Set<() => void>>;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    await i18n.changeLanguage('zh-CN');
     const mod = require('./WebAccessGate') as typeof import('./WebAccessGate');
     WebAccessGate = mod.WebAccessGate;
     clearCachedAccessSession = mod.clearCachedAccessSession;
@@ -291,5 +293,124 @@ describe('WebAccessGate (Cloudflare Access)', () => {
     expect(getReauthTargetUrl({ pathname: '', search: '', hash: '' })).toBe('/');
     expect(getReauthTargetUrl({ pathname: '//evil.example.com', search: '', hash: '' })).toBe('/');
     expect(getReauthTargetUrl(null)).toBe('/');
+  });
+
+  it('unlocks at 0ms from valid cached session (SWR) while background session check is still pending', async () => {
+    storageMock.setItem(
+      'ironbase:cached-access-session:v1',
+      JSON.stringify({
+        userId: 'swr-user-1',
+        email: 'swr@example.com',
+        role: 'owner',
+        verifiedAt: Date.now(),
+      }),
+    );
+
+    let resolveFetch!: (res: Response) => void;
+    global.fetch = jest.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    const screen = render(
+      <WebAccessGate>
+        <Text>Unlocked application</Text>
+      </WebAccessGate>,
+    );
+
+    // Immediately unlocked on first frame before fetch settles, without offline banner
+    expect(screen.getByText('Unlocked application')).toBeTruthy();
+    expect(screen.queryByTestId('offline-access-banner')).toBeNull();
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: true,
+      isOfflineSession: false,
+      userId: 'swr-user-1',
+      email: 'swr@example.com',
+      role: 'owner',
+    });
+
+    // Background revalidation succeeds silently
+    await act(async () => {
+      resolveFetch(
+        jsonResponse({
+          authenticated: true,
+          userId: 'swr-user-1',
+          email: 'swr@example.com',
+          role: 'owner',
+        }),
+      );
+    });
+
+    expect(screen.getByText('Unlocked application')).toBeTruthy();
+    expect(screen.queryByTestId('offline-access-banner')).toBeNull();
+  });
+
+  it('locks back to login gate if silent SWR background verification returns HTTP 401', async () => {
+    storageMock.setItem(
+      'ironbase:cached-access-session:v1',
+      JSON.stringify({
+        userId: 'swr-user-expired',
+        email: 'expired@example.com',
+        role: 'member',
+        verifiedAt: Date.now(),
+      }),
+    );
+
+    global.fetch = jest.fn().mockResolvedValue(
+      jsonResponse({ authenticated: false, reason: 'missing_token' }, 401),
+    );
+
+    const screen = render(
+      <WebAccessGate>
+        <Text>Unlocked application</Text>
+      </WebAccessGate>,
+    );
+
+    // Initially unlocked via cache, then revoked when 401 arrives
+    await waitFor(() => {
+      expect(screen.queryByText('Unlocked application')).toBeNull();
+      expect(screen.getByRole('button', { name: '使用 Cloudflare 一键登录' })).toBeTruthy();
+    });
+
+    expect(storageMock.getItem('ironbase:cached-access-session:v1')).toBeNull();
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: false,
+      userId: null,
+    });
+  });
+
+  it('stays unlocked with offline banner if silent SWR background verification returns HTTP 503', async () => {
+    storageMock.setItem(
+      'ironbase:cached-access-session:v1',
+      JSON.stringify({
+        userId: 'swr-user-503',
+        email: 'offline503@example.com',
+        role: 'owner',
+        verifiedAt: Date.now(),
+      }),
+    );
+
+    global.fetch = jest.fn().mockResolvedValue(
+      jsonResponse({ error: 'service unavailable' }, 503),
+    );
+
+    const screen = render(
+      <WebAccessGate>
+        <Text>Unlocked application</Text>
+      </WebAccessGate>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Unlocked application')).toBeTruthy();
+      expect(screen.getByTestId('offline-access-banner')).toBeTruthy();
+    });
+
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: true,
+      isOfflineSession: true,
+      userId: 'swr-user-503',
+    });
   });
 });

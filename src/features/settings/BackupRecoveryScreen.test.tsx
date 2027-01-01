@@ -24,10 +24,18 @@ jest.mock('@/src/components/ui', () => {
   const React = require('react');
   const { Pressable, Text, View } = require('react-native');
   return {
-    Button: ({ title, onPress }: { title: string; onPress: () => void }) =>
+    Button: ({
+      title,
+      onPress,
+      variant,
+    }: {
+      title: string;
+      onPress: () => void;
+      variant?: string;
+    }) =>
       React.createElement(
         Pressable,
-        { accessibilityRole: 'button', onPress },
+        { accessibilityRole: 'button', accessibilityHint: variant, onPress },
         React.createElement(Text, null, title),
       ),
     Card: ({ children }: { children: unknown }) =>
@@ -99,6 +107,8 @@ describe('BackupRecoveryScreen', () => {
 
     await waitFor(() => expect(screen.getByText('数据库大小')).toBeTruthy());
 
+    expect(screen.getByText('本地备份恢复')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '恢复' }).props.accessibilityHint).toBe('secondary');
     expect(screen.getAllByText('1')).toHaveLength(1);
     expect(screen.getAllByText('0')).toHaveLength(1);
     expect(screen.getByText('计划：1')).toBeTruthy();

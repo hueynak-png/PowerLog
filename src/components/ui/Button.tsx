@@ -40,6 +40,8 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
 
   const primaryBg = isDark ? '#2563EB' : '#0F172A';
   const primaryTextColor = '#FFFFFF';
+  // Solid dark-mode danger uses #BE123C (5.84:1 with #FFFFFF) instead of pastel #FB7185 (2.69:1).
+  const dangerBg = isDark ? '#BE123C' : theme.danger;
 
   const variantStyles: Record<ButtonVariant, ViewStyle> = {
     primary: {
@@ -59,7 +61,7 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
       borderWidth: 0,
     },
     danger: {
-      backgroundColor: theme.danger,
+      backgroundColor: dangerBg,
       borderWidth: 0,
     },
     dangerSoft: {

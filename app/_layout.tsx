@@ -7,6 +7,7 @@ import { useEffect } from 'react';
 import { Platform, View } from 'react-native';
 
 import { useColorScheme } from '@/components/useColorScheme';
+import { GlobalDialogHost } from '@/src/components/ui/GlobalDialogHost';
 import { WebAccessGate } from '@/src/features/auth/WebAccessGate';
 import { OnboardingGuideModal } from '@/src/components/ui/OnboardingGuideModal';
 import { PwaUpdateBanner } from '@/src/components/ui/PwaUpdateBanner';
@@ -53,6 +54,7 @@ export default function RootLayout() {
       <WebAccessGate>
         <RootLayoutNav />
       </WebAccessGate>
+      <GlobalDialogHost />
     </>
   );
 }

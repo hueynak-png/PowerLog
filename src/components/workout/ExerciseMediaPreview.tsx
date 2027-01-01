@@ -1,20 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Platform, Pressable, Text, View } from 'react-native';
-import { AnimatedDialog } from '@/src/components/ui';
-import { useThemeColors } from '@/src/theme/colors';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import Svg, { Path } from 'react-native-svg';
+
+import { AnimatedDialog, SheetHeader } from '@/src/components/ui';
 import { getExerciseMedia } from '@/src/data/exerciseMedia';
+import { useThemeColors } from '@/src/theme/colors';
+import { radius } from '@/src/theme/radius';
+import { spacing } from '@/src/theme/spacing';
+import { typography } from '@/src/theme/typography';
 
 type Media = { posterUrl?: string; videoUrl?: string } | null;
-
-type ThemeColors = ReturnType<typeof useThemeColors> & {
-  surfaceMuted?: string;
-  borderLight?: string;
-  textPrimary?: string;
-  textSecondary?: string;
-  surface?: string;
-  border?: string;
-  overlay?: string;
-};
 
 type ExerciseMediaThumbProps = {
   nameEn?: string;
@@ -48,7 +44,9 @@ export function ExerciseMediaThumb({
   onPress,
   showPlayBadge = false,
 }: ExerciseMediaThumbProps) {
-  const theme = useThemeColors() as ThemeColors;
+  const { i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
+  const theme = useThemeColors();
   const media = useMedia(nameEn, liftFamily);
   const [imgError, setImgError] = useState(false);
 
@@ -60,17 +58,15 @@ export function ExerciseMediaThumb({
 
   const box = (
     <View
-      style={{
-        width: size,
-        height: size,
-        borderRadius: 12,
-        backgroundColor: theme.surfaceMuted,
-        borderWidth: 1,
-        borderColor: theme.borderLight,
-        overflow: 'hidden',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
+      style={[
+        styles.thumbBox,
+        {
+          width: size,
+          height: size,
+          backgroundColor: theme.surfaceMuted,
+          borderColor: theme.borderLight,
+        },
+      ]}
     >
       {canShowImage
         ? React.createElement('img', {
@@ -89,7 +85,7 @@ export function ExerciseMediaThumb({
         : (
           <Text
             style={{
-              fontSize: Math.max(11, Math.round(size * 0.3)),
+              fontSize: Math.max(12, Math.round(size * 0.3)),
               fontWeight: '700',
               color: theme.textSecondary,
             }}
@@ -99,20 +95,10 @@ export function ExerciseMediaThumb({
         )}
 
       {showPlayBadge && media && !imgError ? (
-        <View
-          style={{
-            position: 'absolute',
-            right: 4,
-            bottom: 4,
-            width: 18,
-            height: 18,
-            borderRadius: 9,
-            backgroundColor: 'rgba(17,19,23,0.78)',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Text style={{ color: '#FFFFFF', fontSize: 8, lineHeight: 10 }}>▶</Text>
+        <View style={styles.playBadge}>
+          <Svg width={10} height={10} viewBox="0 0 12 12">
+            <Path d="M3.5 2.4 9.6 6 3.5 9.6V2.4Z" fill="#FFFFFF" />
+          </Svg>
         </View>
       ) : null}
     </View>
@@ -125,9 +111,8 @@ export function ExerciseMediaThumb({
   return (
     <Pressable
       onPress={onPress}
-      hitSlop={6}
       accessibilityRole="button"
-      accessibilityLabel="查看 3D 动作演示"
+      accessibilityLabel={isZh ? '查看 3D 动作演示' : 'View 3D exercise demo'}
     >
       {box}
     </Pressable>
@@ -142,7 +127,9 @@ export function ExerciseDemoModal({
   liftFamily,
   muscleTags,
 }: ExerciseDemoModalProps) {
-  const theme = useThemeColors() as ThemeColors;
+  const { i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
+  const theme = useThemeColors();
   const media = useMedia(nameEn, liftFamily);
   const [videoError, setVideoError] = useState(false);
 
@@ -151,44 +138,25 @@ export function ExerciseDemoModal({
   }, [visible, media?.videoUrl]);
 
   const canPlay = Platform.OS === 'web' && !!media && !videoError;
-  const title = nameZh || nameEn;
+  const primaryTitle = isZh ? (nameZh || nameEn) : (nameEn || nameZh || '');
+  const secondarySubtitle =
+    isZh && nameEn && nameEn !== primaryTitle
+      ? nameEn
+      : !isZh && nameZh && nameZh !== primaryTitle
+        ? nameZh
+        : undefined;
   const tags = (muscleTags ?? []).filter(Boolean);
 
   return (
-    <AnimatedDialog visible={visible} onClose={onClose} contentStyle={{ padding: 16 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
-        <View style={{ flex: 1, paddingRight: 12 }}>
-          <Text style={{ fontSize: 18, fontWeight: '700', color: theme.textPrimary }}>
-            {title}
-          </Text>
-          {nameEn && nameEn !== title ? (
-            <Text style={{ fontSize: 12, color: theme.textSecondary, marginTop: 2 }}>
-              {nameEn}
-            </Text>
-          ) : null}
-        </View>
-        <Pressable
-          onPress={onClose}
-          hitSlop={6}
-          accessibilityRole="button"
-          accessibilityLabel="关闭"
-          style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
-        >
-          <Text style={{ fontSize: 13, color: theme.textSecondary }}>关闭</Text>
-        </Pressable>
-      </View>
+    <AnimatedDialog visible={visible} onClose={onClose} contentStyle={styles.modalContent}>
+      <SheetHeader
+        title={primaryTitle}
+        subtitle={secondarySubtitle}
+        onClose={onClose}
+        style={styles.modalHeader}
+      />
 
-      <View
-        style={{
-          height: 220,
-          borderRadius: 14,
-          overflow: 'hidden',
-          backgroundColor: '#111317',
-          marginTop: 12,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
+      <View style={styles.videoFrame}>
         {canPlay
           ? React.createElement('video', {
               src: media?.videoUrl,
@@ -208,39 +176,101 @@ export function ExerciseDemoModal({
               },
             })
           : (
-            <Text style={{ fontSize: 13, color: '#9AA3AE', textAlign: 'center', paddingHorizontal: 24 }}>
-              离线或暂不支持播放 3D 演示
+            <Text style={styles.offlineText}>
+              {isZh ? '离线或暂不支持播放 3D 演示' : '3D demo unavailable offline'}
             </Text>
           )}
       </View>
 
       {tags.length > 0 ? (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 12 }}>
+        <View style={styles.tagsRow}>
           {tags.map((tag) => (
             <View
               key={tag}
-              style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 999,
-                borderWidth: 1,
-                borderColor: theme.borderLight,
-                backgroundColor: theme.surfaceMuted,
-                marginRight: 6,
-                marginBottom: 6,
-              }}
+              style={[
+                styles.tagChip,
+                {
+                  borderColor: theme.borderLight,
+                  backgroundColor: theme.surfaceMuted,
+                },
+              ]}
             >
-              <Text style={{ fontSize: 11, color: theme.textSecondary }}>{tag}</Text>
+              <Text style={[styles.tagText, { color: theme.textSecondary }]}>{tag}</Text>
             </View>
           ))}
         </View>
       ) : null}
 
       {media ? (
-        <Text style={{ fontSize: 10, color: theme.textSecondary, marginTop: 6, opacity: 0.8 }}>
-          3D 动作预览由 MoveKit 提供 · 个人训练评估使用
+        <Text style={[styles.attribution, { color: theme.textTertiary }]}>
+          {isZh
+            ? '3D 动作预览由 MoveKit 提供 · 个人训练评估使用'
+            : '3D exercise preview powered by MoveKit · Personal training use'}
         </Text>
       ) : null}
     </AnimatedDialog>
   );
 }
+
+const styles = StyleSheet.create({
+  thumbBox: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playBadge: {
+    position: 'absolute',
+    right: spacing.xs,
+    bottom: spacing.xs,
+    width: 18,
+    height: 18,
+    borderRadius: radius.full,
+    backgroundColor: 'rgba(17,19,23,0.78)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalContent: {
+    padding: spacing.lg,
+  },
+  modalHeader: {
+    paddingHorizontal: 0,
+    paddingBottom: 0,
+  },
+  videoFrame: {
+    height: 220,
+    borderRadius: radius.md,
+    overflow: 'hidden',
+    backgroundColor: '#111317',
+    marginTop: spacing.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offlineText: {
+    ...typography.footnote,
+    color: '#9AA3AE',
+    textAlign: 'center',
+    paddingHorizontal: spacing.xl,
+  },
+  tagsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginTop: spacing.md,
+  },
+  tagChip: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.xs,
+    borderWidth: 1,
+  },
+  tagText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  attribution: {
+    ...typography.caption,
+    marginTop: spacing.sm,
+  },
+});

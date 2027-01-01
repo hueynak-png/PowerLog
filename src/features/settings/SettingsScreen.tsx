@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,14 +8,11 @@ import {
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
-  type ViewStyle,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { type Href, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle, Path } from 'react-native-svg';
 
-import { useColorScheme } from '@/components/useColorScheme';
 import {
   Button,
   GeminiBackdrop,
@@ -34,8 +30,7 @@ import { showAlert } from '@/src/lib/alert';
 import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { useSettingsStore } from '@/src/stores/useSettingsStore';
-import { useThemeStore } from '@/src/stores/useThemeStore';
-import { radius, spacing, typography, useThemeColors } from '@/src/theme';
+import { spacing, typography, useThemeColors } from '@/src/theme';
 import { AboutAndVersionSection, AppearanceSection } from './components/AppearanceAndAboutSection';
 import AthleteCoachSSOTSection from './components/AthleteCoachSSOTSection';
 import {
@@ -55,12 +50,7 @@ export function SettingsScreen() {
   const isWideLayout = isDesktop || isTablet;
   const insets = useSafeAreaInsets();
   const theme = useThemeColors();
-  const isDark = useColorScheme() === 'dark';
-  const isWeb = Platform.OS === 'web';
   const styles = useMemo(() => createStyles(theme), [theme]);
-
-  const themeMode = useThemeStore((state) => state.mode);
-  const setThemeMode = useThemeStore((state) => state.setMode);
 
   const [scrollY, setScrollY] = useState(0);
   const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -200,18 +190,6 @@ export function SettingsScreen() {
 
   const isZh = i18n.language?.startsWith('zh');
   const durationUnit = isZh ? '分钟' : 'min';
-  const nextThemeMode = themeMode === 'system' ? 'light' : themeMode === 'light' ? 'dark' : 'system';
-  const themeModeLabel = isZh
-    ? { system: '自动', light: '浅色', dark: '深色' }[themeMode]
-    : { system: 'Auto', light: 'Light', dark: 'Dark' }[themeMode];
-
-  const webPillShadow: ViewStyle | undefined = isWeb
-    ? ({
-        boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05)'
-          : '0 1px 3px rgba(15, 23, 42, 0.04)',
-      } as unknown as ViewStyle)
-    : undefined;
 
   return (
     <GeminiBackdrop>
@@ -249,83 +227,7 @@ export function SettingsScreen() {
                   <Text style={styles.mobileBackText}>{`‹ ${t('common.back')}`}</Text>
                 </Pressable>
               ) : null}
-              <View style={styles.titleRow}>
-                <Text style={styles.title}>{t('nav.settings')}</Text>
-                <View style={styles.headerPills}>
-                  <Pressable
-                    style={({ pressed }) => [
-                      styles.headerPill,
-                      webPillShadow,
-                      pressed && styles.pillPressed,
-                    ]}
-                    onPress={() => {
-                      triggerHapticSelection();
-                      setThemeMode(nextThemeMode);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      isZh
-                        ? `切换外观主题（当前：${themeModeLabel}）`
-                        : `Switch theme (${themeModeLabel})`
-                    }
-                  >
-                    <Svg width={14} height={14} viewBox="0 0 24 24">
-                      {themeMode === 'dark' ? (
-                        <Path
-                          d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
-                          stroke={theme.textPrimary}
-                          strokeWidth={2}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          fill="none"
-                        />
-                      ) : themeMode === 'light' ? (
-                        <>
-                          <Circle
-                            cx={12}
-                            cy={12}
-                            r={4.2}
-                            stroke={theme.textPrimary}
-                            strokeWidth={2}
-                            fill="none"
-                          />
-                          <Path
-                            d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
-                            stroke={theme.textPrimary}
-                            strokeWidth={2}
-                            strokeLinecap="round"
-                            fill="none"
-                          />
-                        </>
-                      ) : (
-                        <Path
-                          d="M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9zm0 16V5a7 7 0 0 1 0 14z"
-                          fill={theme.textPrimary}
-                        />
-                      )}
-                    </Svg>
-                    <Text style={styles.headerPillText}>{themeModeLabel}</Text>
-                  </Pressable>
-                  <Pressable
-                    style={({ pressed }) => [
-                      styles.headerPill,
-                      styles.langPill,
-                      webPillShadow,
-                      pressed && styles.pillPressed,
-                    ]}
-                    onPress={() => {
-                      triggerHapticSelection();
-                      void i18n.changeLanguage(isZh ? 'en' : 'zh-CN');
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('settingsExtras.switchLanguage')}
-                  >
-                    <Text style={[styles.headerPillText, styles.langPillText]}>
-                      {isZh ? 'EN' : '中文'}
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
+              <Text style={styles.title}>{t('nav.settings')}</Text>
               <Text style={styles.subtitle}>{t('settingsExtras.heroSubtitle')}</Text>
             </View>
 
@@ -460,14 +362,13 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
       color: theme.textSecondary,
     },
     hero: {
-      paddingBottom: 2,
+      gap: spacing.xs,
     },
     mobileBackBtn: {
       alignSelf: 'flex-start',
-      minHeight: 32,
-      paddingRight: spacing.sm,
-      paddingVertical: 4,
-      marginBottom: 2,
+      minHeight: 44,
+      paddingRight: spacing.md,
+      paddingVertical: spacing.xs,
       justifyContent: 'center',
     },
     mobileBackText: {
@@ -480,50 +381,12 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) =>
       color: theme.textPrimary,
       flexShrink: 1,
     },
-    titleRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
-    },
-    headerPills: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs,
-      flexShrink: 0,
-    },
-    headerPill: {
-      minHeight: 36,
-      paddingHorizontal: spacing.md,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: spacing.xs + 2,
-      borderRadius: radius.sm,
-      backgroundColor: theme.surface,
-      borderWidth: 1,
-      borderColor: theme.border,
-    },
-    headerPillText: {
-      ...typography.footnote,
-      color: theme.textPrimary,
-      fontWeight: '500',
-    },
-    langPill: {
-      backgroundColor: theme.primarySoft,
-      borderColor: theme.primaryBorder,
-      paddingHorizontal: spacing.md,
-    },
-    langPillText: {
-      color: theme.primary,
-    },
     pillPressed: {
       opacity: 0.72,
     },
     subtitle: {
       ...typography.subhead,
       color: theme.textSecondary,
-      marginTop: 2,
       lineHeight: 20,
     },
     cardText: {

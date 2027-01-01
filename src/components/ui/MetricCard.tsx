@@ -36,6 +36,17 @@ export function MetricCard({
             ? theme.coachSoft
             : theme.surface;
 
+  const toneIndicatorColor =
+    tone === 'success'
+      ? theme.success
+      : tone === 'warning'
+        ? theme.warning
+        : tone === 'danger'
+          ? theme.danger
+          : tone === 'coach'
+            ? theme.coach
+            : theme.primary;
+
   return (
     <View
       style={[
@@ -44,7 +55,7 @@ export function MetricCard({
         style,
       ]}
     >
-      <View style={[styles.accentBar, { backgroundColor: color ?? theme.accent }]} />
+      <View style={[styles.accentBar, { backgroundColor: color ?? toneIndicatorColor }]} />
 
       <Text style={[styles.label, { color: theme.textSecondary }]} numberOfLines={1}>
         {label}
@@ -93,7 +104,7 @@ const styles = StyleSheet.create({
   accentBar: {
     width: 20,
     height: 3,
-    borderRadius: 2,
+    borderRadius: radius.xs,
     marginBottom: spacing.sm,
   },
   label: {

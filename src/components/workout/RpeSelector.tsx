@@ -35,7 +35,12 @@ export function RpeSelector({ value, onChange, required }: RpeSelectorProps) {
   return (
     <View style={styles.container}>
       <View style={styles.headerRow}>
-        <Text style={[styles.label, { color: required && value == null ? theme.warning : theme.textTertiary }]}>
+        <Text
+          style={[
+            styles.label,
+            { color: required && value == null ? theme.warning : theme.textTertiary },
+          ]}
+        >
           {required ? t('rpeSelector.rpeRequired') : t('common.rpe')}
         </Text>
         {value != null ? (
@@ -57,25 +62,24 @@ export function RpeSelector({ value, onChange, required }: RpeSelectorProps) {
             <Pressable
               key={rpe}
               onPress={() => onChange(rpe)}
-              hitSlop={6}
               accessibilityRole="button"
               accessibilityState={{ selected: isSelected }}
               accessibilityLabel={t('rpeSelector.rpeValue', { rpe })}
               style={({ pressed }) => [
-                styles.pill,
+                styles.chip,
                 {
                   backgroundColor: isSelected ? theme.primary : theme.surfaceMuted,
                   borderColor: isSelected ? theme.primary : theme.borderLight,
                 },
                 webChipStyle,
-                pressed && styles.pillPressed,
+                pressed && styles.chipPressed,
               ]}
             >
               <Text
                 style={[
-                  styles.pillText,
+                  styles.chipText,
                   { color: isSelected ? theme.primaryText : theme.textSecondary },
-                  isSelected && styles.pillTextSelected,
+                  isSelected && styles.chipTextSelected,
                 ]}
               >
                 {Number.isInteger(rpe) ? rpe : rpe.toFixed(1)}
@@ -91,51 +95,51 @@ export function RpeSelector({ value, onChange, required }: RpeSelectorProps) {
 const styles = StyleSheet.create({
   container: {
     marginTop: spacing.xs,
-    marginBottom: 2,
+    marginBottom: spacing.xs,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 6,
-    paddingHorizontal: 2,
+    marginBottom: spacing.sm,
+    paddingHorizontal: spacing.xs,
   },
   label: {
     ...typography.caption,
-    fontWeight: '700',
+    fontWeight: '600',
     letterSpacing: 0.3,
   },
   selectedReadout: {
     ...typography.caption,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   rulerContent: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingVertical: 2,
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
     paddingRight: spacing.xs,
   },
-  pill: {
-    minWidth: 40,
-    height: 34,
-    borderRadius: radius.full,
+  chip: {
+    minWidth: 48,
+    minHeight: 44,
+    borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 10,
+    paddingHorizontal: spacing.md,
     borderWidth: 1,
   },
-  pillPressed: {
+  chipPressed: {
     opacity: 0.82,
     transform: [{ scale: 0.96 }],
   },
-  pillText: {
-    ...typography.footnote,
-    fontWeight: '600',
+  chipText: {
+    ...typography.subhead,
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
-  pillTextSelected: {
-    fontWeight: '800',
+  chipTextSelected: {
+    fontWeight: '700',
   },
 });

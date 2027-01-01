@@ -25,13 +25,20 @@ export function TimerPill({ elapsedSeconds, isRunning }: TimerPillProps) {
       style={[
         styles.pill,
         {
-          backgroundColor: isRunning ? theme.accentSoft : theme.surfaceMuted,
-          borderColor: isRunning ? theme.accentBorder : theme.borderLight,
+          backgroundColor: isRunning ? theme.primarySoft : theme.surfaceMuted,
+          borderColor: isRunning ? theme.primaryBorder : theme.borderLight,
         },
       ]}
     >
-      <View style={[styles.dot, { backgroundColor: isRunning ? theme.accent : theme.textTertiary }]} />
-      <Text style={[styles.text, { color: theme.textPrimary }]}>{formatTimer(elapsedSeconds)}</Text>
+      <View
+        style={[
+          styles.dot,
+          { backgroundColor: isRunning ? theme.primary : theme.textTertiary },
+        ]}
+      />
+      <Text style={[styles.text, { color: theme.textPrimary }]}>
+        {formatTimer(elapsedSeconds)}
+      </Text>
     </View>
   );
 }
@@ -40,13 +47,14 @@ const styles = StyleSheet.create({
   pill: {
     borderRadius: radius.full,
     paddingHorizontal: spacing.md,
-    paddingVertical: 6,
+    paddingVertical: spacing.xs,
+    minHeight: 36,
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
     borderWidth: 1,
   },
-  dot: { width: 8, height: 8, borderRadius: 4 },
+  dot: { width: 8, height: 8, borderRadius: radius.full },
   text: { ...typography.subhead, fontWeight: '700', fontVariant: ['tabular-nums'] },
 });

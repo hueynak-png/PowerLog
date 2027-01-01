@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, TextInput, Pressable, StyleSheet } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { useThemeColors, type ColorPalette } from '@/src/theme/colors';
 import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
@@ -31,6 +32,8 @@ export function NumberField({
   unit,
   testID,
 }: NumberFieldProps) {
+  const { i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
   const colors = useThemeColors();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
@@ -130,7 +133,7 @@ export function NumberField({
           onPress={decrement}
           style={styles.stepper}
           accessibilityRole="button"
-          accessibilityLabel={`Decrease ${label}`}
+          accessibilityLabel={isZh ? `减少${label}` : `Decrease ${label}`}
           testID={testID ? `${testID}-decrement` : undefined}
         >
           <Text style={styles.stepperText}>−</Text>
@@ -142,7 +145,7 @@ export function NumberField({
             onChangeText={handleText}
             onBlur={handleBlur}
             keyboardType="decimal-pad"
-            accessibilityLabel={`${label} value`}
+            accessibilityLabel={isZh ? `${label}数值` : `${label} value`}
             testID={testID}
           />
           {unit && <Text style={styles.unit}>{unit}</Text>}
@@ -151,7 +154,7 @@ export function NumberField({
           onPress={increment}
           style={styles.stepper}
           accessibilityRole="button"
-          accessibilityLabel={`Increase ${label}`}
+          accessibilityLabel={isZh ? `增加${label}` : `Increase ${label}`}
           testID={testID ? `${testID}-increment` : undefined}
         >
           <Text style={styles.stepperText}>+</Text>
@@ -167,12 +170,12 @@ const createStyles = (colors: ColorPalette) =>
     label: { ...typography.subhead, color: colors.textSecondary, marginBottom: spacing.xs },
     row: { flexDirection: 'row', alignItems: 'center' },
     stepper: {
-      width: 44, height: 44, borderRadius: radius.full,
+      width: 44, height: 44, borderRadius: radius.sm,
       backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center',
       borderWidth: 1, borderColor: colors.borderLight,
     },
     stepperText: { fontSize: 22, color: colors.primary, fontWeight: '600' },
     inputWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginHorizontal: spacing.sm },
-    input: { ...typography.title2, color: colors.textPrimary, textAlign: 'center', minWidth: 60, width: 80, minHeight: 42, borderWidth: 1, borderColor: colors.borderLight, borderRadius: radius.md, paddingHorizontal: spacing.sm, backgroundColor: colors.surfaceMuted, fontVariant: ['tabular-nums'] },
+    input: { ...typography.title2, color: colors.textPrimary, textAlign: 'center', minWidth: 60, width: 88, minHeight: 44, borderWidth: 1, borderColor: colors.borderLight, borderRadius: radius.md, paddingHorizontal: spacing.md, backgroundColor: colors.surfaceMuted, fontVariant: ['tabular-nums'] },
     unit: { ...typography.subhead, color: colors.textSecondary, marginLeft: spacing.xs },
   });

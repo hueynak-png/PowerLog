@@ -19,8 +19,8 @@ export default function Root({ children }: { children: ReactNode }) {
 
         {/* PWA manifest */}
         <link rel="manifest" href="/pwa/manifest.json?v=2" crossOrigin="use-credentials" />
-        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F5F6FA" />
-        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080A0F" />
+        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F5F8" />
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090B10" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="IronBase" />
@@ -45,7 +45,7 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background-color: #F5F6FA;
+  background-color: #F4F5F8;
   color-scheme: light dark;
   -webkit-font-smoothing: antialiased;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -74,12 +74,12 @@ html.powerlog-standalone #root {
 @media (prefers-color-scheme: dark) {
   html:not(.powerlog-light),
   html:not(.powerlog-light) body {
-    background-color: #080A0F;
+    background-color: #090B10;
   }
 }
 html.powerlog-dark,
 html.powerlog-dark body {
-  background-color: #080A0F;
+  background-color: #090B10;
 }
 @keyframes ironbaseTabEnter {
   from {

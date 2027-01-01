@@ -1,28 +1,23 @@
-import { useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import type { ViewStyle } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Platform, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { useTranslation } from 'react-i18next';
 
+import { useColorScheme } from '@/components/useColorScheme';
+import { Button } from './Button';
 import {
   hasPwaUpdateAvailable,
   reloadForPwaUpdate,
   subscribeToPwaUpdates,
 } from '@/src/services/pwaUpdateService';
-
-const webContainerStyle = {
-  position: 'fixed',
-  top: 'calc(env(safe-area-inset-top, 0px) + 12px)',
-  left: 'calc(env(safe-area-inset-left, 0px) + 16px)',
-  right: 'calc(env(safe-area-inset-right, 0px) + 16px)',
-  maxWidth: 520,
-  marginLeft: 'auto',
-  marginRight: 'auto',
-  zIndex: 99999,
-  backdropFilter: 'blur(18px) saturate(160%)',
-  WebkitBackdropFilter: 'blur(18px) saturate(160%)',
-  boxShadow: '0 10px 28px rgba(0, 0, 0, 0.35)',
-} as unknown as ViewStyle;
+import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
 
 export function PwaUpdateBanner() {
+  const { i18n } = useTranslation();
+  const theme = useThemeColors();
+  const isDark = useColorScheme() === 'dark';
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
+
   const [updateAvailable, setUpdateAvailable] = useState(hasPwaUpdateAvailable);
   const [dismissed, setDismissed] = useState(false);
 
@@ -38,88 +33,89 @@ export function PwaUpdateBanner() {
   if (Platform.OS !== 'web') return null;
   if (!updateAvailable || dismissed) return null;
 
+  const webContainerStyle = {
+    position: 'fixed',
+    top: 'calc(env(safe-area-inset-top, 0px) + 12px)',
+    left: 'calc(env(safe-area-inset-left, 0px) + 16px)',
+    right: 'calc(env(safe-area-inset-right, 0px) + 16px)',
+    maxWidth: 520,
+    marginLeft: 'auto',
+    marginRight: 'auto',
+    zIndex: 99999,
+    backdropFilter: 'blur(18px) saturate(160%)',
+    WebkitBackdropFilter: 'blur(18px) saturate(160%)',
+    boxShadow: isDark
+      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 20px rgba(0, 0, 0, 0.28)'
+      : '0 8px 24px rgba(15, 23, 42, 0.10)',
+  } as unknown as ViewStyle;
+
   return (
-    <View style={[styles.container, webContainerStyle]} accessibilityRole="alert">
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
+          borderColor: isDark ? theme.borderStrong : theme.border,
+        },
+        webContainerStyle,
+      ]}
+      accessibilityRole="alert"
+      testID="pwa-update-banner"
+    >
       <View style={styles.textWrap}>
-        <Text style={styles.message}>发现新版本，点击刷新即可升级</Text>
+        <Text style={styles.message}>
+          {isZh ? '发现新版本，点击刷新即可升级' : 'A new version is ready. Refresh to update.'}
+        </Text>
       </View>
-      <Pressable
-        style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
-        hitSlop={6}
-        accessibilityRole="button"
-        onPress={() => reloadForPwaUpdate()}
-      >
-        <Text style={styles.primaryButtonText}>立即更新</Text>
-      </Pressable>
-      <Pressable
-        style={({ pressed }) => [styles.dismissButton, pressed && styles.pressed]}
-        hitSlop={6}
-        accessibilityRole="button"
-        onPress={() => setDismissed(true)}
-      >
-        <Text style={styles.dismissButtonText}>稍后</Text>
-      </Pressable>
+      <View style={styles.actions}>
+        <Button
+          title={isZh ? '立即更新' : 'Update'}
+          variant="primary"
+          size="sm"
+          onPress={() => reloadForPwaUpdate()}
+          testID="pwa-update-confirm"
+        />
+        <Button
+          title={isZh ? '稍后' : 'Later'}
+          variant="ghost"
+          size="sm"
+          onPress={() => setDismissed(true)}
+          testID="pwa-update-dismiss"
+        />
+      </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    position: 'absolute',
-    top: 12,
-    left: 16,
-    right: 16,
-    zIndex: 9999,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    backgroundColor: 'rgba(24, 27, 34, 0.94)',
-    borderWidth: 1,
-    borderColor: '#2E3442',
-    shadowColor: '#000',
-    shadowOpacity: 0.35,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
-  },
-  textWrap: {
-    flex: 1,
-  },
-  message: {
-    color: '#F2F4F8',
-    fontSize: 13,
-    lineHeight: 18,
-    fontWeight: '500',
-  },
-  primaryButton: {
-    minHeight: 36,
-    justifyContent: 'center',
-    paddingVertical: 7,
-    paddingHorizontal: 14,
-    borderRadius: 999,
-    backgroundColor: '#F4B860',
-  },
-  primaryButtonText: {
-    color: '#1C160D',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  dismissButton: {
-    minHeight: 36,
-    justifyContent: 'center',
-    paddingVertical: 7,
-    paddingHorizontal: 8,
-    borderRadius: 999,
-  },
-  dismissButtonText: {
-    color: '#A7AFBF',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  pressed: {
-    opacity: 0.8,
-  },
-});
+const createStyles = (theme: ColorPalette) =>
+  StyleSheet.create({
+    container: {
+      position: 'absolute',
+      top: spacing.md,
+      left: spacing.lg,
+      right: spacing.lg,
+      zIndex: 9999,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingVertical: spacing.sm,
+      paddingHorizontal: spacing.md,
+      borderRadius: radius.md,
+      borderWidth: 1,
+    },
+    textWrap: {
+      flex: 1,
+      minWidth: 0,
+    },
+    message: {
+      ...typography.footnote,
+      color: theme.textPrimary,
+      fontWeight: '500',
+    },
+    actions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      flexShrink: 0,
+    },
+  });

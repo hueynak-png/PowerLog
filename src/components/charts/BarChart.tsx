@@ -130,7 +130,7 @@ export function BarChart({
   }
 
   const svgWidth = Math.max(containerWidth, 240);
-  const padding = { top: 22, right: 8, bottom: 26, left: 8 };
+  const padding = { top: 24, right: 8, bottom: 28, left: 8 };
   const chartW = Math.max(svgWidth - padding.left - padding.right, 40);
   const chartH = Math.max(height - padding.top - padding.bottom, 40);
   const baselineY = padding.top + chartH;
@@ -172,8 +172,7 @@ export function BarChart({
 
   const activeColor =
     activeIndex !== null
-      ? (data[activeIndex].color ??
-        (activeIndex === peakIndex ? theme.accent : theme.primary))
+      ? (data[activeIndex].color ?? theme.primary)
       : theme.primary;
 
   const pillText = activeDatum
@@ -222,8 +221,8 @@ export function BarChart({
               isWeb
                 ? ({
                     boxShadow: isDark
-                      ? '0 6px 18px rgba(0, 0, 0, 0.45)'
-                      : '0 6px 18px rgba(15, 23, 42, 0.12)',
+                      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 12px rgba(0, 0, 0, 0.22)'
+                      : '0 6px 18px rgba(15, 23, 42, 0.10)',
                   } as unknown as ViewStyle)
                 : null,
             ]}
@@ -272,8 +271,9 @@ export function BarChart({
               const isPeak = i === peakIndex && safeVal > 0;
               const isActive = activeIndex === i;
               const isDimmed = activeIndex !== null && !isActive;
-              const fillColor = d.color ?? (isPeak ? theme.accent : theme.primary);
-              const valueLabelY = Math.min(baselineY - 6, Math.max(y - 5, 11));
+              const fillColor = d.color ?? theme.primary;
+              const baseOpacity = isDimmed ? 0.38 : isPeak ? 1 : 0.76;
+              const valueLabelY = Math.min(baselineY - 6, Math.max(y - 6, 13));
               const trimmedLabel =
                 d.label.length > maxLabelChars
                   ? `${d.label.slice(0, Math.max(1, maxLabelChars - 1))}…`
@@ -299,17 +299,17 @@ export function BarChart({
                     height={barH}
                     rx={Math.min(6, barH / 2)}
                     fill={fillColor}
-                    fillOpacity={isDimmed ? 0.42 : 1}
+                    fillOpacity={isActive ? 1 : baseOpacity}
                     stroke={isActive ? fillColor : 'none'}
                     strokeWidth={isActive ? 1.5 : 0}
                   />
                   <SvgText
                     x={x + barWidth / 2}
                     y={valueLabelY}
-                    fontSize={9}
-                    fill={isActive ? theme.textPrimary : theme.textSecondary}
+                    fontSize={11}
+                    fill={isActive || isPeak ? theme.textPrimary : theme.textSecondary}
                     textAnchor="middle"
-                    fontWeight="700"
+                    fontWeight="600"
                     fillOpacity={isDimmed ? 0.6 : 1}
                   >
                     {formatCompactBarValue(safeVal)}
@@ -317,9 +317,9 @@ export function BarChart({
                   <SvgText
                     x={x + barWidth / 2}
                     y={height - 6}
-                    fontSize={9.5}
+                    fontSize={11}
                     fill={isActive ? theme.textPrimary : theme.textTertiary}
-                    fontWeight={isActive ? '700' : '400'}
+                    fontWeight={isActive ? '600' : '400'}
                     textAnchor="middle"
                   >
                     {trimmedLabel}
@@ -390,10 +390,10 @@ const createStyles = (theme: ColorPalette) =>
     badge: {
       ...typography.footnote,
       color: theme.textSecondary,
-      fontWeight: '800',
+      fontWeight: '600',
       fontVariant: ['tabular-nums'],
       backgroundColor: theme.surfaceMuted,
-      borderRadius: radius.full,
+      borderRadius: radius.xs,
       paddingHorizontal: spacing.sm,
       paddingVertical: spacing.xs,
       overflow: 'hidden',
@@ -401,7 +401,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     tooltipLane: {
       height: 30,
-      marginBottom: 4,
+      marginBottom: spacing.xs,
       justifyContent: 'center',
       position: 'relative',
     },
@@ -409,11 +409,11 @@ const createStyles = (theme: ColorPalette) =>
       alignSelf: 'flex-start',
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
-      borderRadius: radius.full,
+      gap: spacing.sm,
+      borderRadius: radius.sm,
       borderWidth: 1,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
       shadowOffset: { width: 0, height: 4 },
       shadowOpacity: 1,
       shadowRadius: 10,
@@ -422,12 +422,12 @@ const createStyles = (theme: ColorPalette) =>
     tooltipDot: {
       width: 7,
       height: 7,
-      borderRadius: 3.5,
+      borderRadius: radius.full,
     },
     tooltipText: {
       fontSize: 12,
-      lineHeight: 15,
-      fontWeight: '700',
+      lineHeight: 16,
+      fontWeight: '600',
       fontVariant: ['tabular-nums'],
     },
     chartWrap: {

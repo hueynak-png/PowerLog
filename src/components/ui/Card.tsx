@@ -10,34 +10,41 @@ interface CardProps {
   style?: StyleProp<ViewStyle>;
   padding?: number;
   variant?: 'default' | 'outlined' | 'elevated' | 'coach' | 'tonal' | 'glass';
+  radius?: 'lg' | 'xl';
   testID?: string;
 }
 
 type CardVariant = NonNullable<CardProps['variant']>;
+type CardRadiusKey = NonNullable<CardProps['radius']>;
 type ThemeColors = ReturnType<typeof useThemeColors>;
 
-function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: boolean): ViewStyle {
+function getCardVariantStyle(
+  variant: CardVariant,
+  radiusKey: CardRadiusKey | undefined,
+  theme: ThemeColors,
+  isDark: boolean,
+): ViewStyle {
   const isWeb = Platform.OS === 'web';
 
   const defaultWebShadow: ViewStyle = isWeb
     ? ({
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255,255,255,0.05), 0 4px 14px rgba(0,0,0,0.22)'
-          : '0 2px 10px rgba(15,23,42,0.04), 0 1px 2px rgba(15,23,42,0.025)',
+          ? 'inset 0 1px 0 rgba(255,255,255,0.06)'
+          : '0 2px 10px rgba(15,23,42,0.045), 0 1px 2px rgba(15,23,42,0.025)',
       } as unknown as ViewStyle)
     : {};
 
   const elevatedWebShadow: ViewStyle = isWeb
     ? ({
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255,255,255,0.065), 0 8px 22px rgba(0,0,0,0.28)'
-          : '0 6px 18px rgba(15,23,42,0.06), 0 1px 3px rgba(15,23,42,0.03)',
+          ? 'inset 0 1px 0 rgba(255,255,255,0.075)'
+          : '0 6px 18px rgba(15,23,42,0.055), 0 1px 3px rgba(15,23,42,0.03)',
       } as unknown as ViewStyle)
     : {};
 
   const noWebShadow: ViewStyle = isWeb ? ({ boxShadow: 'none' } as unknown as ViewStyle) : {};
 
-  const nativeDefaultShadow: ViewStyle = isWeb
+  const nativeDefaultShadow: ViewStyle = isWeb || isDark
     ? {}
     : {
         shadowColor: theme.shadow,
@@ -47,7 +54,7 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: b
         elevation: 1,
       };
 
-  const nativeElevatedShadow: ViewStyle = isWeb
+  const nativeElevatedShadow: ViewStyle = isWeb || isDark
     ? {}
     : {
         shadowColor: theme.shadowMedium,
@@ -59,9 +66,11 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: b
 
   const nativeFlatShadow: ViewStyle = isWeb ? {} : { shadowOpacity: 0, elevation: 0 };
 
+  const resolvedOuterRadius = radiusKey ? radius[radiusKey] : radius.lg;
+
   const base: ViewStyle = {
     backgroundColor: theme.surface,
-    borderRadius: radius.lg,
+    borderRadius: resolvedOuterRadius,
     borderWidth: 1,
     borderColor: theme.border,
     ...nativeDefaultShadow,
@@ -82,8 +91,8 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: b
     case 'glass':
       return {
         ...base,
-        backgroundColor: theme.surface,
-        borderColor: theme.border,
+        backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
+        borderColor: isDark ? theme.borderStrong : theme.border,
         ...nativeElevatedShadow,
         ...elevatedWebShadow,
       };
@@ -98,7 +107,7 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: b
     case 'tonal':
       return {
         ...base,
-        borderRadius: radius.md,
+        borderRadius: radiusKey ? radius[radiusKey] : radius.md,
         backgroundColor: theme.surfaceMuted,
         borderColor: theme.borderLight,
         ...nativeFlatShadow,
@@ -110,10 +119,17 @@ function getCardVariantStyle(variant: CardVariant, theme: ThemeColors, isDark: b
   }
 }
 
-export function Card({ children, style, padding = spacing.lg, variant = 'default', testID }: CardProps) {
+export function Card({
+  children,
+  style,
+  padding = spacing.lg,
+  variant = 'default',
+  radius: radiusKey,
+  testID,
+}: CardProps) {
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
-  const variantStyle = getCardVariantStyle(variant, theme, isDark);
+  const variantStyle = getCardVariantStyle(variant, radiusKey, theme, isDark);
 
   return (
     <View style={[variantStyle, { padding }, style]} testID={testID}>

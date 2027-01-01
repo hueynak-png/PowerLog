@@ -421,8 +421,8 @@ export function LineChart({
               isWeb
                 ? ({
                     boxShadow: isDark
-                      ? '0 6px 18px rgba(0, 0, 0, 0.45)'
-                      : '0 6px 18px rgba(15, 23, 42, 0.12)',
+                      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 12px rgba(0, 0, 0, 0.22)'
+                      : '0 6px 18px rgba(15, 23, 42, 0.10)',
                   } as unknown as ViewStyle)
                 : null,
             ]}
@@ -497,8 +497,8 @@ export function LineChart({
             {isFlat ? (
               <SvgText
                 x={padding.left - 8}
-                y={midY + 3.5}
-                fontSize={10}
+                y={midY + 4}
+                fontSize={11}
                 fill={theme.textTertiary}
                 textAnchor="end"
               >
@@ -508,8 +508,8 @@ export function LineChart({
               <>
                 <SvgText
                   x={padding.left - 8}
-                  y={padding.top + 3.5}
-                  fontSize={10}
+                  y={padding.top + 4}
+                  fontSize={11}
                   fill={theme.textTertiary}
                   textAnchor="end"
                 >
@@ -518,8 +518,8 @@ export function LineChart({
                 {showMidLabel ? (
                   <SvgText
                     x={padding.left - 8}
-                    y={midY + 3.5}
-                    fontSize={10}
+                    y={midY + 4}
+                    fontSize={11}
                     fill={theme.textTertiary}
                     textAnchor="end"
                   >
@@ -529,8 +529,8 @@ export function LineChart({
                 {Math.round(minVal) !== Math.round(maxVal) ? (
                   <SvgText
                     x={padding.left - 8}
-                    y={baselineY + 3.5}
-                    fontSize={10}
+                    y={baselineY + 4}
+                    fontSize={11}
                     fill={theme.textTertiary}
                     textAnchor="end"
                   >
@@ -641,7 +641,7 @@ export function LineChart({
               <SvgText
                 x={firstPoint.x}
                 y={height - 4}
-                fontSize={10}
+                fontSize={11}
                 fill={theme.textTertiary}
                 textAnchor="middle"
               >
@@ -652,7 +652,7 @@ export function LineChart({
                 <SvgText
                   x={firstPoint.x}
                   y={height - 4}
-                  fontSize={10}
+                  fontSize={11}
                   fill={theme.textTertiary}
                   textAnchor="start"
                 >
@@ -662,7 +662,7 @@ export function LineChart({
                   <SvgText
                     x={middlePoint.x}
                     y={height - 4}
-                    fontSize={10}
+                    fontSize={11}
                     fill={theme.textTertiary}
                     textAnchor="middle"
                   >
@@ -672,7 +672,7 @@ export function LineChart({
                 <SvgText
                   x={lastPoint.x}
                   y={height - 4}
-                  fontSize={10}
+                  fontSize={11}
                   fill={theme.textTertiary}
                   textAnchor="end"
                 >
@@ -748,16 +748,16 @@ const styles = StyleSheet.create({
   title: { ...typography.headline, flex: 1 },
   badge: {
     ...typography.footnote,
-    fontWeight: '800',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
-    borderRadius: radius.full,
+    borderRadius: radius.xs,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
     overflow: 'hidden',
   },
   tooltipLane: {
     height: 30,
-    marginBottom: 4,
+    marginBottom: spacing.xs,
     justifyContent: 'center',
     position: 'relative',
   },
@@ -765,11 +765,11 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    borderRadius: radius.full,
+    gap: spacing.sm,
+    borderRadius: radius.sm,
     borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 1,
     shadowRadius: 10,
@@ -778,12 +778,12 @@ const styles = StyleSheet.create({
   tooltipDot: {
     width: 7,
     height: 7,
-    borderRadius: 3.5,
+    borderRadius: radius.full,
   },
   tooltipText: {
     fontSize: 12,
-    lineHeight: 15,
-    fontWeight: '700',
+    lineHeight: 16,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   chartWrap: {

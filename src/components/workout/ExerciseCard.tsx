@@ -278,8 +278,8 @@ export function ExerciseCard({
           ? 'none'
           : `transform 220ms ${MOTION_EASE.spring}, background-color 220ms ${MOTION_EASE.smooth}`,
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255,255,255,0.06), 0 4px 12px rgba(0,0,0,0.34)'
-          : '0 2px 8px rgba(15,23,42,0.06)',
+          ? 'inset 0 1px 0 rgba(255,255,255,0.06)'
+          : '0 2px 8px rgba(15,23,42,0.055)',
       } as unknown as ViewStyle)
     : undefined;
 
@@ -292,8 +292,8 @@ export function ExerciseCard({
           ? 'none'
           : `transform ${POPOVER_DURATION}ms ${MOTION_EASE.spring}, opacity ${POPOVER_DURATION}ms ${MOTION_EASE.smooth}`,
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 18px 44px rgba(0,0,0,0.58)'
-          : '0 14px 36px rgba(15,23,42,0.14), 0 2px 8px rgba(15,23,42,0.06)',
+          ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 8px 24px rgba(0,0,0,0.28)'
+          : '0 10px 28px rgba(15,23,42,0.10), 0 2px 6px rgba(15,23,42,0.05)',
       } as unknown as ViewStyle)
     : undefined;
 
@@ -358,7 +358,6 @@ export function ExerciseCard({
           {progress ? (
             <Pressable
               onPress={onToggle}
-              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={`${primaryName} ${progress}`}
               style={[styles.progressPill, isAllDone && styles.progressPillDone]}
@@ -371,7 +370,6 @@ export function ExerciseCard({
           ) : (
             <Pressable
               onPress={onToggle}
-              hitSlop={8}
               accessibilityRole="button"
               style={styles.chevronBtn}
             >
@@ -383,7 +381,6 @@ export function ExerciseCard({
             <View ref={menuButtonRef} collapsable={false}>
               <Pressable
                 onPress={openMenu}
-                hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel={isZh ? '更多动作操作' : 'More exercise actions'}
                 style={({ pressed }) => [
@@ -565,7 +562,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       opacity: 0.78,
     },
     thumbWrap: {
-      marginRight: spacing.sm + 2,
+      marginRight: spacing.md,
       marginTop: 2,
     },
     headerCenter: {
@@ -575,24 +572,24 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     headerControls: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      gap: spacing.sm,
       paddingTop: 2,
       flexShrink: 0,
     },
     metaRow: {
       flexDirection: 'row',
       flexWrap: 'wrap',
-      gap: 5,
-      marginBottom: 4,
+      gap: spacing.xs,
+      marginBottom: spacing.xs,
     },
     metaPill: {
       ...typography.caption,
       fontSize: 11,
       color: theme.textPrimary,
-      fontWeight: '700',
+      fontWeight: '600',
       backgroundColor: theme.surfaceMuted,
       borderRadius: radius.xs,
-      paddingHorizontal: 8,
+      paddingHorizontal: spacing.sm,
       paddingVertical: 2,
       overflow: 'hidden',
     },
@@ -600,10 +597,10 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       ...typography.caption,
       fontSize: 11,
       color: theme.textSecondary,
-      fontWeight: '600',
+      fontWeight: '500',
       backgroundColor: theme.surfaceMuted,
       borderRadius: radius.xs,
-      paddingHorizontal: 8,
+      paddingHorizontal: spacing.sm,
       paddingVertical: 2,
       overflow: 'hidden',
     },
@@ -641,11 +638,11 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     progressPill: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 4,
+      gap: spacing.xs,
       backgroundColor: theme.primarySoft,
       borderRadius: radius.sm,
-      paddingHorizontal: 10,
-      height: 32,
+      paddingHorizontal: spacing.md,
+      minHeight: 44,
       justifyContent: 'center',
     },
     progressPillDone: {
@@ -654,39 +651,34 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     progressText: {
       ...typography.footnote,
       color: theme.primary,
-      fontWeight: '700',
+      fontWeight: '600',
       fontVariant: ['tabular-nums'],
     },
     progressTextDone: {
       color: theme.success,
     },
     chevronBtn: {
-      width: 32,
-      height: 32,
-      borderRadius: radius.full,
+      width: 44,
+      height: 44,
+      borderRadius: radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: theme.surfaceMuted,
     },
     chevron: {
-      fontSize: 11,
+      fontSize: 12,
       color: theme.primary,
-      fontWeight: '700',
+      fontWeight: '600',
     },
     moreButton: {
-      width: 34,
-      height: 34,
-      borderRadius: radius.full,
+      width: 44,
+      height: 44,
+      borderRadius: radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: theme.surface,
       borderWidth: 1,
       borderColor: theme.borderLight,
-      shadowColor: theme.shadow,
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: 1,
-      shadowRadius: 6,
-      elevation: 1,
     },
     moreButtonPressed: {
       transform: [{ scale: 0.94 }],
@@ -700,7 +692,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       letterSpacing: 1,
     },
     body: {
-      marginTop: spacing.sm + 2,
+      marginTop: spacing.md,
     },
     popoverOverlay: {
       flex: 1,
@@ -709,23 +701,23 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       position: 'absolute',
       width: POPOVER_WIDTH,
       borderRadius: radius.md,
-      backgroundColor: theme.surface,
+      backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
       borderWidth: 1,
-      borderColor: isDark ? theme.border : theme.borderLight,
+      borderColor: isDark ? theme.borderStrong : theme.border,
       overflow: 'hidden',
       shadowColor: '#000000',
-      shadowOffset: { width: 0, height: 12 },
-      shadowOpacity: isDark ? 0.45 : 0.14,
-      shadowRadius: 24,
-      elevation: 12,
+      shadowOffset: { width: 0, height: 8 },
+      shadowOpacity: isDark ? 0.22 : 0.10,
+      shadowRadius: 18,
+      elevation: 8,
     },
     popoverItem: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: spacing.sm,
       minHeight: 44,
-      paddingHorizontal: 14,
-      paddingVertical: 10,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
     },
     popoverItemBorder: {
       borderTopWidth: StyleSheet.hairlineWidth,

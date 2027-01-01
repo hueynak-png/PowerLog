@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { useThemeColors } from '@/src/theme/colors';
+import { radius } from '@/src/theme/radius';
 
 interface CompletionBadgeProps {
   completed: boolean;
@@ -17,13 +18,23 @@ export function CompletionBadge({ completed, size = 'md' }: CompletionBadgeProps
         {
           width: dim,
           height: dim,
-          borderRadius: dim / 2,
+          borderRadius: radius.full,
           borderColor: completed ? theme.success : theme.borderStrong,
           backgroundColor: completed ? theme.success : 'transparent',
         },
       ]}
     >
-      {completed && <Text style={[styles.check, size === 'sm' && styles.checkSm]}>✓</Text>}
+      {completed ? (
+        <Text
+          style={[
+            styles.check,
+            { color: theme.primaryText },
+            size === 'sm' && styles.checkSm,
+          ]}
+        >
+          ✓
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -34,6 +45,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  check: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  check: { fontSize: 16, fontWeight: '700' },
   checkSm: { fontSize: 12 },
 });

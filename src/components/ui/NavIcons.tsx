@@ -14,7 +14,10 @@ export type NavIconName =
   | 'collapse'
   | 'expand'
   | 'achievements'
-  | 'pin';
+  | 'pin'
+  | 'timer'
+  | 'play'
+  | 'close';
 
 export interface NavIconProps {
   name: NavIconName | string;
@@ -253,6 +256,37 @@ export function NavIcon({
         <>
           <Path d="M8.2 6.1 13.1 11l-4.9 4.9" {...outline} />
           <Path d="M12.7 6.1 17.6 11l-4.9 4.9" {...outline} />
+        </>
+      );
+      break;
+
+    case 'timer':
+      // Stopwatch / rest timer outline
+      content = (
+        <>
+          <Line x1={8.6} y1={2.8} x2={13.4} y2={2.8} {...outline} />
+          <Line x1={11} y1={2.8} x2={11} y2={5.0} {...outline} />
+          <Circle cx={11} cy={12.2} r={6.8} {...outline} />
+          <Path d="M11 8.8v3.6l2.4 1.6" {...outline} />
+        </>
+      );
+      break;
+
+    case 'play':
+      // Active workout / resume play triangle
+      content = focused ? (
+        <Path d="M7.2 5.2 17.2 11 7.2 16.8V5.2Z" fill={color} />
+      ) : (
+        <Path d="M7.4 5.4 16.8 11 7.4 16.6V5.4Z" {...outline} />
+      );
+      break;
+
+    case 'close':
+      // Dismiss / close X
+      content = (
+        <>
+          <Line x1={6.2} y1={6.2} x2={15.8} y2={15.8} {...outline} />
+          <Line x1={15.8} y1={6.2} x2={6.2} y2={15.8} {...outline} />
         </>
       );
       break;

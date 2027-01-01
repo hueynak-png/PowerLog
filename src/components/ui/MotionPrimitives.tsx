@@ -20,6 +20,7 @@ import { NavigationContext, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useColorScheme } from '@/components/useColorScheme';
+import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import {
   triggerHapticImpact,
   triggerHapticSelection,
@@ -28,6 +29,7 @@ import {
 import { useThemeColors } from '@/src/theme/colors';
 import { MOTION_DURATION, MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
 import { radius } from '@/src/theme/radius';
+import { spacing } from '@/src/theme/spacing';
 import { typography } from '@/src/theme/typography';
 
 function useOptionalSafeAreaInsets() {
@@ -330,6 +332,8 @@ export function AnimatedSheet({
   const isDark = useColorScheme() === 'dark';
   const reducedMotion = useReducedMotion();
   const isWeb = Platform.OS === 'web';
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
 
   const [mounted, setMounted] = React.useState(visible);
   const [active, setActive] = React.useState(visible);
@@ -746,8 +750,8 @@ export function AnimatedSheet({
             ? 'none'
             : `transform ${MOTION_DURATION.sheet}ms ${MOTION_EASE.smooth}`,
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 -16px 48px rgba(0,0,0,0.56)'
-          : '0 -12px 40px rgba(15,23,42,0.14)',
+          ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 -4px 16px rgba(0,0,0,0.22)'
+          : '0 -8px 28px rgba(15,23,42,0.08)',
       } as unknown as ViewStyle)
     : undefined;
 
@@ -798,10 +802,11 @@ export function AnimatedSheet({
             ref={panelNodeRef}
             style={[
               styles.sheetPanel,
+              isWideLayout && styles.sheetPanelWide,
               {
                 maxHeight,
-                backgroundColor: theme.surface,
-                borderColor: theme.borderLight,
+                backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
+                borderColor: isDark ? theme.border : theme.borderLight,
               },
               webPanelStyle,
               contentStyle,
@@ -819,10 +824,11 @@ export function AnimatedSheet({
             {...headerPanResponder.panHandlers}
             style={[
               styles.sheetPanel,
+              isWideLayout && styles.sheetPanelWide,
               {
                 maxHeight,
-                backgroundColor: theme.surface,
-                borderColor: theme.borderLight,
+                backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
+                borderColor: isDark ? theme.border : theme.borderLight,
                 transform: [{ translateY: sheetTranslateY }],
               },
               contentStyle,
@@ -862,6 +868,8 @@ export function AnimatedDialog({
   const isDark = useColorScheme() === 'dark';
   const reducedMotion = useReducedMotion();
   const isWeb = Platform.OS === 'web';
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
 
   const [mounted, setMounted] = React.useState(visible);
   const [active, setActive] = React.useState(visible);
@@ -1073,6 +1081,8 @@ export function SlideActionPill({
   const isDark = useColorScheme() === 'dark';
   const reducedMotion = useReducedMotion();
   const isWeb = Platform.OS === 'web';
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
 
   const isInactive = Boolean(disabled || loading);
   const showDisabledStyle = Boolean(disabled && !loading);
@@ -1695,6 +1705,8 @@ export function SegmentedSlider<T extends string>({
   const isDark = useColorScheme() === 'dark';
   const reducedMotion = useReducedMotion();
   const isWeb = Platform.OS === 'web';
+  const { isDesktop, isTablet } = useResponsiveLayout();
+  const isWideLayout = isDesktop || isTablet;
 
   const count = Math.max(options.length, 1);
   const foundIndex = options.findIndex((opt) => opt.value === value);
@@ -2117,20 +2129,26 @@ const styles = StyleSheet.create({
   },
   sheetPanel: {
     width: '100%',
-    borderTopLeftRadius: 30,
-    borderTopRightRadius: 30,
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
     borderTopWidth: 1,
     overflow: 'hidden',
     shadowColor: '#000000',
-    shadowOffset: { width: 0, height: -8 },
-    shadowOpacity: 0.16,
-    shadowRadius: 24,
-    elevation: 16,
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    elevation: 8,
+  },
+  sheetPanelWide: {
+    maxWidth: 640,
+    alignSelf: 'center',
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
   },
   grabberRow: {
     alignItems: 'center',
-    paddingTop: 12,
-    paddingBottom: 10,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.sm,
   },
   grabber: {
     width: 36,

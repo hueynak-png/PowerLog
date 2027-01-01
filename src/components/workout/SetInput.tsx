@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  Keyboard,
   Platform,
   Pressable,
   StyleSheet,
@@ -15,6 +16,10 @@ import { useThemeColors } from '@/src/theme/colors';
 import { MOTION_EASE, useReducedMotion } from '@/src/theme/motion';
 import { spacing } from '@/src/theme/spacing';
 import { radius } from '@/src/theme/radius';
+import {
+  BarbellPlateVisualizer,
+  type EquipmentVisualizerMode,
+} from './BarbellPlateVisualizer';
 
 export interface SetInputPendingUpdates {
   actualWeight?: number | null;
@@ -43,7 +48,18 @@ export interface SetInputProps {
   onFocusSet?: () => void;
   onFocusRpe?: () => void;
   spotlightFooter?: React.ReactNode;
+  /** Quick-adjust ±2.5kg / ±1 rep gym controls (defaults to enabled on active spotlight sets). */
+  showQuickSteppers?: boolean;
+  weightStep?: number;
+  repStep?: number;
+  /** Collapsible compact IPF BarbellPlateVisualizer toggle (defaults to enabled on active spotlight sets). */
+  showPlateVisualizerToggle?: boolean;
+  defaultPlateVisualizerOpen?: boolean;
+  equipment?: EquipmentVisualizerMode;
+  barKg?: number;
 }
+
+const roundStep = (val: number): number => Math.round(val * 100) / 100;
 
 export function SetInput({
   setNumber,
@@ -66,8 +82,15 @@ export function SetInput({
   onFocusSet,
   onFocusRpe,
   spotlightFooter,
+  showQuickSteppers,
+  weightStep = 2.5,
+  repStep = 1,
+  showPlateVisualizerToggle,
+  defaultPlateVisualizerOpen = false,
+  equipment = 'barbell',
+  barKg = 20,
 }: SetInputProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
   const reducedMotion = useReducedMotion();
@@ -78,6 +101,7 @@ export function SetInput({
   const [repsText, setRepsText] = useState(actualReps != null ? String(actualReps) : '');
   const [rpeText, setRpeText] = useState(actualRpe != null ? String(actualRpe) : '');
   const [checkPopping, setCheckPopping] = useState(false);
+  const [platesOpen, setPlatesOpen] = useState(defaultPlateVisualizerOpen);
 
   const weightRef = useRef<TextInput>(null);
   const repsRef = useRef<TextInput>(null);
@@ -224,7 +248,6 @@ export function SetInput({
       onUpdate('actualRpe', null);
       return;
     }
-    // Wait on trailing "." or bare "." before parsing.
     if (text === '.' || text.endsWith('.')) return;
     const n = Number(text);
     if (Number.isFinite(n) && n >= 1 && n <= 10) onUpdate('actualRpe', n);
@@ -248,19 +271,62 @@ export function SetInput({
     }
   };
 
-  // Commit any pending (unblurred) text before toggling completion, so newly
-  // typed weight/reps/RPE isn't dropped.
+  const resolveCurrentNumericWeight = (): number => {
+    const typed = Number(weightText);
+    if (weightText !== '' && weightText !== '.' && Number.isFinite(typed)) {
+      return typed;
+    }
+    if (typeof actualWeight === 'number' && Number.isFinite(actualWeight)) {
+      return actualWeight;
+    }
+    if (typeof plannedWeight === 'number' && Number.isFinite(plannedWeight)) {
+      return plannedWeight;
+    }
+    return barKg;
+  };
+
+  const resolveCurrentNumericReps = (): number => {
+    const typed = parseInt(repsText, 10);
+    if (repsText !== '' && Number.isFinite(typed) && typed > 0) {
+      return typed;
+    }
+    if (typeof actualReps === 'number' && Number.isFinite(actualReps) && actualReps > 0) {
+      return actualReps;
+    }
+    if (typeof plannedReps === 'number' && Number.isFinite(plannedReps) && plannedReps > 0) {
+      return plannedReps;
+    }
+    return 5;
+  };
+
+  const handleAdjustWeight = (delta: number) => {
+    const next = Math.max(0, roundStep(resolveCurrentNumericWeight() + delta));
+    weightDirtyRef.current = false;
+    setWeightText(String(next));
+    onUpdate('actualWeight', next);
+  };
+
+  const handleAdjustReps = (delta: number) => {
+    const next = Math.max(1, Math.round(resolveCurrentNumericReps() + delta));
+    repsDirtyRef.current = false;
+    setRepsText(String(next));
+    onUpdate('actualReps', next);
+  };
+
+  const handlePressTouchRpe = () => {
+    weightRef.current?.blur();
+    repsRef.current?.blur();
+    Keyboard.dismiss();
+    onFocusSet?.();
+    onFocusRpe?.();
+  };
+
   const flushPendingInputs = () => {
     commitWeight();
     commitReps();
     commitRpe();
   };
 
-  // Collect all pending (unblurred) input values in one pass, mirroring the
-  // parsing / clamping / display-text normalization of commitWeight,
-  // commitReps and commitRpe — but WITHOUT firing three separate onUpdate
-  // calls. Only dirty fields are included so untouched inputs can't overwrite
-  // externally-set values. Used by the atomic completion path.
   const collectPendingUpdates = (): SetInputPendingUpdates => {
     const pendingUpdates: SetInputPendingUpdates = {};
 
@@ -325,10 +391,6 @@ export function SetInput({
     return pendingUpdates;
   };
 
-  // Single completion toggle path shared by the check button and the
-  // spotlight footer's "complete set" button. When the parent opts into the
-  // atomic path (onCommitCompletion), pending inputs are handed over in one
-  // payload instead of racing with a separate `completed` write.
   const handleToggleComplete = () => {
     if (onCommitCompletion) {
       const pendingUpdates = collectPendingUpdates();
@@ -339,8 +401,8 @@ export function SetInput({
     onUpdate('completed', !completed);
   };
 
-  // Build compact planned summary: e.g. "3 次 · 105kg · RPE 5.5 · film"
-  const isZh = t('common.reps') === '次';
+  const langStr = (i18n?.resolvedLanguage ?? i18n?.language ?? '').toLowerCase();
+  const isZh = t('common.reps') === '次' || langStr.startsWith('zh');
   const repUnit = isZh ? '次' : 'reps';
   const plannedParts: string[] = [];
   if (plannedRepRange) {
@@ -369,6 +431,23 @@ export function SetInput({
   const filmBadge = Boolean(plannedNotes && plannedNotes.toLowerCase().includes('film'));
   const rpeMissing = Boolean(rpeRequired && actualRpe == null);
 
+  const effectiveQuickSteppers = showQuickSteppers ?? (isSpotlight && !completed);
+  const effectivePlateToggle = showPlateVisualizerToggle ?? (isSpotlight && !completed);
+  const previewWeightKg = (() => {
+    const typed = Number(weightText);
+    if (weightText !== '' && weightText !== '.' && Number.isFinite(typed) && typed > 0) {
+      return typed;
+    }
+    if (typeof actualWeight === 'number' && Number.isFinite(actualWeight) && actualWeight > 0) {
+      return actualWeight;
+    }
+    if (typeof plannedWeight === 'number' && Number.isFinite(plannedWeight) && plannedWeight > 0) {
+      return plannedWeight;
+    }
+    return null;
+  })();
+
+  // Rule 20: Dark mode uses surface elevation + 1px top highlight without heavy black drop shadow.
   const webContainerStyle: ViewStyle | undefined = isWeb
     ? ({
         transition: reducedMotion
@@ -377,8 +456,8 @@ export function SetInput({
         ...(isSpotlight
           ? {
               boxShadow: isDark
-                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 14px 36px rgba(0, 0, 0, 0.44)'
-                : '0 10px 30px rgba(15, 23, 42, 0.075), 0 2px 6px rgba(15, 23, 42, 0.035)',
+                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+                : '0 4px 16px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.03)',
             }
           : { boxShadow: 'none' }),
       } as unknown as ViewStyle)
@@ -399,13 +478,26 @@ export function SetInput({
       } as unknown as ViewStyle)
     : undefined;
 
+  const rpePlaceholderText = rpeRequired ? t('setInput.rpeRequired') : t('setInput.rpe');
+  const formattedTouchRpe =
+    actualRpe != null
+      ? Number.isInteger(actualRpe)
+        ? String(actualRpe)
+        : actualRpe.toFixed(1)
+      : rpeText !== ''
+        ? rpeText
+        : null;
+
   const rowContent = (
     <>
-      {(plannedSummary || filmBadge || isSpotlight) ? (
+      {plannedSummary || filmBadge || isSpotlight ? (
         <View style={styles.hintRow}>
           {isSpotlight ? <View style={styles.spotlightDot} /> : null}
           {plannedSummary ? (
-            <Text style={[styles.plannedSummary, isSpotlight && styles.plannedSummaryActive]} numberOfLines={1}>
+            <Text
+              style={[styles.plannedSummary, isSpotlight && styles.plannedSummaryActive]}
+              numberOfLines={1}
+            >
               {plannedSummary}
             </Text>
           ) : isSpotlight ? (
@@ -479,34 +571,68 @@ export function SetInput({
           placeholder={t('setInput.reps')}
           placeholderTextColor={theme.textTertiary}
           selectTextOnFocus
-          returnKeyType="next"
-          blurOnSubmit={false}
-          onSubmitEditing={() => rpeRef.current?.focus()}
+          returnKeyType={onFocusRpe ? 'done' : 'next'}
+          blurOnSubmit={Boolean(onFocusRpe)}
+          onSubmitEditing={() => {
+            if (onFocusRpe) {
+              handlePressTouchRpe();
+            } else {
+              rpeRef.current?.focus();
+            }
+          }}
           accessibilityLabel={t('setInput.setReps', { setNumber })}
         />
 
-        <TextInput
-          ref={rpeRef}
-          style={[
-            styles.input,
-            styles.rpeInput,
-            isSpotlight && styles.spotlightInput,
-            completed && styles.completedInput,
-            rpeMissing && styles.rpeRequiredInput,
-          ]}
-          value={rpeText}
-          onChangeText={handleRpeText}
-          onFocus={() => {
-            onFocusSet?.();
-            onFocusRpe?.();
-          }}
-          onBlur={commitRpe}
-          keyboardType="decimal-pad"
-          inputMode="decimal"
-          placeholder={rpeRequired ? t('setInput.rpeRequired') : t('setInput.rpe')}
-          placeholderTextColor={rpeMissing ? theme.warning : theme.textTertiary}
-          accessibilityLabel={t('setInput.setRpe', { setNumber })}
-        />
+        {onFocusRpe ? (
+          <Pressable
+            onPress={handlePressTouchRpe}
+            accessibilityRole="button"
+            accessibilityLabel={t('setInput.setRpe', { setNumber })}
+            testID={`set-input-rpe-trigger-${setNumber}`}
+            style={({ pressed }) => [
+              styles.input,
+              styles.rpeInput,
+              styles.rpeTriggerButton,
+              isSpotlight && styles.spotlightInput,
+              completed && styles.completedInput,
+              rpeMissing && styles.rpeRequiredInput,
+              pressed && styles.stepperPressed,
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.rpeTriggerText,
+                formattedTouchRpe == null && {
+                  color: rpeMissing ? theme.warning : theme.textTertiary,
+                  fontWeight: '400',
+                },
+              ]}
+            >
+              {formattedTouchRpe ?? rpePlaceholderText}
+            </Text>
+          </Pressable>
+        ) : (
+          <TextInput
+            ref={rpeRef}
+            style={[
+              styles.input,
+              styles.rpeInput,
+              isSpotlight && styles.spotlightInput,
+              completed && styles.completedInput,
+              rpeMissing && styles.rpeRequiredInput,
+            ]}
+            value={rpeText}
+            onChangeText={handleRpeText}
+            onFocus={onFocusSet}
+            onBlur={commitRpe}
+            keyboardType="decimal-pad"
+            inputMode="decimal"
+            placeholder={rpePlaceholderText}
+            placeholderTextColor={rpeMissing ? theme.warning : theme.textTertiary}
+            accessibilityLabel={t('setInput.setRpe', { setNumber })}
+          />
+        )}
 
         <Pressable
           style={styles.completeButton}
@@ -524,30 +650,135 @@ export function SetInput({
               style={[
                 styles.checkCircle,
                 {
-                  borderColor: completed ? theme.success : isSpotlight ? theme.primaryBorder : theme.borderStrong,
+                  borderColor: completed
+                    ? theme.success
+                    : isSpotlight
+                      ? theme.primaryBorder
+                      : theme.borderStrong,
                   backgroundColor: completed ? theme.success : 'transparent',
                 },
                 webCheckCircleStyle,
               ]}
             >
-              {completed ? <Text style={styles.checkGlyph}>✓</Text> : null}
+              {completed ? (
+                <Text style={[styles.checkGlyph, { color: theme.primaryText }]}>✓</Text>
+              ) : null}
             </View>
           ) : (
             <Animated.View
               style={[
                 styles.checkCircle,
                 {
-                  borderColor: completed ? theme.success : isSpotlight ? theme.primaryBorder : theme.borderStrong,
+                  borderColor: completed
+                    ? theme.success
+                    : isSpotlight
+                      ? theme.primaryBorder
+                      : theme.borderStrong,
                   backgroundColor: completed ? theme.success : 'transparent',
                   transform: [{ scale: checkScale }],
                 },
               ]}
             >
-              {completed ? <Text style={styles.checkGlyph}>✓</Text> : null}
+              {completed ? (
+                <Text style={[styles.checkGlyph, { color: theme.primaryText }]}>✓</Text>
+              ) : null}
             </Animated.View>
           )}
         </Pressable>
       </View>
+
+      {effectiveQuickSteppers || effectivePlateToggle ? (
+        <View style={styles.quickAdjustRow} testID={`set-input-quick-bar-${setNumber}`}>
+          {effectiveQuickSteppers ? (
+            <>
+              <View style={styles.stepperGroup}>
+                <Pressable
+                  onPress={() => handleAdjustWeight(-weightStep)}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isZh ? `第${setNumber}组减重${weightStep}公斤` : `Decrease set ${setNumber} weight by ${weightStep}kg`
+                  }
+                  testID={`set-input-weight-minus-${setNumber}`}
+                  style={({ pressed }) => [styles.quickStepperBtn, pressed && styles.stepperPressed]}
+                >
+                  <Text style={styles.quickStepperText}>{`-${weightStep}`}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleAdjustWeight(weightStep)}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isZh ? `第${setNumber}组加重${weightStep}公斤` : `Increase set ${setNumber} weight by ${weightStep}kg`
+                  }
+                  testID={`set-input-weight-plus-${setNumber}`}
+                  style={({ pressed }) => [styles.quickStepperBtn, pressed && styles.stepperPressed]}
+                >
+                  <Text style={styles.quickStepperText}>{`+${weightStep}`}</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.stepperGroup}>
+                <Pressable
+                  onPress={() => handleAdjustReps(-repStep)}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isZh ? `第${setNumber}组减少${repStep}次` : `Decrease set ${setNumber} reps by ${repStep}`
+                  }
+                  testID={`set-input-reps-minus-${setNumber}`}
+                  style={({ pressed }) => [styles.quickStepperBtn, pressed && styles.stepperPressed]}
+                >
+                  <Text style={styles.quickStepperText}>{`-${repStep}`}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleAdjustReps(repStep)}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isZh ? `第${setNumber}组增加${repStep}次` : `Increase set ${setNumber} reps by ${repStep}`
+                  }
+                  testID={`set-input-reps-plus-${setNumber}`}
+                  style={({ pressed }) => [styles.quickStepperBtn, pressed && styles.stepperPressed]}
+                >
+                  <Text style={styles.quickStepperText}>{`+${repStep}`}</Text>
+                </Pressable>
+              </View>
+            </>
+          ) : null}
+
+          {effectivePlateToggle ? (
+            <Pressable
+              onPress={() => setPlatesOpen((prev) => !prev)}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: platesOpen }}
+              accessibilityLabel={isZh ? '切换杠铃配片预览' : 'Toggle barbell plate preview'}
+              testID={`set-input-plates-toggle-${setNumber}`}
+              style={({ pressed }) => [
+                styles.plateToggleBtn,
+                platesOpen && styles.plateToggleBtnActive,
+                pressed && styles.stepperPressed,
+              ]}
+            >
+              <Text
+                style={[styles.plateToggleText, platesOpen && styles.plateToggleTextActive]}
+                numberOfLines={1}
+              >
+                {isZh ? '配片' : 'Plates'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {effectivePlateToggle && platesOpen ? (
+        <View style={styles.platePreviewWrap} testID={`set-input-plates-panel-${setNumber}`}>
+          <BarbellPlateVisualizer
+            weightKg={previewWeightKg}
+            barKg={barKg}
+            equipment={equipment}
+            compact
+            isZh={isZh}
+            variant="well"
+          />
+        </View>
+      ) : null}
 
       {isSpotlight && spotlightFooter ? (
         <View style={[styles.spotlightFooterWrap, webFooterStyle]}>{spotlightFooter}</View>
@@ -592,25 +823,29 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       alignSelf: 'stretch',
       borderRadius: radius.lg,
       borderWidth: 1,
-      borderColor: theme.borderLight,
-      backgroundColor: theme.surface,
-      paddingHorizontal: spacing.md - 2,
-      paddingVertical: spacing.md - 2,
-      marginVertical: 4,
-      shadowColor: theme.shadowMedium,
-      shadowOffset: { width: 0, height: 10 },
-      shadowOpacity: 1,
-      shadowRadius: 24,
-      elevation: 3,
+      borderColor: isDark ? theme.borderStrong : theme.border,
+      backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.md,
+      marginVertical: spacing.xs,
+      ...(isDark
+        ? {}
+        : {
+            shadowColor: theme.shadow,
+            shadowOffset: { width: 0, height: 4 },
+            shadowOpacity: 1,
+            shadowRadius: 14,
+            elevation: 1,
+          }),
     },
     calmRow: {
       width: '100%',
       alignSelf: 'stretch',
       borderRadius: radius.lg,
       backgroundColor: 'transparent',
-      paddingHorizontal: spacing.xs + 2,
-      paddingVertical: spacing.xs + 2,
-      marginVertical: 2,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+      marginVertical: spacing.xs,
     },
     calmRowCompleted: {
       opacity: 0.58,
@@ -621,9 +856,9 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     hintRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      marginBottom: 8,
-      gap: 6,
-      paddingHorizontal: 2,
+      marginBottom: spacing.sm,
+      gap: spacing.sm,
+      paddingHorizontal: spacing.xs,
     },
     spotlightDot: {
       width: 6,
@@ -645,23 +880,23 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     filmBadge: {
       flexShrink: 0,
       fontSize: 11,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.warning,
       backgroundColor: theme.warningSoft,
       borderWidth: 1,
       borderColor: theme.warningBorder,
       borderRadius: radius.xs,
-      paddingHorizontal: 7,
-      paddingVertical: 1,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 2,
       overflow: 'hidden',
     },
     inputRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 7,
+      gap: spacing.sm,
     },
     setLabelCol: {
-      minWidth: 28,
+      minWidth: 32,
       minHeight: 44,
       flexShrink: 0,
       alignItems: 'center',
@@ -701,15 +936,26 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     weightInput: {
       flex: 1.35,
-      paddingHorizontal: 8,
+      paddingHorizontal: spacing.sm,
     },
     repsInput: {
       flex: 1,
-      paddingHorizontal: 6,
+      paddingHorizontal: spacing.sm,
     },
     rpeInput: {
       flex: 0.95,
-      paddingHorizontal: 6,
+      paddingHorizontal: spacing.sm,
+    },
+    rpeTriggerButton: {
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    rpeTriggerText: {
+      fontSize: 16,
+      fontWeight: '700',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+      textAlign: 'center',
     },
     completedInput: {
       backgroundColor: theme.surfaceMuted,
@@ -735,13 +981,70 @@ function createStyles(theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       justifyContent: 'center',
     },
     checkGlyph: {
-      color: '#FFFFFF',
       fontSize: 17,
       fontWeight: '700',
       lineHeight: 19,
     },
+    quickAdjustRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
+      marginTop: spacing.sm,
+    },
+    stepperGroup: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    quickStepperBtn: {
+      minWidth: 48,
+      minHeight: 44,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    quickStepperText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: theme.textPrimary,
+      fontVariant: ['tabular-nums'],
+    },
+    plateToggleBtn: {
+      minHeight: 44,
+      paddingHorizontal: spacing.md,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginLeft: 'auto',
+    },
+    plateToggleBtnActive: {
+      backgroundColor: theme.primarySoft,
+      borderColor: theme.primaryBorder,
+    },
+    plateToggleText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: theme.textSecondary,
+    },
+    plateToggleTextActive: {
+      color: theme.primary,
+    },
+    stepperPressed: {
+      opacity: 0.78,
+    },
+    platePreviewWrap: {
+      marginTop: spacing.sm,
+    },
     spotlightFooterWrap: {
-      marginTop: spacing.sm + 2,
+      marginTop: spacing.md,
       paddingTop: spacing.sm,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: theme.divider,

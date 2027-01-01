@@ -107,7 +107,7 @@ type TypeToken = { fontSize?: number; fontWeight?: '400' | '500' | '600' | '700'
 
 const typeTokens = typography as unknown as Record<string, TypeToken | undefined>;
 const footnoteType: TypeToken =
-  typeTokens.caption ?? typeTokens.footnote ?? typeTokens.small ?? { fontSize: 10, fontWeight: '500' };
+  typeTokens.caption ?? typeTokens.footnote ?? { fontSize: 12, fontWeight: '400' };
 
 function formatKg(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
@@ -236,22 +236,26 @@ export function BarbellPlateVisualizer({
   const containerStyle: ViewStyle =
     variant === 'island'
       ? {
-          backgroundColor: theme.surface,
+          backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
           borderRadius: radius.xl,
           borderWidth: 1,
-          borderColor: theme.borderLight,
-          paddingHorizontal: spacing.md + 2,
-          paddingVertical: spacing.md - 2,
-          shadowColor: theme.shadow,
-          shadowOffset: { width: 0, height: 8 },
-          shadowOpacity: 1,
-          shadowRadius: 24,
-          elevation: 2,
+          borderColor: isDark ? theme.border : theme.borderLight,
+          paddingHorizontal: spacing.lg,
+          paddingVertical: spacing.md,
+          ...(!isDark && !isWeb
+            ? {
+                shadowColor: theme.shadow,
+                shadowOffset: { width: 0, height: 6 },
+                shadowOpacity: 1,
+                shadowRadius: 18,
+                elevation: 1,
+              }
+            : {}),
           ...(isWeb
             ? ({
                 boxShadow: isDark
-                  ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 14px 36px rgba(0, 0, 0, 0.42)'
-                  : '0 10px 30px rgba(15, 23, 42, 0.055), 0 2px 6px rgba(15, 23, 42, 0.03)',
+                  ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065)'
+                  : '0 6px 18px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.025)',
               } as unknown as ViewStyle)
             : {}),
         }
@@ -261,7 +265,7 @@ export function BarbellPlateVisualizer({
           borderWidth: 1,
           borderColor: theme.borderLight,
           paddingHorizontal: spacing.md,
-          paddingVertical: compact ? spacing.xs + 3 : spacing.sm,
+          paddingVertical: spacing.sm,
         };
 
   return (
@@ -720,17 +724,17 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   unit: {
-    fontSize: 11,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '500',
   },
   pill: {
     borderRadius: radius.xs,
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 8,
+    paddingHorizontal: spacing.sm,
     paddingVertical: 2,
   },
   pillText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
   },
   footer: {

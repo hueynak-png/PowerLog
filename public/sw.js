@@ -106,6 +106,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  if (url.pathname.startsWith('/_expo/static/')) {
+    event.respondWith(
+      caches
+        .open(CACHE_NAME)
+        .then((cache) => cache.match(event.request))
+        .then((cached) => {
+          if (cached) return cached;
+
+          return fetch(event.request).then((response) => {
+            if (response.ok && response.status === 200 && response.type === 'basic') {
+              const clone = response.clone();
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put(event.request, clone))
+                .catch(() => {});
+            }
+            return response;
+          });
+        })
+    );
+    return;
+  }
+
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request)

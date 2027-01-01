@@ -111,6 +111,7 @@ export function DesktopSidebar({
           ) : null}
           <Pressable
             onPress={() => setCollapsed((v) => !v)}
+            hitSlop={4}
             style={({ pressed }) => [styles.collapseBtn, pressed && styles.pressed]}
             accessibilityRole="button"
             accessibilityLabel={
@@ -309,10 +310,10 @@ const createStyles = (theme: ColorPalette, isDark: boolean) =>
       paddingHorizontal: 0,
     },
     logoMark: {
-      width: 34,
-      height: 34,
+      width: 36,
+      height: 36,
       borderRadius: radius.sm,
-      backgroundColor: theme.primary,
+      backgroundColor: isDark ? '#1D4ED8' : theme.primary,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -333,8 +334,8 @@ const createStyles = (theme: ColorPalette, isDark: boolean) =>
       color: theme.textTertiary,
     },
     collapseBtn: {
-      width: 26,
-      height: 26,
+      width: 36,
+      height: 36,
       borderRadius: radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
@@ -392,8 +393,9 @@ const createStyles = (theme: ColorPalette, isDark: boolean) =>
     navItem: {
       flexDirection: 'row',
       alignItems: 'center',
+      minHeight: 40,
       gap: spacing.sm,
-      borderRadius: radius.sm,
+      borderRadius: radius.md,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
     },
@@ -454,7 +456,7 @@ const createStyles = (theme: ColorPalette, isDark: boolean) =>
     liveDot: {
       width: 8,
       height: 8,
-      borderRadius: 4,
+      borderRadius: radius.full,
       backgroundColor: theme.success,
     },
     activeTitle: {

@@ -9,6 +9,8 @@ import {
   jest,
 } from '@jest/globals';
 
+import { Keyboard } from 'react-native';
+
 import { SetInput } from './SetInput';
 import type { SetInputPendingUpdates, SetInputProps } from './SetInput';
 
@@ -164,5 +166,54 @@ describe('SetInput atomic completion (P0-3)', () => {
       actualReps: 5,
       actualRpe: 8.5,
     });
+  });
+
+  it('uses theme.primaryText for completed checkmark contrast and opens touch RPE picker without popping keyboard', () => {
+    const dismissSpy = jest.spyOn(Keyboard, 'dismiss');
+    const onFocusRpe = jest.fn();
+    const { getByTestId, getByText } = renderSetInput({
+      completed: true,
+      actualWeight: 140,
+      actualReps: 5,
+      actualRpe: 8.5,
+      onFocusRpe,
+    });
+
+    const checkText = getByText('✓');
+    const checkStyles = Array.isArray(checkText.props.style)
+      ? Object.assign({}, ...checkText.props.style.filter(Boolean))
+      : checkText.props.style;
+    expect(checkStyles.color).toBe('#primaryText');
+
+    fireEvent.press(getByTestId('set-input-rpe-trigger-1'));
+    expect(dismissSpy).toHaveBeenCalled();
+    expect(onFocusRpe).toHaveBeenCalledTimes(1);
+    dismissSpy.mockRestore();
+  });
+
+  it('supports ±2.5kg / ±1 rep quick-adjust steppers and collapsible IPF plate visualizer on spotlight set', () => {
+    const { getByTestId, queryByTestId, onUpdate } = renderSetInput({
+      isSpotlight: true,
+      plannedWeight: 100,
+      plannedReps: 5,
+      actualWeight: 100,
+      actualReps: 5,
+    });
+
+    fireEvent.press(getByTestId('set-input-weight-plus-1'));
+    expect(onUpdate).toHaveBeenCalledWith('actualWeight', 102.5);
+
+    fireEvent.press(getByTestId('set-input-weight-minus-1'));
+    expect(onUpdate).toHaveBeenCalledWith('actualWeight', 100);
+
+    fireEvent.press(getByTestId('set-input-reps-plus-1'));
+    expect(onUpdate).toHaveBeenCalledWith('actualReps', 6);
+
+    fireEvent.press(getByTestId('set-input-reps-minus-1'));
+    expect(onUpdate).toHaveBeenCalledWith('actualReps', 5);
+
+    expect(queryByTestId('set-input-plates-panel-1')).toBeNull();
+    fireEvent.press(getByTestId('set-input-plates-toggle-1'));
+    expect(getByTestId('set-input-plates-panel-1')).toBeTruthy();
   });
 });

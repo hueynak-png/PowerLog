@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PropsWithChildren } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -7,9 +7,12 @@ import {
   Text,
   View,
 } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
+import { Button } from '@/src/components/ui/Button';
 import { useAuthStore, type UserRole } from '@/src/stores/useAuthStore';
+import { radius, spacing, typography, useThemeColors, type ColorPalette } from '@/src/theme';
 
 type SessionResponse = {
   authenticated?: boolean;
@@ -124,14 +127,37 @@ export function getReauthTargetUrl(loc?: LocationLike | null): string {
   return relative;
 }
 
+const useSafeTopInset = (): number => useContext(SafeAreaInsetsContext)?.top ?? 0;
+
 export function WebAccessGate({ children }: PropsWithChildren) {
   const { i18n } = useTranslation();
   const lang = i18n?.resolvedLanguage ?? i18n?.language;
   const isZh = !lang || lang.toLowerCase().startsWith('zh');
 
-  const [checkingSession, setCheckingSession] = useState(isWeb);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [offlineMode, setOfflineMode] = useState(false);
+  const theme = useThemeColors();
+  const topInset = useSafeTopInset();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
+  // Stale-while-revalidate cold start: if a valid 14-day cached session exists,
+  // hydrate auth store and unlock at 0ms while silently verifying in background.
+  const initialCachedRef = useRef<CachedAccessSession | null | undefined>(undefined);
+  if (initialCachedRef.current === undefined) {
+    initialCachedRef.current = isWeb ? readCachedAccessSession() : null;
+  }
+  const hasInitialCache = Boolean(initialCachedRef.current);
+
+  const [authenticated, setAuthenticated] = useState<boolean>(() => {
+    const cached = initialCachedRef.current;
+    if (!isWeb) return true;
+    if (!cached) return false;
+    useAuthStore.getState().setAuthSession(
+      { userId: cached.userId, email: cached.email, role: cached.role },
+      { offline: isBrowserOffline() },
+    );
+    return true;
+  });
+  const [checkingSession, setCheckingSession] = useState<boolean>(isWeb && !hasInitialCache);
+  const [offlineMode, setOfflineMode] = useState<boolean>(hasInitialCache && isBrowserOffline());
   const [reason, setReason] = useState<string | null>(null);
   const [hasError, setHasError] = useState(false);
   const mountedRef = useRef(true);
@@ -219,7 +245,7 @@ export function WebAccessGate({ children }: PropsWithChildren) {
           setAuthenticated(false);
           setOfflineMode(false);
           setReason(body.reason ?? null);
-          setHasError(!response.ok);
+          setHasError(false);
         }
         return;
       }
@@ -271,29 +297,47 @@ export function WebAccessGate({ children }: PropsWithChildren) {
 
   useEffect(() => {
     if (!isWeb) return;
-    void checkSession();
-  }, [checkSession]);
+    void checkSession({ silent: hasInitialCache });
+  }, [checkSession, hasInitialCache]);
 
   useEffect(() => {
     if (!isWeb || !offlineMode) return;
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
 
+    const targetWindow = window;
     const handleOnline = () => {
       void checkSession({ silent: true });
     };
 
-    window.addEventListener('online', handleOnline);
+    targetWindow.addEventListener('online', handleOnline);
     return () => {
-      window.removeEventListener('online', handleOnline);
+      if (typeof targetWindow.removeEventListener === 'function') {
+        targetWindow.removeEventListener('online', handleOnline);
+      }
     };
   }, [checkSession, offlineMode]);
+
+  const offlineBannerTopStyle = useMemo(() => {
+    if (topInset > 0) {
+      return { paddingTop: topInset + spacing.sm };
+    }
+    if (isWeb) {
+      return { paddingTop: 'max(8px, env(safe-area-inset-top))' } as unknown as {
+        paddingTop: number;
+      };
+    }
+    return { paddingTop: spacing.sm };
+  }, [topInset]);
 
   if (!isWeb) return <>{children}</>;
   if (authenticated) {
     if (!offlineMode) return <>{children}</>;
     return (
       <View style={styles.offlineContainer}>
-        <View style={styles.offlineBanner} testID="offline-access-banner">
+        <View
+          style={[styles.offlineBanner, offlineBannerTopStyle]}
+          testID="offline-access-banner"
+        >
           <Text style={styles.offlineBannerText}>
             {isZh ? '离线模式 · 使用本地数据' : 'Offline mode · Using local data'}
           </Text>
@@ -362,159 +406,122 @@ export function WebAccessGate({ children }: PropsWithChildren) {
         <Text style={styles.eyebrow}>{isZh ? '账号安全验证' : 'ACCOUNT ACCESS'}</Text>
         <Text style={styles.title}>IronBase</Text>
         <Text style={styles.subtitle}>{subtitle}</Text>
-        {checkingSession ? <ActivityIndicator color="#f4b860" style={styles.spinner} /> : null}
+        {checkingSession ? (
+          <ActivityIndicator color={theme.primary} style={styles.spinner} />
+        ) : null}
         {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
-        <Pressable
-          accessibilityRole="button"
-          disabled={checkingSession}
-          onPress={handlePrimaryPress}
-          style={({ pressed }) => [
-            styles.button,
-            checkingSession && styles.buttonDisabled,
-            pressed && styles.buttonPressed,
-          ]}
-        >
-          <Text style={styles.buttonText}>{primaryLabel}</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          disabled={checkingSession}
-          onPress={() => void checkSession()}
-          style={({ pressed }) => [
-            styles.secondaryButton,
-            checkingSession && styles.buttonDisabled,
-            pressed && styles.secondaryButtonPressed,
-          ]}
-        >
-          <Text style={styles.secondaryButtonText}>
-            {isZh ? '重新检查' : 'Check Again'}
-          </Text>
-        </Pressable>
+        <View style={styles.actions}>
+          <Button
+            title={primaryLabel}
+            variant="primary"
+            size="lg"
+            fullWidth
+            disabled={checkingSession}
+            onPress={handlePrimaryPress}
+          />
+          <Button
+            title={isZh ? '重新检查' : 'Check Again'}
+            variant="secondary"
+            size="lg"
+            fullWidth
+            disabled={checkingSession}
+            onPress={() => void checkSession()}
+          />
+        </View>
       </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  page: {
-    alignItems: 'center',
-    backgroundColor: '#101113',
-    flex: 1,
-    justifyContent: 'center',
-    padding: 24,
-  },
-  card: {
-    backgroundColor: '#1b1d20',
-    borderColor: '#35383d',
-    borderRadius: 20,
-    borderWidth: 1,
-    maxWidth: 420,
-    padding: 28,
-    width: '100%',
-  },
-  eyebrow: {
-    color: '#f4b860',
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 1.5,
-  },
-  title: {
-    color: '#f6f7f9',
-    fontSize: 34,
-    fontWeight: '800',
-    marginTop: 8,
-  },
-  subtitle: {
-    color: '#bec2c9',
-    fontSize: 15,
-    lineHeight: 22,
-    marginBottom: 20,
-    marginTop: 8,
-  },
-  spinner: {
-    alignSelf: 'flex-start',
-    marginBottom: 8,
-    marginTop: 4,
-  },
-  error: {
-    color: '#ff8c8c',
-    fontSize: 14,
-    marginTop: 10,
-  },
-  button: {
-    alignItems: 'center',
-    backgroundColor: '#f4b860',
-    borderRadius: 12,
-    marginTop: 16,
-    minHeight: 48,
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-  },
-  buttonDisabled: {
-    opacity: 0.45,
-  },
-  buttonPressed: {
-    opacity: 0.82,
-  },
-  buttonText: {
-    color: '#1c160d',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  secondaryButton: {
-    alignItems: 'center',
-    backgroundColor: '#101113',
-    borderColor: '#464a51',
-    borderRadius: 12,
-    borderWidth: 1,
-    marginTop: 10,
-    minHeight: 48,
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-  },
-  secondaryButtonPressed: {
-    backgroundColor: '#22252a',
-  },
-  secondaryButtonText: {
-    color: '#bec2c9',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  offlineContainer: {
-    flex: 1,
-  },
-  offlineBanner: {
-    alignItems: 'center',
-    backgroundColor: '#2a2216',
-    borderBottomColor: '#5c4624',
-    borderBottomWidth: 1,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-  },
-  offlineBannerText: {
-    color: '#f4b860',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  offlineBannerButton: {
-    backgroundColor: '#3d301d',
-    borderColor: '#7a5c2e',
-    borderRadius: 8,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
-  offlineBannerButtonPressed: {
-    opacity: 0.78,
-  },
-  offlineBannerButtonText: {
-    color: '#f6d49b',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  offlineContent: {
-    flex: 1,
-  },
-});
+const createStyles = (theme: ColorPalette) =>
+  StyleSheet.create({
+    page: {
+      alignItems: 'center',
+      backgroundColor: theme.background,
+      flex: 1,
+      justifyContent: 'center',
+      padding: spacing.xl,
+    },
+    card: {
+      backgroundColor: theme.surface,
+      borderColor: theme.border,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      maxWidth: 440,
+      padding: spacing.xl,
+      width: '100%',
+    },
+    eyebrow: {
+      ...typography.overline,
+      color: theme.textTertiary,
+    },
+    title: {
+      ...typography.largeTitle,
+      color: theme.textPrimary,
+      marginTop: spacing.xs,
+    },
+    subtitle: {
+      ...typography.callout,
+      color: theme.textSecondary,
+      marginTop: spacing.sm,
+    },
+    spinner: {
+      alignSelf: 'flex-start',
+      marginTop: spacing.md,
+    },
+    error: {
+      ...typography.subhead,
+      color: theme.danger,
+      marginTop: spacing.md,
+    },
+    actions: {
+      gap: spacing.sm,
+      marginTop: spacing.xl,
+    },
+    buttonDisabled: {
+      opacity: 0.45,
+    },
+    offlineContainer: {
+      flex: 1,
+      backgroundColor: theme.background,
+    },
+    offlineBanner: {
+      alignItems: 'center',
+      backgroundColor: theme.warningSoft,
+      borderBottomColor: theme.warningBorder,
+      borderBottomWidth: 1,
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingBottom: spacing.sm,
+      paddingHorizontal: spacing.lg,
+    },
+    offlineBannerText: {
+      ...typography.footnote,
+      fontWeight: '600',
+      color: theme.warning,
+      flex: 1,
+    },
+    offlineBannerButton: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: theme.surfaceRaised,
+      borderColor: theme.warningBorder,
+      borderRadius: radius.sm,
+      borderWidth: 1,
+      minHeight: 44,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    offlineBannerButtonPressed: {
+      backgroundColor: theme.surfacePressed,
+    },
+    offlineBannerButtonText: {
+      ...typography.footnote,
+      fontWeight: '500',
+      color: theme.textPrimary,
+    },
+    offlineContent: {
+      flex: 1,
+    },
+  });
