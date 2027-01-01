@@ -1,27 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
-  type ViewStyle,
 } from 'react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
 
 import { useColorScheme } from '@/components/useColorScheme';
+import { AnimatedSheet, SafeAreaView, SegmentedSlider, SheetHeader } from '@/src/components/ui';
 import type { PowerLogDatabase } from '@/src/db/types';
 import type {
-  CyclePhase,
   PlanAdjustmentHistoryEntry,
   PlanAdjustmentScope,
   PlanAdjustmentTriggerSource,
 } from '@/src/domain/types';
 import { confirmAction, showAlert } from '@/src/lib/alert';
+import { getLiftFamilyLabel, getPhaseLabel } from '@/src/lib/domainLabels';
 import { getLatestAppliedPlanAdjustment } from '@/src/repositories/planAdjustmentRepository';
 import { getFuturePlannedSetsWithContext } from '@/src/repositories/programRepository';
 import { isAIConfigured } from '@/src/services/aiService';
@@ -65,10 +62,10 @@ const SCOPE_OPTIONS: ReadonlyArray<{
   labelZh: string;
   labelEn: string;
 }> = [
-  { value: 'intra_week', labelZh: '本周剩余', labelEn: 'This Week' },
-  { value: 'next_week', labelZh: '下周校准', labelEn: 'Next Week' },
-  { value: 'macro_tm', labelZh: '大周期 TM', labelEn: 'Macro TM' },
-  { value: 'insert_deload', labelZh: '插入减载周', labelEn: '+ Deload' },
+  { value: 'intra_week', labelZh: '本周剩余', labelEn: 'This Wk' },
+  { value: 'next_week', labelZh: '下周校准', labelEn: 'Next Wk' },
+  { value: 'macro_tm', labelZh: '周期 TM', labelEn: 'Macro TM' },
+  { value: 'insert_deload', labelZh: '减载周', labelEn: '+ Deload' },
 ];
 
 const NEXT_WEEK_MODE_OPTIONS: ReadonlyArray<{
@@ -80,41 +77,6 @@ const NEXT_WEEK_MODE_OPTIONS: ReadonlyArray<{
   { value: 'volume_trim', labelZh: '减量保强度', labelEn: 'Trim Vol' },
   { value: 'early_deload', labelZh: '切换减载周', labelEn: 'Deload Wk' },
 ];
-
-const PHASE_LABELS_ZH: Record<CyclePhase, string> = {
-  entry: '适应期',
-  accumulation: '累积期',
-  intensification: '强化期',
-  deload: '减载期',
-  peak: '冲顶期',
-  test: '测试期',
-  maintenance: '维持期',
-};
-
-const PHASE_LABELS_EN: Record<CyclePhase, string> = {
-  entry: 'Entry',
-  accumulation: 'Accumulation',
-  intensification: 'Intensification',
-  deload: 'Deload',
-  peak: 'Peak',
-  test: 'Test',
-  maintenance: 'Maintenance',
-};
-
-const LIFT_LABELS_ZH: Record<BigThreeLift, string> = {
-  squat: '深蹲',
-  bench: '卧推',
-  deadlift: '硬拉',
-};
-
-const LIFT_LABELS_EN: Record<BigThreeLift, string> = {
-  squat: 'Squat',
-  bench: 'Bench',
-  deadlift: 'Deadlift',
-};
-
-const formatPhaseLabel = (phase: CyclePhase, isZh: boolean): string =>
-  isZh ? (PHASE_LABELS_ZH[phase] ?? phase) : (PHASE_LABELS_EN[phase] ?? phase);
 
 const formatKg = (value: number): string => {
   const fixed = value.toFixed(2);
@@ -214,8 +176,8 @@ const buildOperationGroups = (
         : `Week ${first.weekNumber} Phase Update`;
     } else if (first.kind === 'update_max') {
       title = isZh
-        ? `${LIFT_LABELS_ZH[first.liftType]} 训练最大值 (TM)`
-        : `${LIFT_LABELS_EN[first.liftType]} Training Max`;
+        ? `${getLiftFamilyLabel(first.liftType, true)} 训练最大值 (TM)`
+        : `${getLiftFamilyLabel(first.liftType, false)} Training Max`;
     } else if (first.kind === 'insert_deload_week') {
       title = isZh
         ? `插入第 ${first.newWeekNumber} 周减载周`
@@ -246,8 +208,6 @@ export function PlanAdjustmentModal({
 }: PlanAdjustmentModalProps) {
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
-  const { width: windowWidth } = useWindowDimensions();
-  const isCompactModal = windowWidth < 520;
   const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
 
   const [activeScope, setActiveScope] = useState<PlanAdjustmentScope>(initialScope);
@@ -542,8 +502,8 @@ export function PlanAdjustmentModal({
   const readiness = getReadinessStyle(proposal?.readinessLevel ?? 'green', isZh, theme);
   const cycleSubtitle = signals
     ? isZh
-      ? `第 ${signals.currentWeek} 周 · ${formatPhaseLabel(signals.currentPhase, true)}`
-      : `Week ${signals.currentWeek} · ${formatPhaseLabel(signals.currentPhase, false)}`
+      ? `第 ${signals.currentWeek} 周 · ${getPhaseLabel(signals.currentPhase, true)}`
+      : `Week ${signals.currentWeek} · ${getPhaseLabel(signals.currentPhase, false)}`
     : isZh
       ? '读取当前训练周期…'
       : 'Loading active cycle…';
@@ -572,39 +532,6 @@ export function PlanAdjustmentModal({
   const hasAnyBaselineTm = Boolean(
     signals?.macroRecommendations.some((r) => r.currentTm > 0),
   );
-
-  const modalWebShadow: ViewStyle | undefined =
-    Platform.OS === 'web'
-      ? ({
-          boxShadow: isDark
-            ? 'inset 0 1px 0 rgba(255,255,255,0.08), 0 20px 50px rgba(0,0,0,0.48)'
-            : '0 20px 48px rgba(15,23,42,0.16), 0 4px 12px rgba(15,23,42,0.08)',
-        } as unknown as ViewStyle)
-      : undefined;
-
-  const renderScopeButton = (opt: (typeof SCOPE_OPTIONS)[number]) => {
-    const active = activeScope === opt.value;
-    return (
-      <Pressable
-        key={opt.value}
-        onPress={() => handleSelectScope(opt.value)}
-        accessibilityRole="tab"
-        accessibilityState={{ selected: active }}
-        style={({ pressed }) => [
-          styles.segmentButton,
-          active && styles.segmentButtonActive,
-          pressed && !active && styles.pressed,
-        ]}
-      >
-        <Text
-          style={[styles.segmentText, active && styles.segmentTextActive]}
-          numberOfLines={1}
-        >
-          {isZh ? opt.labelZh : opt.labelEn}
-        </Text>
-      </Pressable>
-    );
-  };
 
   const renderOperationLine = (op: PlanAdjustmentOperation) => {
     if (op.kind === 'update_set') {
@@ -675,8 +602,8 @@ export function PlanAdjustmentModal({
         <View key={op.id} style={styles.opRow}>
           <Text style={styles.opDiffValue}>
             {isZh
-              ? `第 ${op.weekNumber} 周阶段：${formatPhaseLabel(op.beforePhase, true)} → ${formatPhaseLabel(op.afterPhase, true)}`
-              : `Week ${op.weekNumber} phase: ${formatPhaseLabel(op.beforePhase, false)} → ${formatPhaseLabel(op.afterPhase, false)}`}
+              ? `第 ${op.weekNumber} 周阶段：${getPhaseLabel(op.beforePhase, true)} → ${getPhaseLabel(op.afterPhase, true)}`
+              : `Week ${op.weekNumber} phase: ${getPhaseLabel(op.beforePhase, false)} → ${getPhaseLabel(op.afterPhase, false)}`}
           </Text>
           <Text style={styles.opReason}>{isZh ? op.reasonZh : op.reasonEn}</Text>
         </View>
@@ -684,7 +611,7 @@ export function PlanAdjustmentModal({
     }
 
     if (op.kind === 'update_max') {
-      const liftLabel = isZh ? LIFT_LABELS_ZH[op.liftType] : LIFT_LABELS_EN[op.liftType];
+      const liftLabel = getLiftFamilyLabel(op.liftType, isZh);
       return (
         <View key={op.id} style={styles.opRow}>
           <Text style={styles.opDiffValue}>
@@ -721,73 +648,32 @@ export function PlanAdjustmentModal({
   };
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
-      statusBarTranslucent
-    >
-      <View style={styles.overlay}>
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={onClose}
-          accessibilityRole="button"
-          accessibilityLabel={isZh ? '关闭弹窗' : 'Close modal'}
+    <AnimatedSheet visible={visible} onClose={onClose} maxHeight="90%">
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+        <SheetHeader
+          title={isZh ? '动态计划校准' : 'Dynamic Plan Adjustment'}
+          subtitle={cycleSubtitle}
+          onClose={onClose}
+          closeLabel={isZh ? '关闭' : 'Close'}
+          showDivider
+          style={styles.sheetHeader}
+          testID="plan-adjustment-sheet-header"
         />
 
-        <View style={[styles.dialog, modalWebShadow]}>
-          {/* Header */}
-          <View style={styles.header}>
-            <View style={styles.headerTextWrap}>
-              <Text style={styles.headerTitle} numberOfLines={1}>
-                {isZh ? '动态计划校准' : 'Dynamic Plan Adjustment'}
-              </Text>
-              <Text style={styles.headerSubtitle} numberOfLines={1}>
-                {cycleSubtitle}
-              </Text>
-            </View>
-            <Pressable
-              onPress={onClose}
-              accessibilityRole="button"
-              accessibilityLabel={isZh ? '关闭' : 'Close'}
-              style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
-            >
-              <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-                <Path
-                  d="M18 6L6 18M6 6l12 12"
-                  stroke={theme.textSecondary}
-                  strokeWidth={1.75}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
-            </Pressable>
+        {/* Scope Segmented Control */}
+        {allowScopeSwitch ? (
+          <View style={styles.scopeBarWrap}>
+            <SegmentedSlider
+              testID="plan-adjustment-scope"
+              value={activeScope}
+              onChange={handleSelectScope}
+              options={SCOPE_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: isZh ? opt.labelZh : opt.labelEn,
+              }))}
+            />
           </View>
-
-          {/* Scope Segmented Control */}
-          {allowScopeSwitch ? (
-            <View style={styles.scopeBarWrap}>
-              <View style={styles.segmentedTrack} accessibilityRole="tablist">
-                {isCompactModal ? (
-                  <View style={styles.segmentedGrid}>
-                    <View style={styles.segmentedRow}>
-                      {renderScopeButton(SCOPE_OPTIONS[0])}
-                      {renderScopeButton(SCOPE_OPTIONS[1])}
-                    </View>
-                    <View style={styles.segmentedRow}>
-                      {renderScopeButton(SCOPE_OPTIONS[2])}
-                      {renderScopeButton(SCOPE_OPTIONS[3])}
-                    </View>
-                  </View>
-                ) : (
-                  <View style={styles.segmentedRow}>
-                    {SCOPE_OPTIONS.map(renderScopeButton)}
-                  </View>
-                )}
-              </View>
-            </View>
-          ) : null}
+        ) : null}
 
           {/* Main scrollable body */}
           <ScrollView
@@ -918,36 +804,15 @@ export function PlanAdjustmentModal({
                 <Text style={styles.sectionLabel}>
                   {isZh ? '下周校准策略' : 'Next-Week Strategy'}
                 </Text>
-                <View style={styles.segmentedTrack} accessibilityRole="tablist">
-                  <View style={styles.segmentedRow}>
-                    {NEXT_WEEK_MODE_OPTIONS.map((opt) => {
-                      const active = nextWeekMode === opt.value;
-                      return (
-                        <Pressable
-                          key={opt.value}
-                          onPress={() => handleSelectNextWeekMode(opt.value)}
-                          accessibilityRole="tab"
-                          accessibilityState={{ selected: active }}
-                          style={({ pressed }) => [
-                            styles.segmentButton,
-                            active && styles.segmentButtonActive,
-                            pressed && !active && styles.pressed,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.segmentText,
-                              active && styles.segmentTextActive,
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {isZh ? opt.labelZh : opt.labelEn}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                <SegmentedSlider
+                  testID="plan-adjustment-next-week-mode"
+                  value={nextWeekMode}
+                  onChange={handleSelectNextWeekMode}
+                  options={NEXT_WEEK_MODE_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: isZh ? opt.labelZh : opt.labelEn,
+                  }))}
+                />
               </View>
             ) : null}
 
@@ -1001,7 +866,7 @@ export function PlanAdjustmentModal({
                       >
                         <View style={styles.macroInfo}>
                           <Text style={styles.macroLiftName}>
-                            {isZh ? LIFT_LABELS_ZH[lift] : LIFT_LABELS_EN[lift]}
+                            {getLiftFamilyLabel(lift, isZh)}
                           </Text>
                           {currentTm > 0 ? (
                             <View style={styles.macroValuesRow}>
@@ -1040,7 +905,7 @@ export function PlanAdjustmentModal({
                             onPress={() => handleStepMacroTm(lift, -1)}
                             disabled={!canStep}
                             accessibilityRole="button"
-                            accessibilityLabel={`${isZh ? LIFT_LABELS_ZH[lift] : LIFT_LABELS_EN[lift]} -${stepLabel}kg`}
+                            accessibilityLabel={`${getLiftFamilyLabel(lift, isZh)} -${stepLabel}kg`}
                             style={({ pressed }) => [
                               styles.stepperBtn,
                               !canStep && styles.stepperBtnDisabled,
@@ -1060,7 +925,7 @@ export function PlanAdjustmentModal({
                             onPress={() => handleStepMacroTm(lift, 1)}
                             disabled={!canStep}
                             accessibilityRole="button"
-                            accessibilityLabel={`${isZh ? LIFT_LABELS_ZH[lift] : LIFT_LABELS_EN[lift]} +${stepLabel}kg`}
+                            accessibilityLabel={`${getLiftFamilyLabel(lift, isZh)} +${stepLabel}kg`}
                             style={({ pressed }) => [
                               styles.stepperBtn,
                               !canStep && styles.stepperBtnDisabled,
@@ -1377,9 +1242,8 @@ export function PlanAdjustmentModal({
               )}
             </Pressable>
           </View>
-        </View>
-      </View>
-    </Modal>
+      </SafeAreaView>
+    </AnimatedSheet>
   );
 }
 
@@ -1387,106 +1251,18 @@ export default PlanAdjustmentModal;
 
 const createStyles = (theme: ColorPalette, isDark: boolean) =>
   StyleSheet.create({
-    overlay: {
-      flex: 1,
-      backgroundColor: theme.overlay,
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: spacing.md,
+    safeArea: {
+      flexShrink: 1,
+      backgroundColor: 'transparent',
     },
-    dialog: {
-      width: '100%',
-      maxWidth: 680,
-      maxHeight: '88%',
-      backgroundColor: theme.surface,
-      borderRadius: radius.xl,
-      borderWidth: 1,
-      borderColor: theme.border,
-      overflow: 'hidden',
-    },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.md,
+    sheetHeader: {
       paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.md,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.divider,
-    },
-    headerTextWrap: {
-      flex: 1,
-      minWidth: 0,
-      gap: spacing.xs,
-    },
-    headerTitle: {
-      fontSize: 18,
-      lineHeight: 24,
-      fontWeight: '600',
-      color: theme.textPrimary,
-    },
-    headerSubtitle: {
-      fontSize: 13,
-      lineHeight: 18,
-      fontWeight: '400',
-      color: theme.textSecondary,
-      fontVariant: ['tabular-nums'],
-    },
-    closeButton: {
-      width: TOUCH_MIN_HEIGHT,
-      height: TOUCH_MIN_HEIGHT,
-      borderRadius: radius.sm,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: theme.surfaceSecondary,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      flexShrink: 0,
+      paddingTop: spacing.xs,
     },
     scopeBarWrap: {
       paddingHorizontal: spacing.lg,
       paddingTop: spacing.md,
       paddingBottom: spacing.xs,
-    },
-    segmentedTrack: {
-      backgroundColor: isDark ? theme.backgroundElevated : theme.surfaceMuted,
-      borderRadius: radius.md,
-      borderWidth: 1,
-      borderColor: theme.border,
-      padding: spacing.xs,
-    },
-    segmentedGrid: {
-      gap: spacing.xs,
-    },
-    segmentedRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs,
-    },
-    segmentButton: {
-      flex: 1,
-      minWidth: 0,
-      minHeight: TOUCH_MIN_HEIGHT,
-      borderRadius: radius.sm,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: spacing.sm,
-      borderWidth: 1,
-      borderColor: 'transparent',
-    },
-    segmentButtonActive: {
-      backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
-      borderColor: isDark ? theme.borderStrong : theme.border,
-    },
-    segmentText: {
-      fontSize: 13,
-      lineHeight: 18,
-      fontWeight: '500',
-      color: theme.textSecondary,
-    },
-    segmentTextActive: {
-      fontWeight: '600',
-      color: theme.textPrimary,
     },
     scrollBody: {
       flexShrink: 1,

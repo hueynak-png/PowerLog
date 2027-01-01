@@ -1,62 +1,38 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { NutritionCyclingMode, NutritionDayType } from '@/src/domain/types';
+import type {
+  NutritionCyclingMode,
+  NutritionDayType,
+  NutritionEntry,
+} from '@/src/domain/types';
+import type { AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
+import { triggerHapticSelection } from '@/src/lib/haptics';
+import { calculateFoodTotals, getStatusTagLabel } from '@/src/lib/nutrition';
+import type { WeeklyTrainingNutritionContext } from '@/src/lib/nutritionContext';
 import type {
   AutoBoostFactorCode,
   DynamicNutritionPlan,
 } from '@/src/lib/nutritionDynamicEngine';
-import type { NutritionCoachData } from '@/src/services/aiService';
+import {
+  isAIConfigured,
+  requestNutritionCoach,
+  type NutritionCoachData,
+} from '@/src/services/aiService';
 import { radius, spacing, typography, useThemeColors } from '@/src/theme';
 
 /* -------------------------------------------------------------------------- */
 /* 1. Token resolution helpers (defensive against theme shape changes)        */
 /* -------------------------------------------------------------------------- */
 
-type LooseRecord = Record<string, unknown>;
+const SPACE_XS = spacing.xs;
+const SPACE_SM = spacing.sm;
+const SPACE_MD = spacing.md;
+const RADIUS_SM = radius.sm;
 
-const unwrapColorToken = (token: unknown): LooseRecord => {
-  if (!token || typeof token !== 'object') return {};
-  const record = token as LooseRecord;
-  const nested = record.colors;
-  if (nested && typeof nested === 'object') return nested as LooseRecord;
-  return record;
-};
-
-const readColor = (record: LooseRecord, key: string, fallback: string): string => {
-  const value = record[key];
-  return typeof value === 'string' && value.length > 0 ? value : fallback;
-};
-
-const readNumber = (source: unknown, key: string, fallback: number): number => {
-  if (!source || typeof source !== 'object') return fallback;
-  const value = (source as LooseRecord)[key];
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-};
-
-const typographyRecord: LooseRecord =
-  typography && typeof typography === 'object' ? (typography as unknown as LooseRecord) : {};
-
-const readFontSize = (key: string, fallback: number): number => {
-  const entry = typographyRecord[key];
-  if (typeof entry === 'number' && Number.isFinite(entry)) return entry;
-  if (entry && typeof entry === 'object') {
-    const size = (entry as LooseRecord).fontSize;
-    if (typeof size === 'number' && Number.isFinite(size)) return size;
-  }
-  return fallback;
-};
-
-const SPACE_XS = readNumber(spacing, 'xs', 4);
-const SPACE_SM = readNumber(spacing, 'sm', 8);
-const SPACE_MD = readNumber(spacing, 'md', 12);
-const RADIUS_SM = readNumber(radius, 'sm', 8);
-
-const FONT_CAPTION = readFontSize('caption', 12);
-const FONT_BODY = readFontSize('body', 14);
-const FONT_TITLE = readFontSize('subtitle', 16);
-
-const TICK_COLOR = '#FFFFFF';
+const FONT_CAPTION = typography.caption.fontSize ?? 12;
+const FONT_BODY = typography.subhead.fontSize ?? 14;
+const FONT_TITLE = typography.headline.fontSize ?? 16;
 
 /* -------------------------------------------------------------------------- */
 /* 2. Pure helpers                                                            */
@@ -143,18 +119,17 @@ export const getDayTypeBadgeMeta = (
 
 export interface DynamicNutritionPanelProps {
   isZh: boolean;
+  todayDate: string;
   totals: { calories: number; protein: number; carbs: number; fat: number };
   dynamicPlan: DynamicNutritionPlan;
+  effectiveWeeklyContext: WeeklyTrainingNutritionContext;
+  insightEntries: readonly NutritionEntry[];
   latestBodyweightKg?: number | null;
+  adaptiveTdee?: AdaptiveTdeeResult | null;
   isPartialLog: boolean;
   onCycleDayTypeOverride: () => void;
   onTogglePartialLog: () => void;
   onOpenTargetSheet: () => void;
-  coachLoading: boolean;
-  coachError: string | null;
-  coachData: NutritionCoachData | null;
-  onRequestCoach: (bypassCache?: boolean) => void;
-  onDismissCoach: () => void;
 }
 
 interface MacroCellModel {
@@ -174,21 +149,140 @@ interface MacroCellModel {
 
 export const DynamicNutritionPanel: React.FC<DynamicNutritionPanelProps> = ({
   isZh,
+  todayDate,
   totals,
   dynamicPlan,
+  effectiveWeeklyContext,
+  insightEntries,
   latestBodyweightKg,
+  adaptiveTdee,
   isPartialLog,
   onCycleDayTypeOverride,
   onTogglePartialLog,
   onOpenTargetSheet,
-  coachLoading,
-  coachError,
-  coachData,
-  onRequestCoach,
-  onDismissCoach,
 }) => {
   const theme = useThemeColors();
   const [isFormulaExpanded, setIsFormulaExpanded] = useState(false);
+  const [coachLoading, setCoachLoading] = useState(false);
+  const [coachError, setCoachError] = useState<string | null>(null);
+  const [coachData, setCoachData] = useState<NutritionCoachData | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setCoachData(null);
+    setCoachError(null);
+  }, [todayDate]);
+
+  const onDismissCoach = useCallback(() => {
+    setCoachData(null);
+    setCoachError(null);
+  }, []);
+
+  const onRequestCoach = useCallback(
+    async (bypassCache = false) => {
+      if (coachLoading) return;
+      if (!isAIConfigured()) {
+        setCoachError(
+          isZh ? 'AI 服务尚未配置，请先在设置中完成连接。' : 'AI service is not configured yet.',
+        );
+        return;
+      }
+      triggerHapticSelection();
+      setCoachLoading(true);
+      setCoachError(null);
+      try {
+        const todayCtx = effectiveWeeklyContext.days[todayDate];
+        const recentDays = insightEntries
+          .filter((entry) => entry.date <= todayDate)
+          .slice(0, 7)
+          .map((entry) => {
+            const m = calculateFoodTotals(entry.foodItems ?? []);
+            return {
+              date: entry.date,
+              calories: entry.totalCalories && entry.totalCalories > 0 ? entry.totalCalories : m.calories,
+              protein: entry.totalProtein && entry.totalProtein > 0 ? entry.totalProtein : m.protein,
+              carbs: entry.totalCarbs && entry.totalCarbs > 0 ? entry.totalCarbs : m.carbs,
+              fat: entry.totalFat && entry.totalFat > 0 ? entry.totalFat : m.fat,
+              dayType: entry.dayTypeOverride ?? effectiveWeeklyContext.days[entry.date]?.effectiveDayType,
+              statusTags: (entry.statusTags ?? []).map((tag) => getStatusTagLabel(tag, isZh)),
+              isPartialLog: Boolean(entry.isPartialLog),
+            };
+          });
+        const res = await requestNutritionCoach(
+          {
+            date: todayDate,
+            locale: isZh ? 'zh-CN' : 'en',
+            goal: dynamicPlan.goal,
+            dayType: dynamicPlan.dayType,
+            cyclingMode: dynamicPlan.cyclingMode,
+            rolloverMode: dynamicPlan.rolloverMode,
+            bodyweightKg: latestBodyweightKg && latestBodyweightKg > 0 ? latestBodyweightKg : undefined,
+            todayTotals: totals,
+            todayTargets: {
+              calories: dynamicPlan.effectiveTargets.calories,
+              protein: dynamicPlan.effectiveTargets.protein,
+              carbs: dynamicPlan.effectiveTargets.carbs,
+              fat: dynamicPlan.effectiveTargets.fat,
+              fatFloor: dynamicPlan.effectiveTargets.fatFloor,
+              fatSoftCap: dynamicPlan.effectiveTargets.fatSoftCap,
+            },
+            breakdown: {
+              baseAvgCalories: dynamicPlan.breakdown.baseAvgCalories,
+              dayTypeDeltaKcal: dynamicPlan.breakdown.dayTypeDeltaKcal,
+              rolloverDeltaKcal: dynamicPlan.breakdown.rolloverDeltaKcal,
+              priorCumulativeDeviationKcal: dynamicPlan.breakdown.priorCumulativeDeviationKcal,
+              guardrailsTriggered: dynamicPlan.breakdown.guardrailsTriggered,
+            },
+            weeklyBudget: {
+              weeklyBudgetCalories: dynamicPlan.weeklyBudget.weeklyBudgetCalories,
+              weeklyConsumedCalories: dynamicPlan.weeklyBudget.weeklyConsumedCalories,
+              weeklyRemainingCalories: dynamicPlan.weeklyBudget.weeklyRemainingCalories,
+            },
+            todayTrainingSummary: todayCtx
+              ? {
+                  programDayTitle: todayCtx.programDayTitle,
+                  hasCompletedWorkout: todayCtx.hasCompletedWorkout,
+                  hasActiveWorkout: todayCtx.hasActiveWorkout,
+                  completedVolume: todayCtx.completedVolume,
+                  isDeloadWeek: effectiveWeeklyContext.isDeloadWeek,
+                }
+              : undefined,
+            recentDays,
+            adaptiveTdee: adaptiveTdee
+              ? {
+                  confidence: adaptiveTdee.confidence,
+                  estimatedTdee: adaptiveTdee.estimatedTdee,
+                  weeklyWeightChangePct: adaptiveTdee.weeklyWeightChangePct,
+                  targetWeeklyWeightRatePct: adaptiveTdee.targetWeeklyWeightRatePct,
+                }
+              : undefined,
+          },
+          { bypassCache },
+        );
+        if (isMountedRef.current) setCoachData(res.data);
+      } catch (err) {
+        if (isMountedRef.current) {
+          setCoachError(
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? 'AI 营养教练暂不可用，请稍后重试。'
+                : 'AI nutrition coach is unavailable right now.',
+          );
+        }
+      } finally {
+        if (isMountedRef.current) setCoachLoading(false);
+      }
+    },
+    [adaptiveTdee, coachLoading, dynamicPlan, effectiveWeeklyContext, insightEntries, isZh, latestBodyweightKg, todayDate, totals],
+  );
 
   const palette = useMemo(
     () => ({
@@ -659,7 +753,7 @@ export const DynamicNutritionPanel: React.FC<DynamicNutritionPanelProps> = ({
 
                 {cell.warningNote ? (
                   <Text style={[styles.macroWarning, { color: palette.warning }]} numberOfLines={1}>
-                    {`⚠ ${cell.warningNote}`}
+                    {cell.warningNote}
                   </Text>
                 ) : null}
               </View>
@@ -808,7 +902,7 @@ export const DynamicNutritionPanel: React.FC<DynamicNutritionPanelProps> = ({
 
               {coachData.guardrailReminder ? (
                 <Text style={[styles.coachGuardrail, { color: palette.warning }]}>
-                  {`⚠ ${coachData.guardrailReminder}`}
+                  {coachData.guardrailReminder}
                 </Text>
               ) : null}
             </View>
@@ -849,24 +943,24 @@ const styles = StyleSheet.create({
     minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 10,
+    paddingHorizontal: SPACE_MD,
     paddingVertical: SPACE_SM,
     flexShrink: 0,
   },
   pillText: {
     fontSize: FONT_BODY,
     fontWeight: '600',
-    marginLeft: 6,
+    marginLeft: SPACE_SM,
   },
   dot: {
     width: 8,
     height: 8,
-    borderRadius: 4,
+    borderRadius: radius.full,
   },
   actionButton: {
     minHeight: 44,
     justifyContent: 'center',
-    paddingHorizontal: 10,
+    paddingHorizontal: SPACE_MD,
   },
   actionButtonSpacing: {
     marginLeft: SPACE_SM,
@@ -932,7 +1026,7 @@ const styles = StyleSheet.create({
   },
   barTrack: {
     height: 6,
-    borderRadius: 3,
+    borderRadius: radius.xs,
     overflow: 'hidden',
     flexDirection: 'row',
   },
@@ -982,8 +1076,8 @@ const styles = StyleSheet.create({
   },
   macroWarning: {
     fontSize: FONT_CAPTION,
-    fontWeight: '700',
-    marginTop: 2,
+    fontWeight: '600',
+    marginTop: SPACE_XS,
   },
 
   /* --- partial log toggle ------------------------------------------------ */
@@ -996,16 +1090,15 @@ const styles = StyleSheet.create({
   checkbox: {
     width: 20,
     height: 20,
-    borderRadius: 5,
+    borderRadius: radius.xs,
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
   checkboxTick: {
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
     lineHeight: 14,
-    color: TICK_COLOR,
   },
   toggleTextWrap: {
     flex: 1,
@@ -1028,7 +1121,7 @@ const styles = StyleSheet.create({
   },
   coachTitle: {
     fontSize: FONT_BODY,
-    fontWeight: '700',
+    fontWeight: '600',
     flexShrink: 1,
   },
   coachActions: {
@@ -1061,7 +1154,7 @@ const styles = StyleSheet.create({
   },
   coachHeadline: {
     fontSize: FONT_BODY,
-    fontWeight: '700',
+    fontWeight: '600',
     marginTop: SPACE_SM,
   },
   coachBody: {
@@ -1079,7 +1172,7 @@ const styles = StyleSheet.create({
   },
   coachPlanTag: {
     fontSize: FONT_CAPTION,
-    fontWeight: '700',
+    fontWeight: '600',
     width: 66,
   },
   coachPlanText: {
@@ -1092,7 +1185,7 @@ const styles = StyleSheet.create({
   },
   coachBlockLabel: {
     fontSize: FONT_CAPTION,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   coachGuardrail: {
     fontSize: FONT_CAPTION,

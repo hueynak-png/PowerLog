@@ -15,22 +15,19 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import type { Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Path } from 'react-native-svg';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import i18n from '@/src/i18n';
-import { LineChart } from '@/src/components/charts/LineChart';
 import {
   Button,
   Card,
   GeminiBackdrop,
-  GeminiGlassCard,
-  ProgressRing,
+  NavIcon,
   SafeAreaView,
   ScreenTransition,
   ScrollCollapseHeader,
   SectionHeader,
-  SegmentedSlider,
   SlideActionPill,
 } from '@/src/components/ui';
 import {
@@ -38,13 +35,12 @@ import {
   type EquipmentVisualizerMode,
 } from '@/src/components/workout/BarbellPlateVisualizer';
 import { ProgramDayPreviewModal } from '@/src/components/workout/ProgramDayPreviewModal';
-import { TodayNutritionCard } from '@/src/features/home/components/TodayNutritionCard';
 import {
-  calculateStrengthScores,
-  getAthleteSex,
-  setAthleteSex,
-  type AthleteSex,
-} from '@/src/lib/strengthScore';
+  Big3StrengthCard,
+  type BigLiftKey,
+  type LiftTrendPoint,
+} from '@/src/features/home/components/Big3StrengthCard';
+import { TodayNutritionCard } from '@/src/features/home/components/TodayNutritionCard';
 import type {
   BodyweightEntry,
   CurrentCycle,
@@ -89,6 +85,7 @@ import {
 } from '@/src/stores/useActiveWorkoutStore';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
+import { getLiftFamilyLabel, getPhaseLabel } from '@/src/lib/domainLabels';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { computeAdaptiveTdee, type AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
 import {
@@ -97,13 +94,6 @@ import {
 } from '@/src/services/nutritionContextService';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
-
-type BigLiftKey = 'squat' | 'bench' | 'deadlift';
-
-interface LiftTrendPoint {
-  date: string;
-  e1rm: number;
-}
 
 interface BodyweightPoint {
   date: string;
@@ -121,38 +111,9 @@ interface TopPlannedLift {
   targetRpe: number | null;
 }
 
-const PREVIEW_DEFAULTS: Record<BigLiftKey, number> = {
-  squat: 100,
-  bench: 80,
-  deadlift: 140,
-};
-
-const LIFT_COLORS: Record<BigLiftKey, string> = {
-  squat: '#C82820',
-  bench: '#1A56B8',
-  deadlift: '#D49B1A',
-};
-
-const LIFT_NAMES: Record<BigLiftKey, { zh: string; en: string }> = {
-  squat: { zh: '深蹲', en: 'Squat' },
-  bench: { zh: '卧推', en: 'Bench' },
-  deadlift: { zh: '硬拉', en: 'Deadlift' },
-};
-
 /** Rolling window (days) of nutrition + bodyweight history kept in memory. */
 const NUTRITION_HISTORY_DAYS = 30;
 const ADAPTIVE_TDEE_WINDOW_DAYS = 14;
-
-const GEAR_OUTLINE_PATH =
-  'M9.6 4.7 9.85 2.75 Q11 2.45 12.15 2.75 L12.4 4.7 14.1 5.4 15.9 4.4 Q16.95 5.05 17.6 6.1 L16.6 7.9 17.3 9.6 19.25 9.85 Q19.55 11 19.25 12.15 L17.3 12.4 16.6 14.1 17.6 15.9 Q16.95 16.95 15.9 17.6 L14.1 16.6 12.4 17.3 12.15 19.25 Q11 19.55 9.85 19.25 L9.6 17.3 7.9 16.6 6.1 17.6 Q5.05 16.95 4.4 15.9 L5.4 14.1 4.7 12.4 2.75 12.15 Q2.45 11 2.75 9.85 L4.7 9.6 5.4 7.9 4.4 6.1 Q5.05 5.05 6.1 4.4 L7.9 5.4 Z';
-
-const VBT_LIFT_FAMILY_LABELS: Record<string, { zh: string; en: string }> = {
-  squat: { zh: '深蹲', en: 'Squat' },
-  bench: { zh: '卧推', en: 'Bench' },
-  deadlift: { zh: '硬拉', en: 'Deadlift' },
-  overhead: { zh: '推举', en: 'OHP' },
-  other: { zh: '动作', en: 'Lift' },
-};
 
 function formatKg(value: number): string {
   const rounded = Math.round(value * 10) / 10;
@@ -171,26 +132,12 @@ const resolveEquipmentMode = (
   return null;
 };
 
-const formatPhaseLabel = (phase: string, isZh: boolean): string => {
-  if (!isZh) return phase;
-  const labels: Record<string, string> = {
-    entry: '适应期',
-    accumulation: '累积期',
-    intensification: '强化期',
-    deload: '减载期',
-    peak: '冲顶期',
-    test: '测试期',
-    maintenance: '维持期',
-  };
-  return labels[phase] ?? phase;
-};
-
-const formatDate = (value: string | Date) =>
-  new Intl.DateTimeFormat(i18n.language, { month: 'short', day: 'numeric', year: 'numeric' }).format(
+const formatDate = (value: string | Date, locale: string) =>
+  new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }).format(
     typeof value === 'string' ? new Date(value) : value,
   );
 
-const formatCompactDate = (value: string | Date) => {
+const formatCompactDate = (value: string | Date, locale: string) => {
   const parts = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   const d = parts
     ? new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))
@@ -198,18 +145,12 @@ const formatCompactDate = (value: string | Date) => {
       ? new Date(value)
       : value;
   if (d.getFullYear() === new Date().getFullYear()) {
-    if (i18n.language.startsWith('zh')) {
+    if (locale.toLowerCase().startsWith('zh')) {
       return `${d.getMonth() + 1}月${d.getDate()}日`;
     }
-    return new Intl.DateTimeFormat(i18n.language, { month: 'short', day: 'numeric' }).format(d);
+    return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(d);
   }
   return `${String(d.getFullYear()).slice(-2)}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
-};
-
-const formatDuration = (seconds?: number) => {
-  if (!seconds) return '—';
-  const minutes = Math.round(seconds / 60);
-  return i18n.t('common.durationMinutes', { minutes });
 };
 
 const formatVolume = (volume?: number) => {
@@ -223,9 +164,30 @@ const shiftLocalDate = (dateStr: string, days: number): string => {
   return formatLocalDate(date);
 };
 
+function resolveVbtLiftFallbackLabel(liftFamily: string | null | undefined, isZh: boolean): string {
+  if (liftFamily === 'overhead') return isZh ? '推举' : 'OHP';
+  if (!liftFamily || liftFamily === 'other') return isZh ? '动作' : 'Lift';
+  return getLiftFamilyLabel(liftFamily, isZh);
+}
+
+function ChevronRightIcon({ color, size = 18 }: { color: string; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 22 22" fill="none">
+      <Path
+        d="M8.5 5.5L14 11L8.5 16.5"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
 export function HomeDashboard() {
-  const { t } = useTranslation();
-  const isZh = i18n.language.startsWith('zh');
+  const { t, i18n: activeI18n } = useTranslation();
+  const activeLanguage = activeI18n?.resolvedLanguage ?? activeI18n?.language ?? i18n.language ?? 'zh-CN';
+  const isZh = activeLanguage.toLowerCase().startsWith('zh');
   const theme = useThemeColors();
   const isDark = useColorScheme() === 'dark';
   const isWeb = Platform.OS === 'web';
@@ -253,7 +215,6 @@ export function HomeDashboard() {
 
   const [recentWorkouts, setRecentWorkouts] = useState<WorkoutSession[]>([]);
   const [latestBodyweight, setLatestBodyweight] = useState<BodyweightEntry | null>(null);
-  const [athleteSex, setAthleteSexState] = useState<AthleteSex>(() => getAthleteSex());
   const [liftValues, setLiftValues] = useState<Record<BigLiftKey, number | null>>({
     squat: null,
     bench: null,
@@ -264,8 +225,6 @@ export function HomeDashboard() {
     bench: [],
     deadlift: [],
   });
-  const [selectedLift, setSelectedLift] = useState<BigLiftKey>('bench');
-  const [weightOffset, setWeightOffset] = useState(0);
   const [cycle, setCycle] = useState<CurrentCycle | null>(null);
   const [todayProgramDay, setTodayProgramDay] = useState<ProgramDay | null>(null);
   const [showTodayPreview, setShowTodayPreview] = useState(false);
@@ -290,12 +249,8 @@ export function HomeDashboard() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [latestFormAnalysis, setLatestFormAnalysis] = useState<SetFormAnalysisRecord | null>(null);
 
-  useEffect(() => {
-    setWeightOffset(0);
-  }, [selectedLift]);
-
   const todayLabel = useMemo(() => {
-    const formatted = new Intl.DateTimeFormat(i18n.language, {
+    const formatted = new Intl.DateTimeFormat(activeLanguage, {
       weekday: 'long',
       month: 'long',
       day: 'numeric',
@@ -304,7 +259,16 @@ export function HomeDashboard() {
       return formatted.replace(/(\d+月\d+日)(星期|周)/, '$1 $2');
     }
     return formatted;
-  }, [i18n.language, isZh, todayLocalDate]);
+  }, [activeLanguage, isZh, todayLocalDate]);
+
+  const formatDuration = useCallback(
+    (seconds?: number) => {
+      if (!seconds) return '—';
+      const minutes = Math.round(seconds / 60);
+      return t('common.durationMinutes', { minutes });
+    },
+    [t],
+  );
 
   const loadDashboard = useCallback(async (silent = false) => {
     if (!db) return;
@@ -502,10 +466,9 @@ export function HomeDashboard() {
       if (!db) return;
       const seq = ++nutritionContextSeqRef.current;
 
-      // Pure/cheap: adaptive TDEE from already-loaded data.
       try {
         const adaptive = computeAdaptiveTdee({
-          bodyweightEntries: bodyweightEntries,
+          bodyweightEntries,
           nutritionEntries,
           profile: nextProfile,
           referenceDateStr: referenceDate,
@@ -518,7 +481,6 @@ export function HomeDashboard() {
         console.warn('[HomeDashboard] adaptive TDEE failed:', error);
       }
 
-      // Async: weekly training/nutrition classification (touches the DB).
       try {
         const weekly = await loadWeeklyTrainingNutritionContext(
           db,
@@ -536,9 +498,6 @@ export function HomeDashboard() {
     [db],
   );
 
-  // Refresh context whenever the inputs that feed it change: initial load,
-  // nutrition-entry saves (dayTypeOverride / isPartialLog), profile updates,
-  // rest-day toggles and returning to Home after finishing a workout.
   useEffect(() => {
     if (!db || !hasLoadedOnceRef.current) return;
     void refreshNutritionContext(
@@ -611,14 +570,20 @@ export function HomeDashboard() {
   const handleAbandonSession = useCallback(() => {
     if (!db || !activeUnfinishedSession) return;
     const session = activeUnfinishedSession;
-    confirmAction('放弃这次训练', '确定要放弃并删除这次训练吗？此操作无法撤销。', async () => {
-      await deleteWorkoutSession(db, session.id);
-      useActiveWorkoutStore.getState().clearActiveSessionIfMatches(session.id);
-      clearPersistedActiveSession();
-      setActiveUnfinishedSession(null);
-      await loadDashboard();
-    });
-  }, [db, activeUnfinishedSession, loadDashboard]);
+    confirmAction(
+      isZh ? '放弃这次训练' : 'Discard Workout',
+      isZh
+        ? '确定要放弃并删除这次训练吗？此操作无法撤销。'
+        : 'Are you sure you want to discard and delete this workout? This cannot be undone.',
+      async () => {
+        await deleteWorkoutSession(db, session.id);
+        useActiveWorkoutStore.getState().clearActiveSessionIfMatches(session.id);
+        clearPersistedActiveSession();
+        setActiveUnfinishedSession(null);
+        await loadDashboard();
+      },
+    );
+  }, [db, activeUnfinishedSession, isZh, loadDashboard]);
 
   const handleRestDay = useCallback(() => {
     if (!db) return;
@@ -667,6 +632,16 @@ export function HomeDashboard() {
     );
   }, [isZh, loadDashboard]);
 
+  const handleConfigureMax = useCallback(() => {
+    triggerHapticSelection();
+    router.push('/(tabs)/settings' as Href);
+  }, [router]);
+
+  const handleOpenTodayPreview = useCallback(() => {
+    triggerHapticSelection();
+    setShowTodayPreview(true);
+  }, []);
+
   const lastWorkout = recentWorkouts[0];
   const todayPrescriptionLine = useMemo(() => {
     if (!todayTopLift) return null;
@@ -689,17 +664,6 @@ export function HomeDashboard() {
     return Math.round((liftValues.squat + liftValues.bench + liftValues.deadlift) * 10) / 10;
   }, [liftValues]);
 
-  const strengthScore = useMemo(() => {
-    if (!sbdTotal || !latestBodyweight?.bodyweight) return null;
-    return calculateStrengthScores(sbdTotal, latestBodyweight.bodyweight, athleteSex);
-  }, [sbdTotal, latestBodyweight, athleteSex]);
-
-  const handleToggleAthleteSex = useCallback(() => {
-    const next: AthleteSex = athleteSex === 'male' ? 'female' : 'male';
-    setAthleteSex(next);
-    setAthleteSexState(next);
-  }, [athleteSex]);
-
   const hasAnyHeroMetric =
     sbdTotal != null || lastWorkout?.totalVolume != null || latestBodyweight != null;
 
@@ -718,8 +682,8 @@ export function HomeDashboard() {
   const heroFocusLine = useMemo(() => {
     if (activeUnfinishedSession) {
       return isZh
-        ? `进行中的训练（${formatDate(activeUnfinishedSession.date)}）已本地缓存，向右滑动无缝续练。`
-        : `Active session (${formatDate(activeUnfinishedSession.date)}) cached locally — slide to resume.`;
+        ? `进行中的训练（${formatDate(activeUnfinishedSession.date, activeLanguage)}）已本地缓存，向右滑动无缝续练。`
+        : `Active session (${formatDate(activeUnfinishedSession.date, activeLanguage)}) cached locally — slide to resume.`;
     }
     if (isRestDayActive) {
       return (
@@ -752,84 +716,32 @@ export function HomeDashboard() {
         : `${daysAgo}d since your last session (${volumeText}) — primed to lift.`;
     }
     return t('home.jumpIntoLogging');
-  }, [activeUnfinishedSession, isRestDayActive, isZh, lastWorkout, t, todayPrescriptionLine, todayProgramDay, todayRestDay]);
-
-  // Big-3 1RM island computations
-  const baseWeight = liftValues[selectedLift];
-  const effectiveBaseWeight = baseWeight ?? PREVIEW_DEFAULTS[selectedLift];
-  const previewWeight = Math.max(20, Math.round((effectiveBaseWeight + weightOffset) * 4) / 4);
-  const selectedTrend = liftTrends[selectedLift];
-  const selectedLiftColor = LIFT_COLORS[selectedLift];
-  const resetOffsetDisabled = weightOffset === 0;
-
-  const trendDelta = useMemo<number | null>(() => {
-    if (selectedTrend.length < 2) return null;
-    const firstValue = selectedTrend[0]?.e1rm;
-    const lastValue = selectedTrend[selectedTrend.length - 1]?.e1rm;
-    if (
-      firstValue == null ||
-      lastValue == null ||
-      !Number.isFinite(firstValue) ||
-      !Number.isFinite(lastValue)
-    ) {
-      return null;
-    }
-    return lastValue - firstValue;
-  }, [selectedTrend]);
-
-  const selectedTrendChartData = useMemo(
-    () =>
-      selectedTrend.map((point) => ({
-        label: point.date.length >= 10 ? point.date.slice(5) : point.date,
-        value: point.e1rm,
-      })),
-    [selectedTrend],
-  );
-
-  const handleSelectLift = useCallback((nextLift: BigLiftKey) => {
-    triggerHapticSelection();
-    setSelectedLift(nextLift);
-  }, []);
-
-  const handleAdjustWeightOffset = useCallback((delta: number) => {
-    triggerHapticSelection();
-    setWeightOffset((current) => current + delta);
-  }, []);
-
-  const handleResetWeightOffset = useCallback(() => {
-    triggerHapticSelection();
-    setWeightOffset(0);
-  }, []);
-
-  const handleOpenTodayPreview = useCallback(() => {
-    triggerHapticSelection();
-    setShowTodayPreview(true);
-  }, []);
-
-  const liftSegmentOptions = useMemo(
-    () => [
-      { value: 'squat' as BigLiftKey, label: isZh ? LIFT_NAMES.squat.zh : LIFT_NAMES.squat.en },
-      { value: 'bench' as BigLiftKey, label: isZh ? LIFT_NAMES.bench.zh : LIFT_NAMES.bench.en },
-      { value: 'deadlift' as BigLiftKey, label: isZh ? LIFT_NAMES.deadlift.zh : LIFT_NAMES.deadlift.en },
-    ],
-    [isZh],
-  );
+  }, [
+    activeLanguage,
+    activeUnfinishedSession,
+    isRestDayActive,
+    isZh,
+    lastWorkout,
+    t,
+    todayPrescriptionLine,
+    todayProgramDay,
+    todayRestDay,
+  ]);
 
   const vbtSpotlightSubtitle = useMemo(() => {
     if (!latestFormAnalysis) {
       return isZh
-        ? '杠铃轨迹追踪 · 实时测速 · 关联训练组'
+        ? '轨迹测速 · 自动关联训练组'
         : 'Barbell velocity · Bar path · Link to sets';
     }
-    const fallbackLift =
-      VBT_LIFT_FAMILY_LABELS[latestFormAnalysis.liftFamily] ?? VBT_LIFT_FAMILY_LABELS.other;
+    const fallbackLift = resolveVbtLiftFallbackLabel(latestFormAnalysis.liftFamily, isZh);
     const rawZh = latestFormAnalysis.exerciseNameZh?.trim();
     const rawEn = latestFormAnalysis.exerciseNameEn?.trim();
     const specificZh = rawZh && rawZh !== '动作' && rawZh !== 'Lift' ? rawZh : '';
     const specificEn = rawEn && rawEn !== 'Lift' && rawEn !== '动作' ? rawEn : '';
     const liftName = isZh
-      ? specificZh || fallbackLift.zh || specificEn
-      : specificEn || fallbackLift.en || specificZh;
+      ? specificZh || fallbackLift || specificEn
+      : specificEn || fallbackLift || specificZh;
     const weightStr =
       latestFormAnalysis.weightKg != null && Number.isFinite(latestFormAnalysis.weightKg)
         ? ` ${formatKg(latestFormAnalysis.weightKg)}kg`
@@ -856,24 +768,11 @@ export function HomeDashboard() {
     return `${liftName}${weightStr}${details ? ` · ${details}` : ''}`;
   }, [isZh, latestFormAnalysis]);
 
-  const offsetSubtitle =
-    weightOffset !== 0
-      ? `${weightOffset > 0 ? '+' : ''}${formatKg(weightOffset)}kg`
-      : undefined;
-
-  const webCardShadow: ViewStyle | undefined = isWeb
-    ? ({
-        boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 12px 32px rgba(0, 0, 0, 0.40)'
-          : '0 8px 24px rgba(15, 23, 42, 0.055), 0 2px 6px rgba(15, 23, 42, 0.03)',
-      } as unknown as ViewStyle)
-    : undefined;
-
   const webSoftTileShadow: ViewStyle | undefined = isWeb
     ? ({
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 8px 22px rgba(0, 0, 0, 0.34)'
-          : '0 6px 18px rgba(15, 23, 42, 0.045), 0 1px 4px rgba(15, 23, 42, 0.025)',
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.06)'
+          : '0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.025)',
       } as unknown as ViewStyle)
     : undefined;
 
@@ -899,7 +798,7 @@ export function HomeDashboard() {
 
   const cloudSyncBannerNode = showSyncBanner ? (
     <View style={{ paddingTop: isDesktop ? 0 : insets.top + spacing.xs }}>
-      <GeminiGlassCard padding={spacing.md} style={styles.sectionBlock}>
+      <Card radius="lg" padding={spacing.lg} style={styles.sectionBlock}>
         <View style={styles.syncBannerRow}>
           <View style={styles.syncBannerCopy}>
             <Text style={styles.syncBannerTitle}>
@@ -945,7 +844,7 @@ export function HomeDashboard() {
             />
           </View>
         </View>
-      </GeminiGlassCard>
+      </Card>
     </View>
   ) : null;
 
@@ -975,7 +874,6 @@ export function HomeDashboard() {
             triggerHapticSelection();
             router.push('/(tabs)/settings' as Href);
           }}
-          hitSlop={6}
           accessibilityRole="button"
           accessibilityLabel={t('nav.settings')}
           testID="home-settings-btn"
@@ -985,24 +883,7 @@ export function HomeDashboard() {
             pressed && styles.pressed,
           ]}
         >
-          <Svg width={17} height={17} viewBox="0 0 22 22" fill="none">
-            <Path
-              d={GEAR_OUTLINE_PATH}
-              stroke={theme.textSecondary}
-              strokeWidth={1.85}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              fill="none"
-            />
-            <Circle
-              cx={11}
-              cy={11}
-              r={2.8}
-              stroke={theme.textSecondary}
-              strokeWidth={1.85}
-              fill="none"
-            />
-          </Svg>
+          <NavIcon name="settings" color={theme.textSecondary} size={20} strokeWidth={1.75} />
         </Pressable>
       </View>
     </View>
@@ -1068,7 +949,7 @@ export function HomeDashboard() {
           {isZh ? '三大项总计' : 'SBD Total'}
         </Text>
         <Text style={[styles.heroStatValue, { color: theme.primary }]} numberOfLines={1}>
-          {sbdTotal != null ? `${sbdTotal} kg` : '—'}
+          {sbdTotal != null ? `${formatKg(sbdTotal)} kg` : '—'}
         </Text>
       </View>
     </View>
@@ -1123,10 +1004,7 @@ export function HomeDashboard() {
   ) : hasAnyHeroMetric ? (
     <View style={styles.heroStatsStrip}>
       <Pressable
-        onPress={() => {
-          triggerHapticSelection();
-          router.push('/(tabs)/settings' as Href);
-        }}
+        onPress={handleConfigureMax}
         style={({ pressed }) => [styles.heroStatCell, pressed && styles.pressed]}
         accessibilityRole="button"
       >
@@ -1134,7 +1012,7 @@ export function HomeDashboard() {
           {isZh ? '三大项总计' : 'SBD Total'}
         </Text>
         <Text style={[styles.heroStatValue, { color: theme.primary }]} numberOfLines={1}>
-          {sbdTotal != null ? `${sbdTotal} kg` : '—'}
+          {sbdTotal != null ? `${formatKg(sbdTotal)} kg` : '—'}
         </Text>
       </Pressable>
       <View style={styles.heroStatDivider} />
@@ -1149,7 +1027,7 @@ export function HomeDashboard() {
     </View>
   ) : (
     <Pressable
-      onPress={() => router.push('/(tabs)/settings' as Href)}
+      onPress={handleConfigureMax}
       style={({ pressed }) => [styles.setupPromptInline, pressed && styles.pressed]}
       accessibilityRole="button"
     >
@@ -1184,6 +1062,7 @@ export function HomeDashboard() {
         ]}
         accessibilityRole="button"
         accessibilityLabel={isZh ? '放弃这次训练' : 'Discard session'}
+        testID="home-discard-session-btn"
       >
         <Text style={styles.discardPillText}>{isZh ? '放弃' : 'Discard'}</Text>
       </Pressable>
@@ -1213,7 +1092,13 @@ export function HomeDashboard() {
   );
 
   const todayHeroCardNode = (
-    <View style={[styles.todayHeroCard, webCardShadow]}>
+    <Card
+      radius="xl"
+      variant="elevated"
+      padding={spacing.lg}
+      style={styles.todayHeroCard}
+      testID="home-hero-card"
+    >
       <View style={styles.heroCardMetaRow}>
         <View style={styles.phaseRow}>
           <Pressable
@@ -1225,30 +1110,32 @@ export function HomeDashboard() {
                 router.push('/(tabs)/program' as Href);
               }
             }}
-            style={({ pressed }) => [styles.weekDayPill, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.weekDayPillTouch, pressed && styles.pressed]}
             accessibilityRole="button"
           >
-            {activeUnfinishedSession ? <View style={styles.liveDot} /> : null}
-            <Text style={styles.weekDayPillText}>
-              {activeUnfinishedSession
-                ? isZh
-                  ? '进行中的训练 ›'
-                  : 'Active Session ›'
-                : isRestDayActive
+            <View style={styles.weekDayPill}>
+              {activeUnfinishedSession ? <View style={styles.liveDot} testID="home-live-dot" /> : null}
+              <Text style={styles.weekDayPillText}>
+                {activeUnfinishedSession
                   ? isZh
-                    ? '今日休息日'
-                    : 'Rest Day'
-                  : cycle && todayProgramDay
-                    ? `W${cycle.currentWeek}D${cycle.currentDay}`
-                    : isZh
-                      ? '今日训练'
-                      : "Today's Session"}
-            </Text>
+                    ? '进行中的训练 ›'
+                    : 'Active Session ›'
+                  : isRestDayActive
+                    ? isZh
+                      ? '今日休息日'
+                      : 'Rest Day'
+                    : cycle && todayProgramDay
+                      ? `W${cycle.currentWeek}D${cycle.currentDay}`
+                      : isZh
+                        ? '今日训练'
+                        : "Today's Session"}
+              </Text>
+            </View>
           </Pressable>
 
           {cycle ? (
             <Text style={styles.phaseText} numberOfLines={1}>
-              {formatPhaseLabel(cycle.currentPhase, isZh)}
+              {getPhaseLabel(cycle.currentPhase, isZh)}
             </Text>
           ) : null}
         </View>
@@ -1287,7 +1174,7 @@ export function HomeDashboard() {
       {heroStatsStripNode}
 
       {heroCtaNode}
-    </View>
+    </Card>
   );
 
   const vbtSpotlightNode = (
@@ -1301,49 +1188,14 @@ export function HomeDashboard() {
       accessibilityLabel={isZh ? 'VBT 动作测速' : 'VBT Form Check'}
       testID="home-vbt-spotlight"
     >
-      <GeminiGlassCard
-        padding={spacing.md}
-        style={styles.sectionBlock}
-        contentStyle={styles.vbtSpotlightRow}
+      <Card
+        radius="xl"
+        variant="default"
+        padding={spacing.lg}
+        style={[styles.sectionBlock, styles.vbtSpotlightRow]}
       >
         <View style={styles.vbtIconTile}>
-          <Svg width={20} height={20} viewBox="0 0 22 22" fill="none">
-            <Path
-              d="M3.2 7.4V5.8a2.2 2.2 0 0 1 2.2-2.2h2.0"
-              stroke={theme.primary}
-              strokeWidth={1.85}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <Path
-              d="M18.8 7.4V5.8a2.2 2.2 0 0 0-2.2-2.2h-2.0"
-              stroke={theme.primary}
-              strokeWidth={1.85}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <Path
-              d="M3.2 14.6v1.6a2.2 2.2 0 0 0 2.2 2.2h2.0"
-              stroke={theme.primary}
-              strokeWidth={1.85}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <Path
-              d="M18.8 14.6v1.6a2.2 2.2 0 0 1-2.2 2.2h-2.0"
-              stroke={theme.primary}
-              strokeWidth={1.85}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <Path
-              d="M11.8 6.8 8.7 11.4h2.5l-.9 3.8 3.2-4.8h-2.4l.7-3.6Z"
-              stroke={theme.primary}
-              strokeWidth={1.85}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </Svg>
+          <NavIcon name="form-check" color={theme.primary} size={20} strokeWidth={1.75} />
         </View>
 
         <View style={styles.vbtCopy}>
@@ -1363,390 +1215,163 @@ export function HomeDashboard() {
         <View style={styles.vbtCtaPill}>
           <Text style={styles.vbtCtaText}>{isZh ? '测速 ↗' : 'Open ↗'}</Text>
         </View>
-      </GeminiGlassCard>
+      </Card>
     </Pressable>
   );
 
-  const unifiedToolsNode = (
-    <View style={styles.quickGrid}>
-      <Pressable
-        onPress={() => {
-          triggerHapticSelection();
-          router.push('/review');
-        }}
-        style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
-        accessibilityRole="button"
-        accessibilityLabel={t('home.weeklyReview')}
-      >
-        <GeminiGlassCard
-          padding={spacing.sm + 4}
-          style={styles.quickCardFlex}
-          contentStyle={styles.toolTileInner}
-        >
-          <View style={styles.quickHeaderRow}>
-            <View style={[styles.toolIconBadge, { backgroundColor: theme.surfaceMuted }]}>
-              <Svg width={15} height={15} viewBox="0 0 16 16" fill="none">
-                <Path
-                  d="M2.5 11.5L6 8L8.8 10.4L13.5 4.8"
-                  stroke={theme.primary}
-                  strokeWidth={1.8}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <Path
-                  d="M10.8 4.8H13.5V7.5"
-                  stroke={theme.primary}
-                  strokeWidth={1.8}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
-            </View>
-            <Text style={styles.quickArrow}>↗</Text>
-          </View>
-          <Text
-            style={styles.toolTileTitle}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.82}
-          >
-            {isZh ? 'AI 周报' : 'Weekly Review'}
-          </Text>
-          <Text style={styles.toolTileSubtitle} numberOfLines={1}>
-            {isZh ? '周期趋势与恢复建议' : 'Weekly trends & recovery'}
-          </Text>
-        </GeminiGlassCard>
-      </Pressable>
+  const quickAccessItems: Array<{
+    key: string;
+    testID: string;
+    icon: 'achievements' | 'review' | 'recovery';
+    title: string;
+    subtitle: string;
+    href: Href;
+  }> = [
+    {
+      key: 'achievements',
+      testID: 'home-quick-achievements',
+      icon: 'achievements',
+      title: isZh ? '力量里程碑' : 'Milestones',
+      subtitle: isZh ? '实测勋章与下阶段目标' : 'Strength badges & next targets',
+      href: '/achievements' as Href,
+    },
+    {
+      key: 'review',
+      testID: 'home-quick-review',
+      icon: 'review',
+      title: isZh ? 'AI 周报' : 'Weekly Review',
+      subtitle: isZh ? '周期趋势与恢复建议' : 'Weekly trends & recovery',
+      href: '/review' as Href,
+    },
+    {
+      key: 'recovery',
+      testID: 'home-quick-recovery',
+      icon: 'recovery',
+      title: isZh ? '本地备份' : 'Local Backups',
+      subtitle: isZh ? '本地快照备份与安全回滚' : 'Safety snapshots & data restore',
+      href: '/recovery?from=home' as Href,
+    },
+  ];
 
-      <Pressable
-        onPress={() => {
-          triggerHapticSelection();
-          router.push('/recovery?from=home' as Href);
-        }}
-        style={({ pressed }) => [styles.quickPressWrap, pressed && styles.pressed]}
-        accessibilityRole="button"
-        accessibilityLabel={isZh ? '本地备份恢复' : 'Local Backups'}
-      >
-        <GeminiGlassCard
-          padding={spacing.sm + 4}
-          style={styles.quickCardFlex}
-          contentStyle={styles.toolTileInner}
-        >
-          <View style={styles.quickHeaderRow}>
-            <View style={[styles.toolIconBadge, { backgroundColor: theme.surfaceMuted }]}>
-              <View style={[styles.recoveryPulseDot, { backgroundColor: theme.success }]} />
-            </View>
-            <Text style={styles.quickArrow}>↗</Text>
-          </View>
-          <Text
-            style={styles.toolTileTitle}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.82}
-          >
-            {isZh ? '本地备份恢复' : 'Local Backups'}
-          </Text>
-          <Text style={styles.toolTileSubtitle} numberOfLines={1}>
-            {isZh ? '恢复前自动留底' : 'Auto safety snapshots'}
-          </Text>
-        </GeminiGlassCard>
-      </Pressable>
+  const unifiedToolsNode = (
+    <View style={styles.quickSection}>
+      <SectionHeader title={isZh ? '快捷入口' : 'Quick Access'} />
+      <Card padding={0} variant="default" radius="lg" style={styles.quickListCard}>
+        {quickAccessItems.map((item, idx) => (
+          <React.Fragment key={item.key}>
+            {idx > 0 ? <View style={styles.quickRowDivider} /> : null}
+            <Pressable
+              onPress={() => {
+                triggerHapticSelection();
+                router.push(item.href);
+              }}
+              style={({ pressed }) => [styles.quickRow, pressed && styles.quickRowPressed]}
+              accessibilityRole="button"
+              accessibilityLabel={item.title}
+              testID={item.testID}
+            >
+              <NavIcon name={item.icon} color={theme.textSecondary} size={20} strokeWidth={1.75} />
+              <View style={styles.quickRowCopy}>
+                <Text style={styles.toolTileTitle} numberOfLines={1}>
+                  {item.title}
+                </Text>
+                <Text style={styles.toolTileSubtitle} numberOfLines={1}>
+                  {item.subtitle}
+                </Text>
+              </View>
+              <ChevronRightIcon color={theme.textTertiary} size={18} />
+            </Pressable>
+          </React.Fragment>
+        ))}
+      </Card>
     </View>
   );
 
   const big3StrengthCardNode = (
-    <GeminiGlassCard padding={18} style={styles.sectionBlock} contentStyle={styles.strengthContent}>
-      <View style={styles.strengthHeaderRow}>
-        <View style={styles.strengthHeaderLeft}>
-          <Text style={styles.strengthLabel} numberOfLines={1}>
-            {isZh
-              ? `${LIFT_NAMES[selectedLift].zh}预估 1RM`
-              : `${LIFT_NAMES[selectedLift].en} Est. 1RM`}
-          </Text>
-          <View style={styles.strengthValueRow}>
-            <Text
-              style={[
-                styles.strengthHeroValue,
-                baseWeight == null && styles.strengthHeroValueEmpty,
-                { color: baseWeight == null ? theme.textSecondary : theme.textPrimary },
-              ]}
-              numberOfLines={1}
-            >
-              {baseWeight == null
-                ? isZh
-                  ? '未设定 1RM'
-                  : '1RM Not Set'
-                : `${formatKg(baseWeight)} kg`}
-            </Text>
-
-            {trendDelta != null ? (
-              <View
-                style={[
-                  styles.trendPill,
-                  trendDelta > 0
-                    ? { backgroundColor: theme.successSoft }
-                    : { backgroundColor: theme.surfaceMuted },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.trendText,
-                    { color: trendDelta > 0 ? theme.success : theme.textSecondary },
-                  ]}
-                >
-                  {`${trendDelta > 0 ? '+' : ''}${trendDelta.toFixed(1)} kg`}
-                </Text>
-              </View>
-            ) : baseWeight != null ? (
-              <View
-                style={[
-                  styles.trendPill,
-                  { backgroundColor: theme.primarySoft },
-                ]}
-              >
-                <Text style={[styles.trendText, { color: theme.primary }]}>
-                  {isZh ? '当前基准' : 'Baseline'}
-                </Text>
-              </View>
-            ) : (
-              <View
-                style={[
-                  styles.trendPill,
-                  { backgroundColor: theme.surfaceMuted },
-                ]}
-              >
-                <Text style={[styles.trendText, { color: theme.textSecondary }]}>
-                  {isZh ? '试算示例' : 'Preview'}
-                </Text>
-              </View>
-            )}
-          </View>
-        </View>
-
-        {sbdTotal != null ? (
-          <View style={styles.sbdTotalPill}>
-            <Text style={styles.sbdTotalText} numberOfLines={1}>
-              {isZh ? '总计 ' : 'Total '}
-              <Text style={styles.sbdTotalValue}>{`${formatKg(sbdTotal)} kg`}</Text>
-            </Text>
-          </View>
-        ) : (
-          <Pressable
-            onPress={() => router.push('/(tabs)/settings' as Href)}
-            style={({ pressed }) => [styles.configureMaxPill, pressed && styles.pressed]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.configureMaxText}>
-              {isZh ? '录入 1RM ›' : 'Set 1RM ›'}
-            </Text>
-          </Pressable>
-        )}
-      </View>
-
-      {strengthScore ? (
-        <View style={styles.strengthScoreStrip}>
-          <View style={styles.scoreBadge}>
-            <Text style={styles.scoreBadgeLabel}>DOTS</Text>
-            <Text style={styles.scoreBadgeValue}>{strengthScore.dots.toFixed(1)}</Text>
-          </View>
-          <View style={styles.scoreBadge}>
-            <Text style={styles.scoreBadgeLabel}>IPF GL</Text>
-            <Text style={styles.scoreBadgeValue}>{strengthScore.ipfGl.toFixed(1)}</Text>
-          </View>
-          <View style={styles.scoreBadge}>
-            <Text style={styles.scoreBadgeLabel}>{isZh ? '体重比' : 'Rel'}</Text>
-            <Text style={styles.scoreBadgeValue}>{`${strengthScore.relativeRatio.toFixed(2)}×`}</Text>
-          </View>
-          <Pressable
-            onPress={handleToggleAthleteSex}
-            style={({ pressed }) => [styles.sexTogglePill, pressed && styles.pressed]}
-            accessibilityRole="button"
-            accessibilityLabel={isZh ? '切换 DOTS/IPF 性别公式' : 'Toggle DOTS/IPF sex formula'}
-          >
-            <Text style={styles.sexToggleText}>
-              {athleteSex === 'male' ? (isZh ? '男' : 'M') : (isZh ? '女' : 'F')}
-            </Text>
-            <Svg width={11} height={11} viewBox="0 0 16 16" fill="none">
-              {athleteSex === 'male' ? (
-                <>
-                  <Circle cx={6.6} cy={9.4} r={3.8} stroke={theme.primary} strokeWidth={1.85} />
-                  <Path
-                    d="M9.4 6.6L13.5 2.5M10.2 2.5H13.5V5.8"
-                    stroke={theme.primary}
-                    strokeWidth={1.85}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </>
-              ) : (
-                <>
-                  <Circle cx={8} cy={6.2} r={3.8} stroke={theme.primary} strokeWidth={1.85} />
-                  <Path
-                    d="M8 10V14.5M5.8 12.6H10.2"
-                    stroke={theme.primary}
-                    strokeWidth={1.85}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </>
-              )}
-            </Svg>
-          </Pressable>
-        </View>
-      ) : null}
-
-      {/* Interactive Bezier 1RM trend LineChart or borderless tonal placeholder */}
-      {selectedTrendChartData.length === 0 ? (
-        <View style={styles.trendEmptyBox}>
-          <View style={styles.trendEmptyHeader}>
-            <Text style={styles.trendEmptyTitle} numberOfLines={1}>
-              {isZh
-                ? `${LIFT_NAMES[selectedLift].zh} 1RM 走势`
-                : `${LIFT_NAMES[selectedLift].en} 1RM Trend`}
-            </Text>
-            <View style={styles.noDataBadge}>
-              <Text style={styles.noDataBadgeText} numberOfLines={1}>
-                {t('chart.noData')}
-              </Text>
-            </View>
-          </View>
-          <Text style={styles.trendEmptyMessage}>
-            {isZh
-              ? '完成含主项 RPE 的训练组后，自动绘制 1RM 走势曲线。'
-              : 'Log main-lift sets with RPE to plot your 1RM trend.'}
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.sparklineWrap}>
-          <LineChart
-            title={
-              isZh
-                ? `${LIFT_NAMES[selectedLift].zh} 1RM 走势`
-                : `${LIFT_NAMES[selectedLift].en} 1RM Trend`
-            }
-            data={selectedTrendChartData}
-            color={selectedLiftColor}
-            height={128}
-            unit="kg"
-          />
-        </View>
-      )}
-
-      {/* Sliding full-pill SegmentedSlider for Squat / Bench / Deadlift */}
-      <SegmentedSlider
-        options={liftSegmentOptions}
-        value={selectedLift}
-        onChange={handleSelectLift}
-        testID="big3-lift-slider"
-      />
-
-      {/* Recessed Plate Well + quick +/-2.5kg controls */}
-      <View style={styles.plateSection}>
-        <BarbellPlateVisualizer
-          variant="well"
-          weightKg={previewWeight}
-          title={isZh ? '实时 IPF 杠铃配片' : 'Live IPF Plate Load'}
-          subtitle={offsetSubtitle}
-          accentColor={selectedLiftColor}
-          compact
-          isZh={isZh}
-        />
-
-        <View style={styles.offsetRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={isZh ? '减少 2.5 kg' : 'Decrease by 2.5 kg'}
-            onPress={() => handleAdjustWeightOffset(-2.5)}
-            style={({ pressed }) => [styles.offsetButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.offsetText}>-2.5 kg</Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: resetOffsetDisabled }}
-            accessibilityLabel={isZh ? '重置重量偏移' : 'Reset weight offset'}
-            disabled={resetOffsetDisabled}
-            onPress={handleResetWeightOffset}
-            style={({ pressed }) => [
-              styles.offsetButton,
-              resetOffsetDisabled ? styles.offsetButtonDisabled : styles.offsetButtonPrimary,
-              pressed && !resetOffsetDisabled && styles.pressed,
-            ]}
-          >
-            <Text
-              style={[
-                styles.offsetText,
-                { color: resetOffsetDisabled ? theme.disabledText : theme.primary },
-              ]}
-            >
-              {isZh ? '重置' : 'Reset'}
-            </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={isZh ? '增加 2.5 kg' : 'Increase by 2.5 kg'}
-            onPress={() => handleAdjustWeightOffset(2.5)}
-            style={({ pressed }) => [styles.offsetButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.offsetText}>+2.5 kg</Text>
-          </Pressable>
-        </View>
-      </View>
-    </GeminiGlassCard>
+    <Big3StrengthCard
+      liftValues={liftValues}
+      liftTrends={liftTrends}
+      latestBodyweightKg={latestBodyweight?.bodyweight ?? null}
+      sbdTotal={sbdTotal}
+      isZh={isZh}
+      noDataLabel={t('chart.noData')}
+      onConfigureMax={handleConfigureMax}
+      style={styles.sectionBlock}
+    />
   );
 
   const recentWorkoutNode = (
     <>
       <SectionHeader title={t('home.recentWorkout')} subtitle={t('home.latestCompletedSession')} />
-      <Card style={styles.card} variant="glass">
-        {lastWorkout ? (
-          <View style={styles.summaryGrid}>
-            <View style={styles.summaryItem}>
-              <Text style={styles.summaryLabel} numberOfLines={1}>
-                {t('common.date')}
-              </Text>
-              <Text
-                style={styles.summaryValue}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.78}
-              >
-                {formatCompactDate(lastWorkout.date)}
-              </Text>
+      {lastWorkout ? (
+        <Pressable
+          onPress={() => {
+            triggerHapticSelection();
+            router.push(`/workout/${lastWorkout.id}` as Href);
+          }}
+          style={({ pressed }) => [pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={
+            isZh
+              ? `查看最近训练详情（${formatCompactDate(lastWorkout.date, activeLanguage)}）`
+              : `View recent workout details (${formatCompactDate(lastWorkout.date, activeLanguage)})`
+          }
+          testID="home-recent-workout-card"
+        >
+          <Card style={styles.card} variant="default" radius="lg" padding={spacing.lg}>
+            <View style={styles.recentWorkoutRow}>
+              <View style={styles.summaryGrid}>
+                <View style={styles.summaryItem}>
+                  <Text style={styles.summaryLabel} numberOfLines={1}>
+                    {t('common.date')}
+                  </Text>
+                  <Text
+                    style={styles.summaryValue}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                  >
+                    {formatCompactDate(lastWorkout.date, activeLanguage)}
+                  </Text>
+                </View>
+                <View style={styles.summaryItem}>
+                  <Text style={styles.summaryLabel} numberOfLines={1}>
+                    {t('common.duration')}
+                  </Text>
+                  <Text
+                    style={styles.summaryValue}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                  >
+                    {formatDuration(lastWorkout.durationSeconds)}
+                  </Text>
+                </View>
+                <View style={styles.summaryItem}>
+                  <Text style={styles.summaryLabel} numberOfLines={1}>
+                    {t('common.volume')}
+                  </Text>
+                  <Text
+                    style={styles.summaryValue}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                  >
+                    {formatVolume(lastWorkout.totalVolume)}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.recentWorkoutChevron} testID="home-recent-workout-chevron">
+                <ChevronRightIcon color={theme.textTertiary} size={20} />
+              </View>
             </View>
-            <View style={styles.summaryItem}>
-              <Text style={styles.summaryLabel} numberOfLines={1}>
-                {t('common.duration')}
-              </Text>
-              <Text
-                style={styles.summaryValue}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.78}
-              >
-                {formatDuration(lastWorkout.durationSeconds)}
-              </Text>
-            </View>
-            <View style={styles.summaryItem}>
-              <Text style={styles.summaryLabel} numberOfLines={1}>
-                {t('common.volume')}
-              </Text>
-              <Text
-                style={styles.summaryValue}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.78}
-              >
-                {formatVolume(lastWorkout.totalVolume)}
-              </Text>
-            </View>
-          </View>
-        ) : (
+          </Card>
+        </Pressable>
+      ) : (
+        <Card style={styles.card} variant="default" radius="lg" padding={spacing.lg}>
           <Text style={styles.emptyText}>{t('common.noWorkouts')}</Text>
-        )}
-      </Card>
+        </Card>
+      )}
     </>
   );
 
@@ -1777,7 +1402,7 @@ export function HomeDashboard() {
               {
                 paddingHorizontal: isDesktop ? spacing.xxl : isTablet ? spacing.xl : spacing.lg,
                 paddingBottom:
-                  (isDesktop ? spacing.xxxl : spacing.dockBottomInset + 28) + insets.bottom,
+                  (isDesktop ? spacing.xxxl : spacing.dockBottomInset + spacing.xl) + insets.bottom,
               },
               isWideLayout && styles.desktopContent,
             ]}
@@ -1848,7 +1473,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     content: {
       paddingHorizontal: spacing.lg,
-      paddingBottom: spacing.dockBottomInset + 28,
+      paddingBottom: spacing.dockBottomInset + spacing.xl,
       gap: spacing.md,
     },
     desktopContent: {
@@ -1889,8 +1514,6 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: spacing.sm,
-      paddingHorizontal: 2,
-      marginBottom: -4,
     },
     eyebrow: {
       ...typography.footnote,
@@ -1902,32 +1525,36 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     offlineInline: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      gap: spacing.xs,
     },
     topMetaRight: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: spacing.sm,
       flexShrink: 0,
     },
     settingsIconBtn: {
-      width: 34,
-      height: 34,
+      width: 44,
+      height: 44,
       borderRadius: radius.full,
-      backgroundColor: theme.surface,
+      backgroundColor: isDark ? theme.surfaceRaised : theme.surface,
       borderWidth: 1,
-      borderColor: theme.borderLight,
+      borderColor: isDark ? theme.border : theme.borderLight,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: theme.shadow,
-      shadowOffset: { width: 0, height: 3 },
-      shadowOpacity: 1,
-      shadowRadius: 8,
-      elevation: 1,
+      ...(isDark
+        ? {}
+        : {
+            shadowColor: theme.shadow,
+            shadowOffset: { width: 0, height: 2 },
+            shadowOpacity: 1,
+            shadowRadius: 6,
+            elevation: 1,
+          }),
     },
     offlineDot: {
-      width: 7,
-      height: 7,
+      width: 8,
+      height: 8,
       borderRadius: radius.full,
       backgroundColor: theme.success,
     },
@@ -1939,11 +1566,11 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     vbtSpotlightRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 12,
+      gap: spacing.md,
     },
     vbtIconTile: {
-      width: 38,
-      height: 38,
+      width: 40,
+      height: 40,
       borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       alignItems: 'center',
@@ -1953,12 +1580,12 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     vbtCopy: {
       flex: 1,
       minWidth: 0,
-      gap: 2,
+      gap: spacing.xs,
     },
     vbtTitleRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      gap: spacing.sm,
     },
     vbtTitle: {
       ...typography.subhead,
@@ -1971,8 +1598,8 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       backgroundColor: theme.primarySoft,
       borderWidth: 1,
       borderColor: theme.primaryBorder,
-      paddingHorizontal: 6,
-      paddingVertical: 1,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 2,
       flexShrink: 0,
     },
     vbtBadgeText: {
@@ -1987,12 +1614,13 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       color: theme.textSecondary,
       fontWeight: '400',
       fontVariant: ['tabular-nums'],
+      ...(Platform.OS === 'web' ? ({ textWrap: 'pretty' } as Record<string, unknown>) : {}),
     },
     vbtCtaPill: {
       borderRadius: radius.sm,
       backgroundColor: theme.primary,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
@@ -2003,18 +1631,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       fontWeight: '600',
     },
     todayHeroCard: {
-      borderRadius: radius.xl,
-      backgroundColor: theme.surface,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
-      paddingHorizontal: spacing.md + 2,
-      paddingVertical: spacing.md + 2,
-      gap: 12,
-      shadowColor: theme.shadow,
-      shadowOffset: { width: 0, height: 10 },
-      shadowOpacity: 1,
-      shadowRadius: 24,
-      elevation: 2,
+      gap: spacing.md,
     },
     heroCardMetaRow: {
       flexDirection: 'row',
@@ -2025,32 +1642,37 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     phaseRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 8,
+      gap: spacing.sm,
       flexShrink: 1,
       minWidth: 0,
+    },
+    weekDayPillTouch: {
+      minHeight: 44,
+      justifyContent: 'center',
     },
     weekDayPill: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: 10,
-      paddingVertical: 3.5,
+      gap: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
       borderRadius: radius.xs,
       backgroundColor: theme.primarySoft,
       borderWidth: 1,
       borderColor: theme.primaryBorder,
     },
     liveDot: {
-      width: 7,
-      height: 7,
+      width: 8,
+      height: 8,
       borderRadius: radius.full,
-      backgroundColor: theme.accent,
+      backgroundColor: theme.primary,
     },
     weekDayPillText: {
       ...typography.caption,
       color: theme.primary,
       fontWeight: '500',
       letterSpacing: 0.2,
+      fontVariant: ['tabular-nums'],
     },
     phaseText: {
       ...typography.footnote,
@@ -2058,8 +1680,9 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       fontWeight: '400',
     },
     planActionLink: {
-      paddingVertical: 4,
-      paddingHorizontal: 2,
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: spacing.xs,
       flexShrink: 0,
     },
     planActionLinkText: {
@@ -2083,23 +1706,26 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       fontWeight: '400',
       color: theme.textSecondary,
       lineHeight: 20,
-      marginTop: -4,
+      marginTop: -spacing.xs,
+      fontVariant: ['tabular-nums'],
+      ...(Platform.OS === 'web' ? ({ textWrap: 'pretty' } as Record<string, unknown>) : {}),
     },
     heroStatsStrip: {
       flexDirection: 'row',
       alignItems: 'center',
-      paddingVertical: 4,
+      paddingVertical: spacing.xs,
     },
     heroStatCell: {
       flex: 1,
+      minHeight: 44,
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 2,
+      gap: spacing.xs,
       minWidth: 0,
     },
     heroStatDivider: {
       width: StyleSheet.hairlineWidth,
-      height: 26,
+      height: 24,
       backgroundColor: theme.borderLight,
     },
     heroStatLabel: {
@@ -2119,18 +1745,19 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: spacing.sm,
-      borderRadius: radius.md,
+      minHeight: 44,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.borderLight,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm + 2,
+      paddingVertical: spacing.md,
     },
     heroActionRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 8,
-      marginTop: 2,
+      gap: spacing.sm,
+      marginTop: spacing.xs,
     },
     slideActionFlex: {
       flex: 1,
@@ -2139,7 +1766,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       height: 54,
       minHeight: 54,
       paddingVertical: 0,
-      paddingHorizontal: 16,
+      paddingHorizontal: spacing.lg,
       borderRadius: radius.md,
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
@@ -2149,7 +1776,6 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     restPillText: {
       ...typography.subhead,
-      fontSize: 14,
       color: theme.textSecondary,
       fontWeight: '500',
     },
@@ -2159,7 +1785,6 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
     },
     discardPillText: {
       ...typography.subhead,
-      fontSize: 14,
       color: theme.danger,
       fontWeight: '500',
     },
@@ -2170,7 +1795,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       gap: spacing.sm,
     },
     syncBannerCopy: {
-      gap: 2,
+      gap: spacing.xs,
     },
     syncBannerTitle: {
       ...typography.subhead,
@@ -2188,218 +1813,6 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       gap: spacing.sm,
       justifyContent: 'flex-end',
     },
-    strengthContent: {
-      gap: spacing.sm + 2,
-    },
-    strengthHeaderRow: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
-    },
-    strengthHeaderLeft: {
-      flex: 1,
-      minWidth: 0,
-    },
-    strengthLabel: {
-      ...typography.caption,
-      color: theme.textSecondary,
-      fontWeight: '500',
-      letterSpacing: 0.2,
-    },
-    strengthValueRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      flexWrap: 'wrap',
-      gap: 8,
-      marginTop: 2,
-    },
-    strengthHeroValue: {
-      fontSize: 30,
-      lineHeight: 36,
-      fontWeight: '700',
-      letterSpacing: -0.8,
-      fontVariant: ['tabular-nums'],
-    },
-    strengthHeroValueEmpty: {
-      fontSize: 18,
-      lineHeight: 24,
-      fontWeight: '600',
-      letterSpacing: -0.2,
-    },
-    trendPill: {
-      borderRadius: radius.xs,
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-    },
-    trendText: {
-      fontSize: 12,
-      fontWeight: '500',
-      fontVariant: ['tabular-nums'],
-    },
-    sbdTotalPill: {
-      alignSelf: 'flex-start',
-      borderRadius: radius.sm,
-      backgroundColor: theme.surfaceMuted,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-    },
-    sbdTotalText: {
-      fontSize: 12,
-      color: theme.textSecondary,
-      fontWeight: '400',
-      fontVariant: ['tabular-nums'],
-    },
-    sbdTotalValue: {
-      color: theme.textPrimary,
-      fontWeight: '600',
-    },
-    strengthScoreStrip: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      alignItems: 'center',
-      gap: 6,
-      marginTop: -2,
-    },
-    scoreBadge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 5,
-      borderRadius: radius.sm,
-      backgroundColor: theme.surfaceMuted,
-      paddingHorizontal: 9,
-      paddingVertical: 4,
-    },
-    scoreBadgeLabel: {
-      fontSize: 11,
-      fontWeight: '500',
-      color: theme.textTertiary,
-    },
-    scoreBadgeValue: {
-      fontSize: 12,
-      fontWeight: '700',
-      color: theme.textPrimary,
-      fontVariant: ['tabular-nums'],
-    },
-    sexTogglePill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 3,
-      borderRadius: radius.sm,
-      backgroundColor: theme.primarySoft,
-      borderWidth: 1,
-      borderColor: theme.primaryBorder,
-      paddingHorizontal: 9,
-      paddingVertical: 4,
-    },
-    sexToggleText: {
-      fontSize: 11,
-      lineHeight: 14,
-      fontWeight: '500',
-      color: theme.primary,
-    },
-    configureMaxPill: {
-      alignSelf: 'flex-start',
-      borderRadius: radius.sm,
-      backgroundColor: theme.primarySoft,
-      borderWidth: 1,
-      borderColor: theme.primaryBorder,
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-    },
-    configureMaxText: {
-      fontSize: 12,
-      color: theme.primary,
-      fontWeight: '600',
-    },
-    sparklineWrap: {
-      marginBottom: -spacing.xs,
-    },
-    trendEmptyBox: {
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: radius.md,
-      padding: spacing.md,
-      gap: spacing.xs,
-    },
-    trendEmptyHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
-    },
-    trendEmptyTitle: {
-      ...typography.subhead,
-      fontWeight: '600',
-      color: theme.textPrimary,
-      flex: 1,
-      minWidth: 0,
-    },
-    noDataBadge: {
-      borderRadius: radius.xs,
-      backgroundColor: theme.surface,
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-      flexShrink: 0,
-    },
-    noDataBadgeText: {
-      ...typography.caption,
-      fontWeight: '500',
-      color: theme.textSecondary,
-    },
-    trendEmptyMessage: {
-      ...typography.footnote,
-      fontWeight: '400',
-      color: theme.textSecondary,
-      lineHeight: 18,
-    },
-    plateSection: {
-      gap: spacing.xs + 2,
-    },
-    offsetRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs + 2,
-    },
-    offsetButton: {
-      flex: 1,
-      minHeight: 36,
-      borderRadius: radius.sm,
-      borderWidth: 1,
-      borderColor: theme.borderLight,
-      backgroundColor: theme.surfaceMuted,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 8,
-    },
-    offsetButtonPrimary: {
-      backgroundColor: theme.primarySoft,
-      borderColor: theme.primaryBorder,
-    },
-    offsetButtonDisabled: {
-      backgroundColor: theme.disabledBg,
-      borderColor: theme.disabledBorder,
-      opacity: 0.78,
-    },
-    offsetText: {
-      fontSize: 12,
-      fontWeight: '500',
-      color: theme.textPrimary,
-      fontVariant: ['tabular-nums'],
-    },
-    setupPromptBanner: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
-      minHeight: 48,
-      borderRadius: radius.md,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm + 2,
-      backgroundColor: theme.surface,
-      borderWidth: 1,
-      borderColor: theme.primaryBorder,
-    },
     setupPromptText: {
       ...typography.footnote,
       color: theme.textPrimary,
@@ -2411,49 +1824,35 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       color: theme.primary,
       fontWeight: '600',
     },
-    quickGrid: {
-      flexDirection: 'row',
-      gap: spacing.sm,
+    quickSection: {
+      gap: spacing.xs,
     },
-    quickPressWrap: {
+    quickListCard: {
+      overflow: 'hidden',
+    },
+    quickRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: 56,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+      gap: spacing.md,
+    },
+    quickRowPressed: {
+      backgroundColor: theme.surfacePressed,
+    },
+    quickRowDivider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: theme.divider,
+      marginLeft: spacing.lg + 20 + spacing.md,
+    },
+    quickRowCopy: {
       flex: 1,
       minWidth: 0,
-    },
-    quickCardFlex: {
-      flex: 1,
     },
     pressed: {
       opacity: 0.85,
       transform: [{ scale: 0.99 }],
-    },
-    quickCardInner: {
-      gap: spacing.xs + 2,
-    },
-    quickHeaderRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginBottom: 2,
-    },
-    toolTileInner: {
-      gap: 4,
-    },
-    toolIconBadge: {
-      width: 30,
-      height: 30,
-      borderRadius: radius.sm,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    recoveryPulseDot: {
-      width: 10,
-      height: 10,
-      borderRadius: radius.full,
-    },
-    quickArrow: {
-      fontSize: 14,
-      fontWeight: '500',
-      color: theme.textTertiary,
     },
     toolTileTitle: {
       ...typography.subhead,
@@ -2474,7 +1873,18 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       fontWeight: '400',
       color: theme.textSecondary,
     },
+    recentWorkoutRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    recentWorkoutChevron: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
     summaryGrid: {
+      flex: 1,
       flexDirection: 'row',
       gap: spacing.sm,
       minWidth: 0,
@@ -2484,8 +1894,8 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>, isDark: boolean)
       minWidth: 0,
       backgroundColor: theme.surfaceMuted,
       borderRadius: radius.sm,
-      paddingHorizontal: 10,
-      paddingVertical: 12,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.md,
     },
     summaryLabel: {
       ...typography.caption,

@@ -337,18 +337,11 @@ export function ExerciseCard({
               {primaryName}
             </Text>
 
-            {(showSecondary || headerAction) && (
-              <View style={styles.nameRow}>
-                {showSecondary ? (
-                  <Text style={styles.nameSecondary} numberOfLines={1}>
-                    {secondaryName}
-                  </Text>
-                ) : (
-                  <View style={styles.nameSpacer} />
-                )}
-                {headerAction ? <View style={styles.headerAction}>{headerAction}</View> : null}
-              </View>
-            )}
+            {showSecondary ? (
+              <Text style={styles.nameSecondary} numberOfLines={1}>
+                {secondaryName}
+              </Text>
+            ) : null}
 
             {plannedSummary ? <Text style={[styles.plan, planToneStyle]}>{plannedSummary}</Text> : null}
           </View>
@@ -395,6 +388,12 @@ export function ExerciseCard({
           ) : null}
         </View>
       </View>
+
+      {headerAction ? (
+        <View style={styles.headerActionBar} testID="exercise-card-action-bar">
+          {headerAction}
+        </View>
+      ) : null}
 
       <AnimatedAccordion
         expanded={isExpanded}
@@ -615,18 +614,15 @@ const createStyles = (theme: Theme, isDark: boolean) =>
     nameSecondary: {
       ...typography.footnote,
       color: theme.textSecondary,
-      marginTop: 1,
-      flexShrink: 1,
+      marginTop: 2,
     },
-    nameRow: {
+    headerActionBar: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
-      justifyContent: 'space-between',
-      marginTop: 1,
       gap: spacing.sm,
+      marginTop: spacing.sm,
     },
-    nameSpacer: { flex: 1 },
-    headerAction: { flexShrink: 0 },
     plan: {
       ...typography.caption,
       marginTop: 3,

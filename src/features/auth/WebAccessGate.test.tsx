@@ -413,4 +413,34 @@ describe('WebAccessGate (Cloudflare Access)', () => {
       userId: 'swr-user-503',
     });
   });
+
+  it('renders an SSR-identical neutral hydrating shell during first render before effects run', () => {
+    // Spy on React.useEffect to inspect the pre-effect hydration render tree directly
+    const useEffectSpy = jest.spyOn(require('react'), 'useEffect').mockImplementation(() => {});
+    try {
+      storageMock.setItem(
+        'ironbase:cached-access-session:v1',
+        JSON.stringify({
+          userId: 'hydration-user',
+          email: 'hydrate@example.com',
+          role: 'owner',
+          verifiedAt: Date.now(),
+        }),
+      );
+
+      const withCache = render(
+        <WebAccessGate>
+          <Text>Unlocked application</Text>
+        </WebAccessGate>,
+      );
+
+      // Before effects run (SSR & hydration pass), renders ONLY the neutral shell — no auth/locale/theme divergence
+      expect(withCache.getByTestId('web-access-hydrating-shell')).toBeTruthy();
+      expect(withCache.queryByText('Unlocked application')).toBeNull();
+      expect(withCache.queryByText('IronBase')).toBeNull();
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    } finally {
+      useEffectSpy.mockRestore();
+    }
+  });
 });

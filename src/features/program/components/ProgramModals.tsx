@@ -8,8 +8,9 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useTranslation } from 'react-i18next';
 
-import { AnimatedSheet, Button, Card, NumberField, SafeAreaView, SectionHeader, TextField } from '@/src/components/ui';
+import { AnimatedSheet, Button, Card, NumberField, SafeAreaView, SectionHeader, SheetHeader, TextField } from '@/src/components/ui';
 import type { Program, ProgramDay } from '@/src/domain/types';
 import type { PlanGenerationResponse } from '@/src/services/aiService';
 import { matchBlacklistedExercise } from '@/src/services/athleteCoachContextService';
@@ -38,18 +39,19 @@ import {
 
 type TranslateFn = (key: string, options?: Record<string, unknown>) => string;
 
-const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'] as const;
+const WEEKDAY_LABELS_ZH = ['一', '二', '三', '四', '五', '六', '日'] as const;
+const WEEKDAY_LABELS_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 
 function normalizeWeekdays(days: number[]): number[] {
   const unique = Array.from(new Set(days)).filter(
-    (d) => Number.isInteger(d) && d >= 0 && d < WEEKDAY_LABELS.length,
+    (d) => Number.isInteger(d) && d >= 0 && d < WEEKDAY_LABELS_ZH.length,
   );
   return unique.sort((a, b) => a - b);
 }
 
 function toggleWeekday(prev: number[], dayIndex: number): number[] {
   if (prev.includes(dayIndex)) {
-    // 至少保留 1 个训练日：最后一个已选星期不允许取消勾选
+    // Keep at least 1 training day selected
     if (prev.length <= 1) {
       return prev;
     }
@@ -58,13 +60,15 @@ function toggleWeekday(prev: number[], dayIndex: number): number[] {
   return normalizeWeekdays([...prev, dayIndex]);
 }
 
-function formatWeekdaySchedule(days: number[]): string {
+function formatWeekdaySchedule(days: number[], isZh: boolean): string {
   const sorted = normalizeWeekdays(days);
   if (sorted.length === 0) {
-    return '未选择训练日';
+    return isZh ? '未选择训练日' : 'No training days selected';
   }
-  const labels = sorted.map((d) => WEEKDAY_LABELS[d]).join('、');
-  return `每周${labels}（每周 ${sorted.length} 天）`;
+  const labels = sorted.map((d) => (isZh ? WEEKDAY_LABELS_ZH[d] : WEEKDAY_LABELS_EN[d]));
+  return isZh
+    ? `每周${labels.join('、')}（每周 ${sorted.length} 天）`
+    : `${labels.join(', ')} (${sorted.length} days/week)`;
 }
 
 function scanPlanForBlacklistedExercises(plan: PlanGenerationResponse | null): {
@@ -124,41 +128,6 @@ function scanPlanForBlacklistedExercises(plan: PlanGenerationResponse | null): {
   return { matchedNames, alternatives };
 }
 
-function ModalHeaderBar({
-  kicker,
-  title,
-  cancelLabel,
-  onClose,
-  styles,
-}: {
-  kicker: string;
-  title: string;
-  cancelLabel: string;
-  onClose: () => void;
-  styles: ReturnType<typeof createStyles>;
-}) {
-  return (
-    <View style={styles.headerBar}>
-      <View style={styles.headerCopy}>
-        <Text style={styles.modalKicker} numberOfLines={1}>
-          {kicker}
-        </Text>
-        <Text style={styles.modalTitle} numberOfLines={1}>
-          {title}
-        </Text>
-      </View>
-      <Pressable
-        onPress={onClose}
-        style={styles.cancelButton}
-        accessibilityRole="button"
-        accessibilityLabel={cancelLabel}
-      >
-        <Text style={styles.cancelText}>{cancelLabel}</Text>
-      </Pressable>
-    </View>
-  );
-}
-
 export interface AIProgramGeneratorModalProps {
   visible: boolean;
   onClose: () => void;
@@ -209,9 +178,11 @@ export interface AIProgramGeneratorModalProps {
 }
 
 export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
+  const { i18n } = useTranslation();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { t } = props;
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
 
   const previewPlan = useMemo(
     () => (props.generatedPlan ? parsedPlanToImportedPlan(props.generatedPlan) : null),
@@ -226,23 +197,27 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
   return (
     <AnimatedSheet visible={props.visible} onClose={props.onClose}>
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-        <ModalHeaderBar
+        <SheetHeader
           kicker={t('program.aiProgramGenerator')}
           title={
             isPreviewMode
-              ? t('programOpts.generatedPreviewTitle', { defaultValue: '生成计划预览' })
+              ? t('programOpts.generatedPreviewTitle', {
+                  defaultValue: isZh ? '生成计划预览' : 'Generated Plan Preview',
+                })
               : t('programOpts.configureCycle')
           }
-          cancelLabel={t('common.cancel')}
+          closeLabel={t('common.cancel')}
           onClose={props.onClose}
-          styles={styles}
+          showDivider
+          style={styles.sheetHeader}
+          testID="ai-generator-sheet-header"
         />
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           {isPreviewMode && previewPlan ? (
             <>
               <SectionHeader
                 title={previewPlan.name}
-                subtitle={`${previewPlan.weeks.length} ${t('programOpts.weeks', { defaultValue: '周' })}`}
+                subtitle={`${previewPlan.weeks.length} ${t('programOpts.weeks')}`}
               />
               {blacklistScan.matchedNames.length > 0 ? (
                 <View style={styles.blacklistBanner} testID="ai-plan-blacklist-warning">
@@ -269,7 +244,7 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                 <SelectChips label={t('program.goal')} value={props.goalType} options={goalTypeOptions} onChange={props.setGoalType} t={t} />
                 <SelectChips label={t('program.experience')} value={props.experienceLevel} options={experienceOptions} onChange={props.setExperienceLevel} t={t} />
                 <NumberField label={t('programOpts.daysPerWeek')} value={props.daysPerWeek} onChangeValue={props.setDaysPerWeek} step={1} min={2} max={6} />
-                <NumberField label={t('programOpts.sessionDuration')} value={props.sessionDuration} onChangeValue={props.setSessionDuration} step={5} min={45} max={150} unit="分钟" />
+                <NumberField label={t('programOpts.sessionDuration')} value={props.sessionDuration} onChangeValue={props.setSessionDuration} step={5} min={45} max={150} unit={t('common.min')} />
                 <NumberField label={t('programOpts.programWeeks')} value={props.durationWeeks} onChangeValue={props.setDurationWeeks} step={1} min={3} max={16} />
                 <MultiSelectChips label={t('program.weakPoints')} values={props.weakPoints} options={weakPointOptions} onChange={props.setWeakPoints} t={t} />
                 <MultiSelectChips label={t('program.availableEquipment')} values={props.availableEquipment} options={equipmentOptions} onChange={props.setAvailableEquipment} t={t} />
@@ -286,14 +261,16 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                   helperText={
                     props.unknownMaxes || props.skipBigThree
                       ? t('programOpts.percentageDisabledHint', {
-                          defaultValue: '未填 1RM 或不做三大项时，将自动按双进阶或 RPE 边练边校准重量',
+                          defaultValue: isZh
+                            ? '未填 1RM 或不做三大项时，将自动按双进阶或 RPE 边练边校准重量'
+                            : 'Without 1RM baselines or Big-3 lifts, loads calibrate via double progression or RPE.',
                         })
                       : undefined
                   }
                 />
                 <View style={styles.switchRow}>
                   <Text style={styles.switchLabel}>{t('program.includeDeloadWeek')}</Text>
-                  <Switch value={props.includeDeload} onValueChange={props.setIncludeDeload} trackColor={{ true: theme.accent }} />
+                  <Switch value={props.includeDeload} onValueChange={props.setIncludeDeload} trackColor={{ true: theme.primary }} />
                 </View>
               </Card>
 
@@ -302,31 +279,47 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                 <View style={styles.switchRow}>
                   <View style={styles.switchCopy}>
                     <Text style={styles.switchLabel}>
-                      {t('programOpts.unknownMaxes', { defaultValue: '不知道三大项 1RM（边练边自动校准）' })}
+                      {t('programOpts.unknownMaxes', {
+                        defaultValue: isZh
+                          ? '不知道三大项 1RM（边练边自动校准）'
+                          : 'Unknown 1RM (auto-calibrate as you train)',
+                      })}
                     </Text>
                     <Text style={styles.subHint}>
-                      {t('programOpts.unknownMaxesHint', { defaultValue: '免填 1RM，每个动作按实际记录与体感 RPE 自动递增重量' })}
+                      {t('programOpts.unknownMaxesHint', {
+                        defaultValue: isZh
+                          ? '免填 1RM，每个动作按实际记录与体感 RPE 自动递增重量'
+                          : 'Skip 1RM inputs; weights adapt automatically from logged sets & RPE.',
+                      })}
                     </Text>
                   </View>
                   <Switch
                     value={props.unknownMaxes}
                     onValueChange={props.setUnknownMaxes}
-                    trackColor={{ true: theme.accent }}
+                    trackColor={{ true: theme.primary }}
                   />
                 </View>
                 <View style={styles.switchRow}>
                   <View style={styles.switchCopy}>
                     <Text style={styles.switchLabel}>
-                      {t('programOpts.skipBigThree', { defaultValue: '不做杠铃三大项（仅用器械 / 哑铃 / 自重）' })}
+                      {t('programOpts.skipBigThree', {
+                        defaultValue: isZh
+                          ? '不做杠铃三大项（仅用器械 / 哑铃 / 自重）'
+                          : 'No Barbell Big-3 (Machines / Dumbbells / Bodyweight)',
+                      })}
                     </Text>
                     <Text style={styles.subHint}>
-                      {t('programOpts.skipBigThreeHint', { defaultValue: '避开深蹲、卧推、硬拉，改用哑铃、绳索与固定器械编排' })}
+                      {t('programOpts.skipBigThreeHint', {
+                        defaultValue: isZh
+                          ? '避开深蹲、卧推、硬拉，改用哑铃、绳索与固定器械编排'
+                          : 'Avoids barbell squat, bench, and deadlift in favor of machines and dumbbells.',
+                      })}
                     </Text>
                   </View>
                   <Switch
                     value={props.skipBigThree}
                     onValueChange={props.setSkipBigThree}
-                    trackColor={{ true: theme.accent }}
+                    trackColor={{ true: theme.primary }}
                   />
                 </View>
                 {!props.unknownMaxes && !props.skipBigThree ? (
@@ -345,19 +338,31 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                 <View style={styles.progressCard}>
                   <Text style={styles.progressTitle}>
                     {props.streamProgress && props.streamProgress.chars > 0
-                      ? t('programOpts.generatingWriting', { defaultValue: 'AI 教练正在编排训练周期…' })
-                      : t('programOpts.generatingConnecting', { defaultValue: '正在连接 AI 教练并分析参数…' })}
+                      ? t('programOpts.generatingWriting', {
+                          defaultValue: isZh
+                            ? 'AI 教练正在编排训练周期…'
+                            : 'AI coach is writing your cycle…',
+                        })
+                      : t('programOpts.generatingConnecting', {
+                          defaultValue: isZh
+                            ? '正在连接 AI 教练并分析参数…'
+                            : 'Connecting to AI coach and analyzing parameters…',
+                        })}
                   </Text>
                   <Text style={styles.progressStats}>
                     {props.streamProgress && props.streamProgress.chars > 0
                       ? t('programOpts.generatingStats', {
                           seconds: props.streamProgress.elapsedSec,
                           chars: props.streamProgress.chars,
-                          defaultValue: `已耗时 ${props.streamProgress.elapsedSec} 秒 · 已接收 ${props.streamProgress.chars} 字符`,
+                          defaultValue: isZh
+                            ? `已耗时 ${props.streamProgress.elapsedSec} 秒 · 已接收 ${props.streamProgress.chars} 字符`
+                            : `Elapsed ${props.streamProgress.elapsedSec}s · ${props.streamProgress.chars} chars`,
                         })
                       : t('programOpts.generatingElapsedOnly', {
                           seconds: props.streamProgress?.elapsedSec ?? 0,
-                          defaultValue: `已耗时 ${props.streamProgress?.elapsedSec ?? 0} 秒`,
+                          defaultValue: isZh
+                            ? `已耗时 ${props.streamProgress?.elapsedSec ?? 0} 秒`
+                            : `Elapsed ${props.streamProgress?.elapsedSec ?? 0}s`,
                         })}
                   </Text>
                   <Text style={styles.subHint}>{t('programOpts.generatingHint')}</Text>
@@ -375,7 +380,9 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                   <Button
                     variant="ghost"
                     size="sm"
-                    title={t('programOpts.backToForm', { defaultValue: '返回调整' })}
+                    title={t('programOpts.backToForm', {
+                      defaultValue: isZh ? '返回调整' : 'Back to Form',
+                    })}
                     onPress={() => props.onBackToForm?.()}
                     disabled={props.savingGeneratedPlan}
                     fullWidth
@@ -385,7 +392,9 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                   <Button
                     variant="ghost"
                     size="sm"
-                    title={t('programOpts.regeneratePlan', { defaultValue: '重新生成' })}
+                    title={t('programOpts.regeneratePlan', {
+                      defaultValue: isZh ? '重新生成' : 'Regenerate',
+                    })}
                     onPress={props.onGenerate}
                     disabled={props.savingGeneratedPlan || props.generating}
                     fullWidth
@@ -398,8 +407,12 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                     variant="secondary"
                     title={
                       props.savingGeneratedPlan
-                        ? t('programOpts.savingPlan', { defaultValue: '正在保存…' })
-                        : t('programOpts.saveOnly', { defaultValue: '仅保存' })
+                        ? t('programOpts.savingPlan', {
+                            defaultValue: isZh ? '正在保存…' : 'Saving…',
+                          })
+                        : t('programOpts.saveOnly', {
+                            defaultValue: isZh ? '仅保存' : 'Save Only',
+                          })
                     }
                     onPress={() => props.onSaveGenerated?.(false)}
                     disabled={props.savingGeneratedPlan}
@@ -411,8 +424,12 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                     variant="primary"
                     title={
                       props.savingGeneratedPlan
-                        ? t('programOpts.savingPlan', { defaultValue: '正在保存…' })
-                        : t('programOpts.saveAndActivate', { defaultValue: '保存并激活' })
+                        ? t('programOpts.savingPlan', {
+                            defaultValue: isZh ? '正在保存…' : 'Saving…',
+                          })
+                        : t('programOpts.saveAndActivate', {
+                            defaultValue: isZh ? '保存并激活' : 'Save & Activate',
+                          })
                     }
                     onPress={() => props.onSaveGenerated?.(true)}
                     loading={props.savingGeneratedPlan}
@@ -435,7 +452,9 @@ export function AIProgramGeneratorModal(props: AIProgramGeneratorModalProps) {
                 <View style={{ marginTop: spacing.xs }}>
                   <Button
                     variant="ghost"
-                    title={t('programOpts.cancelGenerate', { defaultValue: '取消生成' })}
+                    title={t('programOpts.cancelGenerate', {
+                      defaultValue: isZh ? '取消生成' : 'Cancel Generation',
+                    })}
                     onPress={props.onCancelGenerate}
                     fullWidth
                   />
@@ -470,24 +489,36 @@ export function DayPickerModal({
   weekOneDays,
   onConfirmDay,
 }: DayPickerModalProps) {
+  const { i18n } = useTranslation();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
+  const weekdayLabels = isZh ? WEEKDAY_LABELS_ZH : WEEKDAY_LABELS_EN;
 
   return (
     <AnimatedSheet visible={visible} onClose={onClose}>
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-        <ModalHeaderBar
+        <SheetHeader
           kicker={t('program.setActive')}
           title={t('programOpts.pickStartingDay')}
-          cancelLabel={t('common.cancel')}
+          closeLabel={t('common.cancel')}
           onClose={onClose}
-          styles={styles}
+          showDivider
+          style={styles.sheetHeader}
+          testID="day-picker-sheet-header"
         />
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Text style={styles.hintText}>{t('programOpts.pickDayHint', { name: pickingDayProgram?.name ?? '' })}</Text>
-          <SectionHeader title="选择每周训练日" subtitle="按你的计划安排训练日期" />
+          <SectionHeader
+            title={t('programOpts.weeklyTrainingDays', {
+              defaultValue: isZh ? '选择每周训练日' : 'Weekly Training Days',
+            })}
+            subtitle={t('programOpts.weeklyTrainingDaysHint', {
+              defaultValue: isZh ? '按你的计划安排训练日期' : 'Choose your scheduled weekdays',
+            })}
+          />
           <View style={styles.weekdayRow}>
-            {WEEKDAY_LABELS.map((label, i) => {
+            {weekdayLabels.map((label, i) => {
               const active = scheduleWeekdays.includes(i);
               return (
                 <Pressable
@@ -495,6 +526,8 @@ export function DayPickerModal({
                   onPress={() => {
                     setScheduleWeekdays((prev) => toggleWeekday(prev, i));
                   }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
                   style={[styles.weekdayPill, active && styles.weekdayPillActive]}
                 >
                   <Text style={[styles.weekdayText, active && styles.weekdayTextActive]}>{label}</Text>
@@ -511,11 +544,13 @@ export function DayPickerModal({
             weekOneDays.map((day) => (
               <Pressable key={day.id} onPress={() => onConfirmDay(day.dayNumber)} style={styles.dayCard}>
                 <Text style={styles.dayCardTitle}>
-                  第 {day.dayNumber} 天：{day.title}
+                  {isZh ? `第 ${day.dayNumber} 天：${day.title}` : `Day ${day.dayNumber}: ${day.title}`}
                 </Text>
                 {day.mainFocus ? <Text style={styles.dayCardMeta}>{day.mainFocus}</Text> : null}
                 {day.estimatedDuration ? (
-                  <Text style={styles.dayCardDuration}>约 {day.estimatedDuration} 分钟</Text>
+                  <Text style={styles.dayCardDuration}>
+                    {isZh ? `约 ${day.estimatedDuration} 分钟` : `~${day.estimatedDuration} min`}
+                  </Text>
                 ) : null}
               </Pressable>
             ))
@@ -555,26 +590,57 @@ export interface ProgramInstantiateModalProps {
 }
 
 export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
+  const { i18n } = useTranslation();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { t, trainingMaxes } = props;
   const tmPct = props.trainingMaxPercent ?? 90;
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
+  const weekdayLabels = isZh ? WEEKDAY_LABELS_ZH : WEEKDAY_LABELS_EN;
+
+  const formatBaselineHint = (entry: CurrentTrainingMaxes['squat'] | undefined) => {
+    const sourceText =
+      entry?.source === 'analytics_e1rm'
+        ? isZh
+          ? '来自分析估算 e1RM'
+          : 'From Analytics e1RM'
+        : entry?.source === 'manual_1rm'
+          ? isZh
+            ? '来自手动 1RM'
+            : 'From Manual 1RM'
+          : isZh
+            ? '暂无数据，请手动输入'
+            : 'No data — enter manually';
+    const staleText =
+      entry?.staleDays && entry.staleDays > 60
+        ? isZh
+          ? ' · 估算值较旧，请确认'
+          : ' · Stale (>60d), verify'
+        : '';
+    return `${sourceText}${staleText}`;
+  };
 
   return (
     <AnimatedSheet visible={props.visible} onClose={props.onClose}>
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-        <ModalHeaderBar
-          kicker="生成并激活"
-          title={props.instantiatingProgram?.name ?? '训练周期'}
-          cancelLabel={t('common.cancel')}
+        <SheetHeader
+          kicker={t('programOpts.generateAndActivate', {
+            defaultValue: isZh ? '生成并激活' : 'Generate & Activate',
+          })}
+          title={props.instantiatingProgram?.name ?? (isZh ? '训练周期' : 'Training Cycle')}
+          closeLabel={t('common.cancel')}
           onClose={props.onClose}
-          styles={styles}
+          showDivider
+          style={styles.sheetHeader}
+          testID="instantiate-sheet-header"
         />
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Card variant="outlined" style={styles.card}>
             {Platform.OS === 'web' ? (
               <View style={styles.dateFieldWrap}>
-                <Text style={styles.fieldLabel}>开始日期</Text>
+                <Text style={styles.fieldLabel}>
+                  {t('programOpts.startDate', { defaultValue: isZh ? '开始日期' : 'Start Date' })}
+                </Text>
                 {createElement('input', {
                   type: 'date',
                   value: props.instStartDate,
@@ -584,7 +650,7 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
                     width: '100%',
                     minHeight: 46,
                     padding: '10px 12px',
-                    borderRadius: 12,
+                    borderRadius: radius.md,
                     border: `1px solid ${theme.borderLight}`,
                     backgroundColor: theme.surfaceMuted,
                     color: theme.textPrimary,
@@ -596,68 +662,115 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
             ) : (
               <TextField
                 testID="instantiate-start-date"
-                label="开始日期 (YYYY-MM-DD)"
+                label={t('programOpts.startDateFormat', {
+                  defaultValue: isZh ? '开始日期 (YYYY-MM-DD)' : 'Start Date (YYYY-MM-DD)',
+                })}
                 value={props.instStartDate}
                 onChangeText={props.setInstStartDate}
                 placeholder="2026-06-12"
               />
             )}
 
-            <Text style={styles.sectionKicker}>当前能力基准</Text>
-            <Text style={styles.subHint}>已自动读取分析页 e1RM，可手动微调</Text>
-
-            <NumberField testID="instantiate-squat" label="深蹲基准 (kg)" value={props.instSquatMax} onChangeValue={props.setInstSquatMax} step={2.5} min={20} unit="kg" />
-            <Text style={styles.sourceHint}>
-              {trainingMaxes?.squat?.source === 'analytics_e1rm'
-                ? '来自分析估算 e1RM'
-                : trainingMaxes?.squat?.source === 'manual_1rm'
-                  ? '来自手动 1RM'
-                  : '暂无数据，请手动输入'}
-              {trainingMaxes?.squat?.staleDays && trainingMaxes.squat.staleDays > 60 ? ' · 估算值较旧，请确认' : ''}
+            <Text style={styles.sectionKicker}>
+              {t('programOpts.currentBaselines', {
+                defaultValue: isZh ? '当前能力基准' : 'Current Strength Baselines',
+              })}
+            </Text>
+            <Text style={styles.subHint}>
+              {t('programOpts.currentBaselinesHint', {
+                defaultValue: isZh
+                  ? '已自动读取分析页 e1RM，可手动微调'
+                  : 'Pre-filled from analytics e1RM; adjust manually anytime',
+              })}
             </Text>
 
-            <NumberField testID="instantiate-bench" label="卧推基准 (kg)" value={props.instBenchMax} onChangeValue={props.setInstBenchMax} step={2.5} min={20} unit="kg" />
-            <Text style={styles.sourceHint}>
-              {trainingMaxes?.bench?.source === 'analytics_e1rm'
-                ? '来自分析估算 e1RM'
-                : trainingMaxes?.bench?.source === 'manual_1rm'
-                  ? '来自手动 1RM'
-                  : '暂无数据，请手动输入'}
-              {trainingMaxes?.bench?.staleDays && trainingMaxes.bench.staleDays > 60 ? ' · 估算值较旧，请确认' : ''}
-            </Text>
+            <NumberField
+              testID="instantiate-squat"
+              label={t('programOpts.squatBaseline', {
+                defaultValue: isZh ? '深蹲基准 (kg)' : 'Squat Baseline (kg)',
+              })}
+              value={props.instSquatMax}
+              onChangeValue={props.setInstSquatMax}
+              step={2.5}
+              min={20}
+              unit="kg"
+            />
+            <Text style={styles.sourceHint}>{formatBaselineHint(trainingMaxes?.squat)}</Text>
 
-            <NumberField testID="instantiate-deadlift" label="硬拉基准 (kg)" value={props.instDeadliftMax} onChangeValue={props.setInstDeadliftMax} step={2.5} min={20} unit="kg" />
-            <Text style={styles.sourceHint}>
-              {trainingMaxes?.deadlift?.source === 'analytics_e1rm'
-                ? '来自分析估算 e1RM'
-                : trainingMaxes?.deadlift?.source === 'manual_1rm'
-                  ? '来自手动 1RM'
-                  : '暂无数据，请手动输入'}
-              {trainingMaxes?.deadlift?.staleDays && trainingMaxes.deadlift.staleDays > 60 ? ' · 估算值较旧，请确认' : ''}
-            </Text>
+            <NumberField
+              testID="instantiate-bench"
+              label={t('programOpts.benchBaseline', {
+                defaultValue: isZh ? '卧推基准 (kg)' : 'Bench Baseline (kg)',
+              })}
+              value={props.instBenchMax}
+              onChangeValue={props.setInstBenchMax}
+              step={2.5}
+              min={20}
+              unit="kg"
+            />
+            <Text style={styles.sourceHint}>{formatBaselineHint(trainingMaxes?.bench)}</Text>
+
+            <NumberField
+              testID="instantiate-deadlift"
+              label={t('programOpts.deadliftBaseline', {
+                defaultValue: isZh ? '硬拉基准 (kg)' : 'Deadlift Baseline (kg)',
+              })}
+              value={props.instDeadliftMax}
+              onChangeValue={props.setInstDeadliftMax}
+              step={2.5}
+              min={20}
+              unit="kg"
+            />
+            <Text style={styles.sourceHint}>{formatBaselineHint(trainingMaxes?.deadlift)}</Text>
 
             <View style={styles.switchRow}>
               <View style={{ flex: 1, paddingRight: spacing.sm }}>
-                <Text style={styles.switchLabel}>使用训练极限（Training Max）</Text>
+                <Text style={styles.switchLabel}>
+                  {t('programOpts.useTrainingMax', {
+                    defaultValue: isZh ? '使用训练极限（Training Max）' : 'Use Training Max (TM)',
+                  })}
+                </Text>
                 <Text style={styles.subHint}>
                   {props.useTrainingMax
                     ? `e1RM × ${tmPct}% = ${Math.round(((props.instSquatMax ?? 0) * tmPct) / 100)}kg / ${Math.round(((props.instBenchMax ?? 0) * tmPct) / 100)}kg / ${Math.round(((props.instDeadliftMax ?? 0) * tmPct) / 100)}kg`
-                    : '直接使用上方 e1RM 作为换算基准'}
+                    : isZh
+                      ? '直接使用上方 e1RM 作为换算基准'
+                      : 'Use raw e1RM values above directly'}
                 </Text>
               </View>
-              <Switch value={props.useTrainingMax} onValueChange={props.setUseTrainingMax} trackColor={{ true: theme.accent }} />
+              <Switch value={props.useTrainingMax} onValueChange={props.setUseTrainingMax} trackColor={{ true: theme.primary }} />
             </View>
 
             {props.useTrainingMax ? (
-              <NumberField label="训练极限百分比 (%)" value={props.trainingMaxPercent} onChangeValue={props.setTrainingMaxPercent} step={1} min={80} max={100} unit="%" />
+              <NumberField
+                label={t('programOpts.trainingMaxPercent', {
+                  defaultValue: isZh ? '训练极限百分比 (%)' : 'Training Max (%)',
+                })}
+                value={props.trainingMaxPercent}
+                onChangeValue={props.setTrainingMaxPercent}
+                step={1}
+                min={80}
+                max={100}
+                unit="%"
+              />
             ) : null}
 
             <View style={styles.switchRow}>
               <View style={{ flex: 1, paddingRight: spacing.sm }}>
-                <Text style={styles.switchLabel}>AI 疲劳微调</Text>
-                <Text style={styles.subHint}>仅调整前 1-2 周重量，不改变计划结构</Text>
+                <Text style={styles.switchLabel}>
+                  {t('programOpts.aiFatigueAdjustment', {
+                    defaultValue: isZh ? 'AI 疲劳微调' : 'AI Fatigue Adjustment',
+                  })}
+                </Text>
+                <Text style={styles.subHint}>
+                  {t('programOpts.aiFatigueAdjustmentHint', {
+                    defaultValue: isZh
+                      ? '仅调整前 1-2 周重量，不改变计划结构'
+                      : 'Fine-tunes weeks 1–2 loads without altering plan structure',
+                  })}
+                </Text>
               </View>
-              <Switch value={props.enableAiAdjustment} onValueChange={props.setEnableAiAdjustment} trackColor={{ true: theme.accent }} />
+              <Switch value={props.enableAiAdjustment} onValueChange={props.setEnableAiAdjustment} trackColor={{ true: theme.primary }} />
             </View>
 
             <View style={styles.incrementSection}>
@@ -702,9 +815,13 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
 
             {props.scheduleWeekdays && props.onChangeScheduleWeekdays ? (
               <View style={styles.weekdaySection}>
-                <Text style={styles.switchLabel}>每周训练日</Text>
+                <Text style={styles.switchLabel}>
+                  {t('programOpts.weeklyTrainingDays', {
+                    defaultValue: isZh ? '每周训练日' : 'Weekly Training Days',
+                  })}
+                </Text>
                 <View style={styles.weekdayRow}>
-                  {WEEKDAY_LABELS.map((label, i) => {
+                  {weekdayLabels.map((label, i) => {
                     const active = props.scheduleWeekdays?.includes(i) ?? false;
                     return (
                       <Pressable
@@ -716,6 +833,8 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
                           }
                           props.onChangeScheduleWeekdays(toggleWeekday(props.scheduleWeekdays, i));
                         }}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
                         style={[styles.weekdayPill, active && styles.weekdayPillActive]}
                       >
                         <Text style={[styles.weekdayText, active && styles.weekdayTextActive]}>{label}</Text>
@@ -724,7 +843,9 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
                   })}
                 </View>
                 <Text style={styles.weekdaySummary}>
-                  {`已选排期：${formatWeekdaySchedule(props.scheduleWeekdays)}`}
+                  {isZh
+                    ? `已选排期：${formatWeekdaySchedule(props.scheduleWeekdays, true)}`
+                    : `Schedule: ${formatWeekdaySchedule(props.scheduleWeekdays, false)}`}
                 </Text>
               </View>
             ) : null}
@@ -734,7 +855,13 @@ export function ProgramInstantiateModal(props: ProgramInstantiateModalProps) {
         <View style={styles.stickyFooter}>
           <Button
             testID="instantiate-generate-btn"
-            title={props.instantiating ? '正在生成…' : '生成并激活'}
+            title={
+              props.instantiating
+                ? t('programOpts.generatingShort', { defaultValue: isZh ? '正在生成…' : 'Generating…' })
+                : t('programOpts.generateAndActivate', {
+                    defaultValue: isZh ? '生成并激活' : 'Generate & Activate',
+                  })
+            }
             onPress={props.onInstantiate}
             loading={props.instantiating}
             disabled={props.instantiating}
@@ -760,9 +887,11 @@ export interface ExternalPlanImportModalProps {
 }
 
 export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
+  const { i18n } = useTranslation();
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const { t } = props;
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
 
   const blacklistScan = useMemo(
     () => scanPlanForBlacklistedExercises(props.importParsedPlan),
@@ -772,12 +901,14 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
   return (
     <AnimatedSheet visible={props.visible} onClose={props.onClose}>
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-        <ModalHeaderBar
+        <SheetHeader
           kicker={t('program.importExternalPlan', { defaultValue: 'Import External Plan' })}
           title={t('program.importPlanTitle', { defaultValue: 'Import External AI Plan' })}
-          cancelLabel={t('common.cancel', { defaultValue: 'Cancel' })}
+          closeLabel={t('common.cancel', { defaultValue: 'Cancel' })}
           onClose={props.onClose}
-          styles={styles}
+          showDivider
+          style={styles.sheetHeader}
+          testID="external-import-sheet-header"
         />
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
           <Text style={styles.hintText}>{t('program.importPlanDescription', { defaultValue: 'Paste a training plan below.' })}</Text>
@@ -827,7 +958,7 @@ export function ExternalPlanImportModal(props: ExternalPlanImportModalProps) {
               <Button
                 title={
                   props.importSaving
-                    ? '正在保存…'
+                    ? t('programOpts.savingPlan', { defaultValue: isZh ? '正在保存…' : 'Saving…' })
                     : t('program.saveToLibrary', { defaultValue: 'Save to Library' })
                 }
                 onPress={props.onSave}
@@ -847,28 +978,10 @@ const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
     safeArea: { flexShrink: 1, backgroundColor: 'transparent' },
     scroll: { flexShrink: 1 },
-    headerBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
+    sheetHeader: {
       paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.sm,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.divider,
-      backgroundColor: 'transparent',
-      minHeight: 56,
+      paddingTop: spacing.xs,
     },
-    headerCopy: { flex: 1, paddingRight: spacing.sm },
-    modalKicker: { ...typography.overline, color: theme.textSecondary, marginBottom: 2 },
-    modalTitle: { ...typography.title3, color: theme.textPrimary, fontWeight: '700' },
-    cancelButton: {
-      minWidth: 44,
-      minHeight: 44,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: spacing.xs,
-    },
-    cancelText: { ...typography.subhead, color: theme.textSecondary, fontWeight: '600' },
     scrollContent: { padding: spacing.lg, gap: spacing.md, paddingBottom: 40 },
     stickyFooter: {
       paddingHorizontal: spacing.lg,
@@ -907,7 +1020,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     progressStats: {
       ...typography.footnote,
-      color: theme.accent,
+      color: theme.primary,
       fontWeight: '600',
       fontVariant: ['tabular-nums'],
     },
@@ -944,7 +1057,7 @@ const createStyles = (theme: ColorPalette) =>
     weekdayPill: {
       width: 44,
       height: 44,
-      borderRadius: 22,
+      borderRadius: radius.full,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1,
@@ -969,7 +1082,7 @@ const createStyles = (theme: ColorPalette) =>
     dayCardMeta: { ...typography.footnote, color: theme.textSecondary },
     dayCardDuration: {
       ...typography.caption,
-      color: theme.accent,
+      color: theme.primary,
       fontWeight: '700',
       fontVariant: ['tabular-nums'],
     },
@@ -985,8 +1098,8 @@ const createStyles = (theme: ColorPalette) =>
     },
     incrementChip: {
       flex: 1,
-      minHeight: 40,
-      borderRadius: radius.full,
+      minHeight: 44,
+      borderRadius: radius.sm,
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.borderLight,
@@ -1020,7 +1133,7 @@ const createStyles = (theme: ColorPalette) =>
     blacklistBannerTitle: {
       ...typography.subhead,
       color: theme.danger,
-      fontWeight: '800',
+      fontWeight: '700',
     },
     blacklistBannerBody: {
       ...typography.footnote,

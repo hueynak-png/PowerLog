@@ -1,13 +1,16 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Path } from 'react-native-svg';
 
 import { Button, Card, GeminiBackdrop, SafeAreaView, ScreenTransition, SegmentedSlider } from '@/src/components/ui';
+import { NavIcon } from '@/src/components/ui/NavIcons';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { showAlert } from '@/src/lib/alert';
+import { triggerHapticSuccess } from '@/src/lib/haptics';
 import { saveSetFormAnalysis, updateSetFormAnalysisAiFeedback } from '@/src/repositories/formAnalysisRepository';
 import { updateWorkoutSet } from '@/src/repositories/workoutRepository';
 import { isAIConfigured, requestFormAnalysis } from '@/src/services/aiService';
@@ -36,6 +39,7 @@ import {
 } from '@/src/services/formAnalysis/videoExporter.web';
 import type { SpeechCueSpeaker } from '@/src/services/formAnalysis/videoPipeline.web';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
+import { useTimerStore } from '@/src/stores/useTimerStore';
 import { radius, spacing, typography, useThemeColors } from '@/src/theme';
 
 import { FormCanvasPlayer } from './components/FormCanvasPlayer';
@@ -52,12 +56,29 @@ const PLATE_DIAMETER_MM = 450;
 const MAX_LIVE_BAR_PATH_POINTS = 180;
 const MAX_CONSECUTIVE_DETECTOR_ERRORS = 10;
 
-const LIFT_OPTIONS: ReadonlyArray<{ value: FormLiftFamily; label: string }> = [
-  { value: 'squat', label: '深蹲' },
-  { value: 'bench', label: '卧推' },
-  { value: 'deadlift', label: '硬拉' },
-  { value: 'generic', label: '通用' },
-];
+const formatRestClock = (totalSeconds: number): string => {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+};
+
+const formatRpeBadge = (value: number): string =>
+  Number.isInteger(value) ? String(value) : value.toFixed(1);
+
+function LinkSvgIcon({ color, size = 15 }: { color: string; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 22 22" fill="none">
+      <Path
+        d="M9.5 12.5L12.5 9.5M8 14L6.5 15.5a3.18 3.18 0 0 1-4.5-4.5L4.5 8.5a3.18 3.18 0 0 1 4.5 0M14 8l1.5-1.5a3.18 3.18 0 0 1 4.5 4.5l-2.5 2.5a3.18 3.18 0 0 1-4.5 0"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
 
 type CameraFacing = 'environment' | 'user';
 
@@ -112,8 +133,10 @@ const findWorkoutSet = (targetSetId: string, workoutExerciseId: string | null) =
 
 export default function FormCheckScreen({
   embeddedInTab = false,
+  initialReport = null,
 }: {
   embeddedInTab?: boolean;
+  initialReport?: FormAnalysisReport | null;
 } = {}) {
   const { i18n } = useTranslation();
   const router = useRouter();
@@ -121,9 +144,13 @@ export default function FormCheckScreen({
   const insets = useSafeAreaInsets();
   const colors = useThemeColors();
   const db = useDatabase();
-  const { isDesktop, isTablet } = useResponsiveLayout();
+  const { isDesktop, isTablet, isCompact: layoutIsCompact } = useResponsiveLayout();
   const isWideLayout = isDesktop || isTablet;
+  const isCompact = layoutIsCompact ?? !isWideLayout;
   const hasActiveWorkout = useActiveWorkoutStore((s) => Boolean(s.isActive && s.session && !s.session.endedAt));
+  const activeWorkoutSessionId = useActiveWorkoutStore((s) => s.session?.id ?? null);
+  const restRemainingSec = useTimerStore((s) => s.restRemainingSec);
+  const elapsedSeconds = useTimerStore((s) => s.elapsedSeconds);
 
   const locale: 'zh' | 'en' = (i18n?.language ?? 'zh').toLowerCase().startsWith('en') ? 'en' : 'zh';
 
@@ -169,7 +196,7 @@ export default function FormCheckScreen({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [barbellSeed, setBarbellSeed] = useState<BarbellSeedPoint | null>(null);
   const [awaitingPlateTap, setAwaitingPlateTap] = useState<boolean>(false);
-  const [report, setReport] = useState<FormAnalysisReport | null>(null);
+  const [report, setReport] = useState<FormAnalysisReport | null>(initialReport);
   const [keyframes, setKeyframes] = useState<CapturedKeyframe[]>([]);
   const [savedAnalysisId, setSavedAnalysisId] = useState<string | null>(null);
 
@@ -399,7 +426,11 @@ export default function FormCheckScreen({
           consecutiveErrorsRef.current += 1;
           if (consecutiveErrorsRef.current >= MAX_CONSECUTIVE_DETECTOR_ERRORS) {
             handleStopCamera(false);
-            setAnalysisError('姿态识别连续失败，已停止摄像头。请检查摄像头权限或刷新页面后重试。');
+            setAnalysisError(
+              localeRef.current === 'en'
+                ? 'Pose detection failed repeatedly and the camera was stopped. Check camera permissions or reload and try again.'
+                : '姿态识别连续失败，已停止摄像头。请检查摄像头权限或刷新页面后重试。',
+            );
           }
           return;
         }
@@ -487,7 +518,11 @@ export default function FormCheckScreen({
 
     const videoEl = videoRef.current;
     if (!videoEl) {
-      setAnalysisError('视频元素尚未就绪，请稍后重试。');
+      setAnalysisError(
+        localeRef.current === 'en'
+          ? 'Video element is not ready yet. Please try again in a moment.'
+          : '视频元素尚未就绪，请稍后重试。',
+      );
       setAwaitingPlateTap(true);
       if (abortRef.current === controller) {
         setIsAnalyzing(false);
@@ -703,7 +738,11 @@ export default function FormCheckScreen({
     const current = reportRef.current;
     if (!current) return;
     if (!isAIConfigured()) {
-      setAiError('AI 教练尚未配置，无法生成点评。');
+      setAiError(
+        locale === 'en'
+          ? 'AI Coach is not configured yet. Add an API key in Settings to generate form feedback.'
+          : 'AI 教练尚未配置，无法生成点评。',
+      );
       return;
     }
 
@@ -788,7 +827,12 @@ export default function FormCheckScreen({
     const current = reportRef.current;
     if (!current) return;
     if (!db) {
-      showAlert('无法回填', '数据库尚未就绪，请稍后重试。');
+      showAlert(
+        locale === 'en' ? 'Cannot Backfill' : '无法回填',
+        locale === 'en'
+          ? 'Database is not ready yet. Please try again shortly.'
+          : '数据库尚未就绪，请稍后重试。',
+      );
       return;
     }
 
@@ -834,7 +878,12 @@ export default function FormCheckScreen({
       setShowBackfillModal(false);
 
       if (!embeddedInTab && Boolean(setId)) {
-        showAlert('已回填', `第 ${effectiveSetNumber ?? 1} 组已更新，分析记录已同步到云端。`);
+        showAlert(
+          locale === 'en' ? 'Set Updated' : '已回填',
+          locale === 'en'
+            ? `Set #${effectiveSetNumber ?? 1} updated and VBT record saved.`
+            : `第 ${effectiveSetNumber ?? 1} 组已更新，分析记录已同步保存。`,
+        );
         router.back();
       } else {
         const successMsg =
@@ -845,7 +894,10 @@ export default function FormCheckScreen({
         showAlert(locale === 'en' ? 'Saved' : '已保存', successMsg);
       }
     } catch (error) {
-      showAlert('回填失败', error instanceof Error ? error.message : String(error));
+      showAlert(
+        locale === 'en' ? 'Backfill Failed' : '回填失败',
+        error instanceof Error ? error.message : String(error),
+      );
     } finally {
       setSaving(false);
     }
@@ -864,10 +916,103 @@ export default function FormCheckScreen({
     setId,
   ]);
 
+  const handleOneTapApplyAndReturn = useCallback(async () => {
+    const current = reportRef.current;
+    if (!current || !effectiveSetId || saving) return;
+    if (!db) {
+      showAlert(
+        locale === 'en' ? 'Cannot Apply' : '无法写入',
+        locale === 'en'
+          ? 'Database is not ready yet. Please try again shortly.'
+          : '数据库尚未就绪，请稍后重试。',
+      );
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const repsToApply = current.repCount > 0 ? current.repCount : (effectivePlannedReps ?? 1);
+      const appliedRpe = current.suggestedRpe != null ? current.suggestedRpe : null;
+
+      const activeState = useActiveWorkoutStore.getState();
+      const isInActiveStore = Boolean(
+        (effectiveSessionId && activeState.session?.id === effectiveSessionId) ||
+          findWorkoutSet(effectiveSetId, effectiveWorkoutExerciseId),
+      );
+      const storeSet = findWorkoutSet(effectiveSetId, effectiveWorkoutExerciseId);
+      let existingNotes = storeSet?.notes ?? linkedTarget?.existingNotes ?? undefined;
+      if (existingNotes === undefined) {
+        const row = await db.getFirstAsync<{ notes: string | null }>(
+          'SELECT notes FROM workout_sets WHERE id = ? LIMIT 1',
+          [effectiveSetId],
+        );
+        existingNotes = row?.notes ?? undefined;
+      }
+
+      const nextNotes = buildSetNotes(
+        existingNotes,
+        buildSetFormNoteSummary(current, repsToApply, locale),
+      );
+
+      const setUpdates = {
+        ...(typeof repsToApply === 'number' && Number.isFinite(repsToApply)
+          ? { actualReps: repsToApply }
+          : {}),
+        ...(appliedRpe != null ? { actualRpe: appliedRpe } : {}),
+        notes: nextNotes,
+      };
+
+      if (isInActiveStore) {
+        await activeState.updateSet(db, effectiveSetId, setUpdates);
+      } else {
+        await updateWorkoutSet(db, effectiveSetId, setUpdates);
+      }
+
+      await persistAnalysisRecord(appliedRpe);
+      triggerHapticSuccess();
+
+      if (!embeddedInTab) {
+        if (typeof router.canGoBack === 'function' && router.canGoBack()) {
+          router.back();
+        } else if (effectiveSessionId) {
+          router.replace(`/workout/${effectiveSessionId}` as Href);
+        } else {
+          router.back();
+        }
+      } else if (effectiveSessionId) {
+        router.push(`/workout/${effectiveSessionId}` as Href);
+      }
+    } catch (error) {
+      showAlert(
+        locale === 'en' ? 'Apply Failed' : '写入失败',
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setSaving(false);
+    }
+  }, [
+    db,
+    effectivePlannedReps,
+    effectiveSessionId,
+    effectiveSetId,
+    effectiveWorkoutExerciseId,
+    embeddedInTab,
+    linkedTarget?.existingNotes,
+    locale,
+    persistAnalysisRecord,
+    router,
+    saving,
+  ]);
+
   const handlePrimaryAction = useCallback(() => {
     if (!reportRef.current) return;
     if (!db) {
-      showAlert('无法保存', '数据库尚未就绪，请稍后重试。');
+      showAlert(
+        locale === 'en' ? 'Cannot Save' : '无法保存',
+        locale === 'en'
+          ? 'Database is not ready yet. Please try again shortly.'
+          : '数据库尚未就绪，请稍后重试。',
+      );
       return;
     }
     if (hasLinkedSet) {
@@ -887,7 +1032,10 @@ export default function FormCheckScreen({
           showAlert(locale === 'en' ? 'Saved' : '已保存', msg);
         }
       } catch (error) {
-        showAlert('保存失败', error instanceof Error ? error.message : String(error));
+        showAlert(
+          locale === 'en' ? 'Save Failed' : '保存失败',
+          error instanceof Error ? error.message : String(error),
+        );
       } finally {
         setSaving(false);
       }
@@ -930,19 +1078,33 @@ export default function FormCheckScreen({
     [locale],
   );
 
+  const liftOptions = useMemo(
+    () => [
+      { value: 'squat' as FormLiftFamily, label: locale === 'en' ? 'Squat' : '深蹲' },
+      { value: 'bench' as FormLiftFamily, label: locale === 'en' ? 'Bench' : '卧推' },
+      { value: 'deadlift' as FormLiftFamily, label: locale === 'en' ? 'Deadlift' : '硬拉' },
+      { value: 'generic' as FormLiftFamily, label: locale === 'en' ? 'Generic' : '通用' },
+    ],
+    [locale],
+  );
+
   /* --------------------------------------------------------------------- UI */
 
   if (Platform.OS !== 'web') {
     return (
-      <SafeAreaView>
-        <View style={styles.nativeWrap}>
+      <SafeAreaView edges={['left', 'right']} style={styles.flex}>
+        <View style={[styles.nativeWrap, { paddingTop: insets.top + spacing.lg }]}>
           <Card>
-            <Text style={[styles.title, { color: colors.textPrimary }]}>仅支持 Web 端</Text>
+            <Text style={[styles.title, { color: colors.textPrimary }]}>
+              {locale === 'en' ? 'Web Only' : '仅支持 Web 端'}
+            </Text>
             <Text style={[styles.subtitle, { color: colors.textSecondary, marginTop: spacing.sm }]}>
-              动作与 VBT 分析依赖浏览器的姿态识别与视频解码能力，请在 Web 版 IronBase 中打开本页面。
+              {locale === 'en'
+                ? 'Bar path and VBT analysis relies on browser pose estimation and video decoding. Open this page in IronBase Web.'
+                : '动作与 VBT 分析依赖浏览器的姿态识别与视频解码能力，请在 Web 版 IronBase 中打开本页面。'}
             </Text>
             <View style={{ marginTop: spacing.lg }}>
-              <Button title="返回" onPress={() => router.back()} />
+              <Button title={locale === 'en' ? 'Back' : '返回'} onPress={() => router.back()} />
             </View>
           </Card>
         </View>
@@ -965,54 +1127,56 @@ export default function FormCheckScreen({
     <View
       style={[
         styles.compactToolbar,
+        isCompact && styles.compactToolbarStacked,
         { borderColor: colors.border, backgroundColor: colors.surface },
       ]}
       testID="form-check-standalone-toolbar"
     >
-      <View style={styles.compactChipRow}>
-        {LIFT_OPTIONS.map((option) => {
-          const active = option.value === liftFamily;
-          return (
-            <Pressable
-              key={option.value}
-              onPress={() => handleSelectLiftFamily(option.value)}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              style={[
-                styles.compactChip,
-                {
-                  borderColor: active ? colors.primary : colors.border,
-                  backgroundColor: active ? colors.primary : 'transparent',
-                },
-              ]}
-            >
-              <Text style={[styles.compactChipLabel, { color: active ? colors.primaryText : colors.textPrimary }]}>
-                {option.label}
-              </Text>
-            </Pressable>
-          );
-        })}
+      <View style={isCompact ? styles.liftSliderWrapCompact : styles.liftSliderWrap}>
+        <SegmentedSlider
+          options={liftOptions}
+          value={liftFamily}
+          onChange={handleSelectLiftFamily}
+          testID="form-check-lift-switch"
+        />
       </View>
 
-      <View style={styles.compactWeightWrap}>
-        <TextInput
-          value={weightInput}
-          onChangeText={setWeightInput}
-          placeholder={locale === 'en' ? 'Weight' : '重量'}
-          placeholderTextColor={colors.textTertiary}
-          keyboardType="decimal-pad"
-          accessibilityLabel={locale === 'en' ? 'Training weight (kg)' : '训练重量 (kg)'}
-          style={[
-            styles.compactWeightInput,
-            weightInput.length > 0 && { fontWeight: '600' },
-            {
-              borderColor: colors.border,
-              color: colors.textPrimary,
-              backgroundColor: colors.surfaceMuted,
-            },
-          ]}
-        />
-        <Text style={[styles.compactWeightUnit, { color: colors.textSecondary }]}>kg</Text>
+      <View
+        style={[
+          styles.compactWeightWrap,
+          isCompact && [
+            styles.compactWeightWrapCompact,
+            { borderTopColor: colors.borderLight },
+          ],
+        ]}
+        testID={isCompact ? 'form-check-load-row-compact' : 'form-check-load-row-wide'}
+      >
+        {isCompact ? (
+          <Text style={[styles.compactWeightLabel, { color: colors.textSecondary }]}>
+            {locale === 'en' ? 'Load' : '本组负重'}
+          </Text>
+        ) : null}
+        <View style={styles.compactWeightInputRow}>
+          <TextInput
+            value={weightInput}
+            onChangeText={setWeightInput}
+            placeholder={locale === 'en' ? 'Weight' : '重量'}
+            placeholderTextColor={colors.textTertiary}
+            keyboardType="decimal-pad"
+            accessibilityLabel={locale === 'en' ? 'Training weight (kg)' : '训练重量 (kg)'}
+            style={[
+              styles.compactWeightInput,
+              isCompact && styles.compactWeightInputMobile,
+              weightInput.length > 0 && { fontWeight: '600' },
+              {
+                borderColor: colors.border,
+                color: colors.textPrimary,
+                backgroundColor: colors.surfaceMuted,
+              },
+            ]}
+          />
+          <Text style={[styles.compactWeightUnit, { color: colors.textSecondary }]}>kg</Text>
+        </View>
       </View>
     </View>
   ) : null;
@@ -1035,15 +1199,18 @@ export default function FormCheckScreen({
         ]}
         testID="form-check-linked-pill"
       >
-        <Text style={[styles.linkerPillActiveText, { color: colors.primary }]} numberOfLines={1}>
-          {`🔗 ${locale === 'en' ? 'Linked' : '已关联'} · ${
-            linkedDateLabel ? `${linkedDateLabel} ` : ''
-          }${displayName} ${
-            locale === 'en'
-              ? `Set ${effectiveSetNumber ?? '?'}`
-              : `第 ${effectiveSetNumber ?? '?'} 组`
-          }${linkedWeightText}`}
-        </Text>
+        <View style={styles.linkerLabelRow}>
+          <LinkSvgIcon color={colors.primary} size={15} />
+          <Text style={[styles.linkerPillActiveText, { color: colors.primary }]} numberOfLines={1}>
+            {`${locale === 'en' ? 'Linked' : '已关联'} · ${
+              linkedDateLabel ? `${linkedDateLabel} ` : ''
+            }${displayName} ${
+              locale === 'en'
+                ? `Set ${effectiveSetNumber ?? '?'}`
+                : `第 ${effectiveSetNumber ?? '?'} 组`
+            }${linkedWeightText}`}
+          </Text>
+        </View>
         <View style={styles.linkerActionRow}>
           <Pressable
             onPress={() => setShowLinkerModal(true)}
@@ -1067,7 +1234,7 @@ export default function FormCheckScreen({
                 { backgroundColor: colors.surface, borderColor: colors.border },
               ]}
             >
-              <Text style={[styles.linkerClearText, { color: colors.textSecondary }]}>×</Text>
+              <NavIcon name="close" size={14} color={colors.textSecondary} strokeWidth={1.75} />
             </Pressable>
           ) : null}
         </View>
@@ -1082,11 +1249,14 @@ export default function FormCheckScreen({
           { borderColor: colors.border, backgroundColor: colors.surface },
         ]}
       >
-        <Text style={[styles.linkerPillText, { color: colors.textSecondary }]} numberOfLines={1}>
-          {locale === 'en'
-            ? '🔗 Link to a workout set (optional)'
-            : '🔗 关联到某次训练的某一组（可选）'}
-        </Text>
+        <View style={styles.linkerLabelRow}>
+          <LinkSvgIcon color={colors.textSecondary} size={15} />
+          <Text style={[styles.linkerPillText, { color: colors.textSecondary }]} numberOfLines={1}>
+            {locale === 'en'
+              ? 'Link to a workout set (optional)'
+              : '关联到某次训练的某一组（可选）'}
+          </Text>
+        </View>
         <Text style={[styles.linkerChevron, { color: colors.textTertiary }]}>›</Text>
       </Pressable>
     )
@@ -1148,19 +1318,31 @@ export default function FormCheckScreen({
 
       {cameraActive ? (
         <View style={styles.cameraRow}>
-          <Button title="切换镜头" onPress={() => void handleSwitchFacing()} />
           <Button
-            title={voiceEnabled ? '语音提示 开' : '语音提示 关'}
+            title={locale === 'en' ? 'Switch Camera' : '切换镜头'}
+            onPress={() => void handleSwitchFacing()}
+          />
+          <Button
+            title={
+              voiceEnabled
+                ? (locale === 'en' ? 'Voice Cues On' : '语音提示 开')
+                : (locale === 'en' ? 'Voice Cues Off' : '语音提示 关')
+            }
             onPress={() => setVoiceEnabled((prev) => !prev)}
           />
-          <Button title="结束并生成报告" onPress={() => handleStopCamera(true)} />
+          <Button
+            title={locale === 'en' ? 'Finish & Build Report' : '结束并生成报告'}
+            onPress={() => handleStopCamera(true)}
+          />
         </View>
       ) : null}
 
       {isAnalyzing ? (
         <Card>
           <Text style={[styles.progressLabel, { color: colors.textPrimary }]}>
-            正在解析视频帧… {Math.round(progress * 100)}%
+            {locale === 'en'
+              ? `Analyzing video frames… ${Math.round(progress * 100)}%`
+              : `正在解析视频帧… ${Math.round(progress * 100)}%`}
           </Text>
           <View style={[styles.progressTrack, { backgroundColor: colors.border }]}>
             <View
@@ -1184,8 +1366,12 @@ export default function FormCheckScreen({
           <Button
             title={
               exportingVideo
-                ? `正在合成轨迹视频… ${exportProgress}%`
-                : `⬇ 导出带轨迹短视频 (.${exportExt})`
+                ? (locale === 'en'
+                    ? `Rendering trajectory clip… ${exportProgress}%`
+                    : `正在合成轨迹视频… ${exportProgress}%`)
+                : (locale === 'en'
+                    ? `Export Trajectory Clip (.${exportExt})`
+                    : `导出带轨迹短视频 (.${exportExt})`)
             }
             onPress={() => void handleExportTrajectoryVideo()}
             variant="secondary"
@@ -1198,8 +1384,67 @@ export default function FormCheckScreen({
     </View>
   );
 
+  const oneTapReps = report ? (report.repCount > 0 ? report.repCount : (effectivePlannedReps ?? 1)) : 0;
+  const oneTapRpe = report?.suggestedRpe ?? null;
+
+  const oneTapApplyHeaderNode =
+    Boolean(setId) && report ? (
+      <Card
+        testID="one-tap-apply-return-card"
+        style={[
+          styles.oneTapApplyCard,
+          { borderColor: colors.primaryBorder, backgroundColor: colors.primarySoft },
+        ]}
+      >
+        <View style={styles.oneTapApplyMeta}>
+          <Text style={[styles.oneTapApplyKicker, { color: colors.primary }]}>
+            {locale === 'en'
+              ? `TARGET · ${displayName} SET #${effectiveSetNumber ?? 1}`
+              : `当前目标 · ${displayName} 第 ${effectiveSetNumber ?? 1} 组`}
+          </Text>
+          <Text style={[styles.oneTapApplySummary, { color: colors.textSecondary }]}>
+            {oneTapRpe != null
+              ? (locale === 'en'
+                  ? `Writes ${oneTapReps} reps + VBT RPE ${formatRpeBadge(oneTapRpe)} and returns to your active set.`
+                  : `直接写入 ${oneTapReps} 次与 VBT 建议 RPE ${formatRpeBadge(oneTapRpe)}，并立即返回训练记录。`)
+              : (locale === 'en'
+                  ? `Writes ${oneTapReps} reps and returns to your active set.`
+                  : `直接写入 ${oneTapReps} 次并立即返回训练记录。`)}
+          </Text>
+        </View>
+        <Button
+          testID="one-tap-apply-return-btn"
+          title={
+            saving
+              ? (locale === 'en' ? 'Applying…' : '写入中…')
+              : oneTapRpe != null
+                ? (locale === 'en'
+                    ? `Apply ${oneTapReps} Reps & VBT RPE ${formatRpeBadge(oneTapRpe)} + Return to Set`
+                    : `一键填入 ${oneTapReps} 次 & VBT RPE ${formatRpeBadge(oneTapRpe)} 并返回`)
+                : (locale === 'en'
+                    ? `Apply ${oneTapReps} Reps + Return to Set`
+                    : `一键填入 ${oneTapReps} 次并返回训练`)
+          }
+          onPress={() => void handleOneTapApplyAndReturn()}
+          loading={saving}
+          disabled={saving}
+          fullWidth
+        />
+        <Button
+          testID="open-backfill-customize-btn"
+          title={locale === 'en' ? 'Adjust reps / RPE before saving…' : '手动微调次数与 RPE…'}
+          variant="ghost"
+          size="sm"
+          onPress={() => setShowBackfillModal(true)}
+          disabled={saving}
+          fullWidth
+        />
+      </Card>
+    ) : null;
+
   const rightStudioColumn = (
     <View style={isDesktop ? styles.studioRightCol : styles.mobileStackCol}>
+      {oneTapApplyHeaderNode}
       {report ? (
         <FormReportSection
           report={report}
@@ -1240,14 +1485,23 @@ export default function FormCheckScreen({
     </View>
   );
 
+  const isRestDone = restRemainingSec === 0;
+  const isRestingNow = restRemainingSec !== null && restRemainingSec > 0;
+  const headerRestLabel = isRestingNow
+    ? `${locale === 'en' ? 'Rest' : '休息'} ${formatRestClock(restRemainingSec)}`
+    : isRestDone
+      ? (locale === 'en' ? 'Rest Done' : '休息结束')
+      : `${locale === 'en' ? 'Live' : '训练中'} ${formatRestClock(elapsedSeconds)}`;
+
   return (
     <GeminiBackdrop>
-      <SafeAreaView style={styles.flex}>
+      <SafeAreaView edges={['left', 'right']} style={styles.flex}>
         <ScreenTransition>
           <ScrollView
             style={styles.flex}
             contentContainerStyle={[
               styles.content,
+              { paddingTop: insets.top + spacing.md },
               isTablet && styles.contentTablet,
               isDesktop && styles.contentDesktop,
               embeddedInTab && !isDesktop && {
@@ -1282,6 +1536,46 @@ export default function FormCheckScreen({
                       : (locale === 'en' ? 'Standalone · VBT & Bar Path' : '独立分析 · VBT 与轨迹')}
                 </Text>
               </View>
+              {hasActiveWorkout ? (
+                <Pressable
+                  testID="form-check-rest-pill"
+                  accessibilityRole="button"
+                  onPress={() => {
+                    if (embeddedInTab && activeWorkoutSessionId) {
+                      router.push(`/workout/${activeWorkoutSessionId}` as Href);
+                    } else if (!embeddedInTab) {
+                      router.back();
+                    }
+                  }}
+                  style={[
+                    styles.headerRestPill,
+                    {
+                      borderColor: isRestDone
+                        ? colors.successBorder
+                        : colors.primaryBorder,
+                      backgroundColor: isRestDone
+                        ? colors.successSoft
+                        : colors.primarySoft,
+                    },
+                  ]}
+                >
+                  <NavIcon
+                    name="timer"
+                    size={14}
+                    color={isRestDone ? colors.success : colors.primary}
+                    strokeWidth={1.75}
+                  />
+                  <Text
+                    style={[
+                      styles.headerRestText,
+                      { color: isRestDone ? colors.success : colors.primary },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {headerRestLabel}
+                  </Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setShowCalibModal(true)}
@@ -1421,24 +1715,43 @@ const styles = StyleSheet.create({
   mobileStackCol: {
     gap: spacing.md,
   },
-  header: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  headerTitles: { flex: 1, gap: 2 },
+  header: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.sm },
+  headerTitles: { flex: 1, minWidth: 160, gap: 2 },
   backButton: {
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.md,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },
   backLabel: { ...typography.body, fontWeight: '600' },
-  title: { ...typography.title, fontWeight: '700' },
+  title: { ...typography.title2, fontWeight: '700' },
   subtitle: { ...typography.caption },
+  headerRestPill: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    borderWidth: 1,
+    borderRadius: radius.full,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  headerRestText: {
+    ...typography.caption,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   calibPill: {
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.sm,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },
-  calibText: { ...typography.caption, fontWeight: '500' },
+  calibText: { ...typography.caption, fontWeight: '600', fontVariant: ['tabular-nums'] },
   compactToolbar: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1450,28 +1763,44 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
   },
-  compactChipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: spacing.xs + 2,
+  compactToolbarStacked: {
+    flexDirection: 'column',
+    flexWrap: 'nowrap',
+    alignItems: 'stretch',
+    gap: spacing.sm,
   },
-  compactChip: {
-    borderWidth: 1,
-    borderRadius: radius.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs + 2,
+  liftSliderWrap: {
+    flex: 1,
+    minWidth: 220,
   },
-  compactChipLabel: { ...typography.caption, fontWeight: '500' },
+  liftSliderWrapCompact: {
+    width: '100%',
+  },
   compactWeightWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
     marginLeft: 'auto',
   },
+  compactWeightWrapCompact: {
+    width: '100%',
+    marginLeft: 0,
+    justifyContent: 'space-between',
+    paddingTop: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  compactWeightLabel: {
+    ...typography.footnote,
+    fontWeight: '500',
+  },
+  compactWeightInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
   compactWeightInput: {
     width: 92,
-    minHeight: 36,
+    minHeight: 44,
     borderWidth: 1,
     borderRadius: radius.sm,
     paddingHorizontal: spacing.md,
@@ -1481,6 +1810,9 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 20,
     fontWeight: '400',
+  },
+  compactWeightInputMobile: {
+    width: 108,
   },
   compactWeightUnit: {
     ...typography.caption,
@@ -1494,11 +1826,18 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.md,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingVertical: spacing.xs,
     minHeight: 44,
   },
   linkerPillActive: {
     borderWidth: 1,
+  },
+  linkerLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    flex: 1,
+    minWidth: 0,
   },
   linkerPillText: {
     ...typography.footnote,
@@ -1517,30 +1856,44 @@ const styles = StyleSheet.create({
   linkerActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.xs,
+    gap: spacing.sm,
   },
   linkerChangeBtn: {
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: 1,
     borderRadius: radius.sm,
-    paddingHorizontal: spacing.sm + 2,
+    paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
   },
   linkerChangeText: {
     ...typography.caption,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   linkerClearBtn: {
-    width: 24,
-    height: 24,
+    width: 44,
+    height: 44,
     borderRadius: radius.sm,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  linkerClearText: {
-    fontSize: 14,
-    lineHeight: 16,
-    fontWeight: '500',
+  oneTapApplyCard: {
+    borderWidth: 1,
+    gap: spacing.sm,
+  },
+  oneTapApplyMeta: {
+    gap: spacing.xs,
+  },
+  oneTapApplyKicker: {
+    ...typography.caption,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  oneTapApplySummary: {
+    ...typography.footnote,
+    lineHeight: 18,
   },
   saveBanner: {
     flexDirection: 'row',

@@ -8,8 +8,9 @@ import {
   View,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { AnimatedSheet, Button } from '@/src/components/ui';
+import { AnimatedSheet, Button, SheetHeader } from '@/src/components/ui';
 import type { PowerLogDatabase } from '@/src/db/types';
+import { getExerciseRoleLabel } from '@/src/lib/domainLabels';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 import { ExerciseDemoModal, ExerciseMediaThumb } from './ExerciseMediaPreview';
@@ -115,57 +116,37 @@ const sXs = sp.xs ?? 4;
 const sSm = sp.sm ?? 8;
 const sMd = sp.md ?? 12;
 const sLg = sp.lg ?? 16;
+const rXs = rad.xs ?? 6;
+const rSm = rad.sm ?? 8;
 const rLg = rad.lg ?? 16;
 
 const styles = StyleSheet.create({
   header: {
     paddingHorizontal: sLg,
-    paddingTop: sMd,
+    paddingTop: sXs,
     paddingBottom: sMd,
   },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
   pillRow: {
-    flex: 1,
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
+    marginTop: sSm,
   },
   pill: {
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: rXs,
     borderWidth: 1,
     marginRight: sSm,
     marginBottom: sXs,
   },
   pillText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  closeButton: {
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  closeText: {
-    fontSize: 13,
-  },
-  programText: {
     fontSize: 12,
     fontWeight: '600',
-    marginTop: sXs,
-  },
-  focusText: {
-    fontSize: 13,
-    marginTop: sXs,
   },
   statsText: {
     fontSize: 12,
-    marginTop: sSm,
+    marginTop: sXs,
   },
   scroll: {
     flexShrink: 1,
@@ -216,11 +197,11 @@ const styles = StyleSheet.create({
     marginLeft: sSm,
     paddingHorizontal: 8,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: rXs,
     borderWidth: 1,
   },
   roleBadgeText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
   },
   secondaryName: {
@@ -235,7 +216,7 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 8,
+    borderRadius: rSm,
     marginBottom: 6,
   },
   lineText: {
@@ -308,18 +289,11 @@ function cleanNotes(notes: string | null | undefined): string | null {
 
 function roleBadge(role: string | null | undefined, isZh: boolean): string | null {
   if (!role) return null;
-  switch (role) {
-    case 'competition':
-    case 'primary':
-    case 'main':
-      return isZh ? '主项' : 'Main';
-    case 'variation':
-      return isZh ? '变式' : 'Variation';
-    case 'accessory':
-      return isZh ? '辅助' : 'Accessory';
-    default:
-      return null;
+  const normalized = role.toLowerCase();
+  if (!['competition', 'primary', 'main', 'variation', 'accessory'].includes(normalized)) {
+    return null;
   }
+  return getExerciseRoleLabel(normalized, isZh, { short: true });
 }
 
 function buildPrescriptionLine(params: {
@@ -663,7 +637,17 @@ export function ProgramDayPreviewModal(props: ProgramDayPreviewModalProps) {
     <>
       <AnimatedSheet visible={visible} onClose={handleClose}>
         <View style={styles.header}>
-          <View style={styles.headerRow}>
+          <SheetHeader
+            kicker={program ?? undefined}
+            title={displayTitle}
+            subtitle={focus ?? undefined}
+            onClose={handleClose}
+            closeLabel={closeLabel}
+            showDivider
+            testID="program-day-preview-sheet-header"
+          />
+
+          {(weekDayLabel || dateStr) ? (
             <View style={styles.pillRow}>
               {weekDayLabel ? (
                 <View
@@ -697,35 +681,6 @@ export function ProgramDayPreviewModal(props: ProgramDayPreviewModalProps) {
                 </View>
               ) : null}
             </View>
-
-            <Pressable
-              onPress={handleClose}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={closeLabel}
-              style={styles.closeButton}
-            >
-              <Text style={[styles.closeText, { color: cTextSecondary }]}>
-                {closeLabel}
-              </Text>
-            </Pressable>
-          </View>
-
-          {program ? (
-            <Text
-              numberOfLines={1}
-              style={[styles.programText, { color: cTextSecondary }]}
-            >
-              {program}
-            </Text>
-          ) : null}
-
-          <Text style={[titleStyle, { color: cTextPrimary }]}>{displayTitle}</Text>
-
-          {focus ? (
-            <Text style={[styles.focusText, { color: cTextSecondary }]}>
-              {focus}
-            </Text>
           ) : null}
 
           {!loading ? (

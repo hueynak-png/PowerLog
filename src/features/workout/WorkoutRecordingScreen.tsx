@@ -8,16 +8,25 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
   type ViewStyle,
 } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Circle } from 'react-native-svg';
 
 import { Button } from '@/src/components/ui/Button';
 import { Card } from '@/src/components/ui/Card';
-import { ProgressRing, ScreenTransition, SlideActionPill } from '@/src/components/ui/MotionPrimitives';
+import {
+  AnimatedSheet,
+  ProgressRing,
+  ScreenTransition,
+  SlideActionPill,
+} from '@/src/components/ui/MotionPrimitives';
+import { NavIcon } from '@/src/components/ui/NavIcons';
 import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
+import { SheetHeader } from '@/src/components/ui/SheetHeader';
 import { ExerciseCard, type ExerciseCardMenuAction } from '@/src/components/workout/ExerciseCard';
 import { RpeSelector } from '@/src/components/workout/RpeSelector';
 import { SetInput, type SetInputPendingUpdates } from '@/src/components/workout/SetInput';
@@ -26,11 +35,13 @@ import type { CyclePhase, WorkoutSet } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
+import { getExerciseRoleLabel, getPhaseLabel } from '@/src/lib/domainLabels';
 import { calculateE1rmBrzycki, calculateE1rmRpe, isReliableE1rmSet } from '@/src/lib/e1rm';
 import { computeNextSetSuggestedWeight } from '@/src/lib/exerciseProgression';
 import { triggerHapticImpact, triggerHapticSelection, triggerHapticSuccess } from '@/src/lib/haptics';
 import { buildRestReminderPayload, type RestTimerReminderMeta } from '@/src/lib/restReminderPayload';
 import { getSetLoadGuidance } from '@/src/lib/setGuidance';
+import { getScopedLocalStorageItem, setScopedLocalStorageItem } from '@/src/lib/storageNamespace';
 import { calculateCompletionRate, calculateTotalVolume } from '@/src/lib/volume';
 import { generateWarmupRamp } from '@/src/lib/warmupGenerator';
 import {
@@ -54,7 +65,83 @@ import { ExercisePickerModal } from './ExercisePickerModal';
 
 type SetField = 'actualWeight' | 'actualReps' | 'actualRpe' | 'completed';
 
+export const REST_PRESET_SECONDS = [90, 120, 180, 300] as const;
+export type LiftRestRole = 'competition' | 'variation' | 'accessory';
+const REST_PRESET_STORAGE_PREFIX = 'powerlog-rest-preset-sec';
+
 const isMainLiftRole = (role: string): boolean => role === 'competition' || role === 'variation';
+
+export const normalizeLiftRestRole = (role?: string | null): LiftRestRole => {
+  if (role === 'competition') return 'competition';
+  if (role === 'variation') return 'variation';
+  return 'accessory';
+};
+
+export const getDefaultRestSecondsForRole = (role?: string | null): number =>
+  normalizeLiftRestRole(role) === 'accessory' ? 120 : 180;
+
+export const getSavedRestPresetForRole = (role?: string | null): number => {
+  const normalized = normalizeLiftRestRole(role);
+  const raw = getScopedLocalStorageItem(`${REST_PRESET_STORAGE_PREFIX}:${normalized}`);
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+  if (Number.isFinite(parsed) && parsed >= 15 && parsed <= 900) {
+    return parsed;
+  }
+  return getDefaultRestSecondsForRole(normalized);
+};
+
+export const saveRestPresetForRole = (role: string | null | undefined, seconds: number): void => {
+  const normalized = normalizeLiftRestRole(role);
+  setScopedLocalStorageItem(`${REST_PRESET_STORAGE_PREFIX}:${normalized}`, String(Math.round(seconds)));
+};
+
+export const formatRestPresetChipLabel = (seconds: number): string => {
+  if (seconds === 90) return '90s';
+  if (seconds % 60 === 0) return `${seconds / 60}m`;
+  return `${seconds}s`;
+};
+
+/**
+ * Target the most recently completed set of an exercise first (the set just
+ * performed & filmed), falling back to activeSetId / first incomplete set only
+ * when no set in that exercise has been completed yet.
+ */
+export const resolveFormCheckTargetSet = (
+  sets: WorkoutSet[],
+  activeSetId: string | null,
+): WorkoutSet | undefined => {
+  if (sets.length === 0) return undefined;
+  for (let i = sets.length - 1; i >= 0; i -= 1) {
+    if (sets[i]?.completed) {
+      return sets[i];
+    }
+  }
+  return (
+    (activeSetId ? sets.find((set) => set.id === activeSetId) : undefined) ??
+    sets.find((set) => !set.completed) ??
+    sets[sets.length - 1]
+  );
+};
+
+/**
+ * Default intra-workout load guidance applies ONLY to the immediate next
+ * incomplete working set, protecting planned top-set / back-off structure.
+ */
+export const resolveNextGuidanceTargetSet = (sets: WorkoutSet[]): WorkoutSet | undefined =>
+  sets.find((set) => !set.completed && !set.isWarmup);
+
+export const resolveSetEquipmentMode = (
+  equipment?: string | null,
+): { equipment: 'barbell' | 'dumbbell' | 'bodyweight'; weightStep: number } => {
+  const raw = (equipment ?? '').toLowerCase();
+  if (raw === 'dumbbell') {
+    return { equipment: 'dumbbell', weightStep: 2 };
+  }
+  if (raw === 'bodyweight') {
+    return { equipment: 'bodyweight', weightStep: 2.5 };
+  }
+  return { equipment: 'barbell', weightStep: 2.5 };
+};
 
 const formatClock = (totalSeconds: number): string => {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -62,8 +149,6 @@ const formatClock = (totalSeconds: number): string => {
   const seconds = safe % 60;
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 };
-
-const HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 };
 
 export function WorkoutRecordingScreen() {
   const { t, i18n } = useTranslation();
@@ -89,6 +174,8 @@ export function WorkoutRecordingScreen() {
   const updateSet = useActiveWorkoutStore((state) => state.updateSet);
   const completeSet = useActiveWorkoutStore((state) => state.completeSet);
   const completeWorkout = useActiveWorkoutStore((state) => state.completeWorkout);
+  const discardWorkout = useActiveWorkoutStore((state) => state.discardWorkout);
+  const patchSession = useActiveWorkoutStore((state) => state.patchSession);
   const reorderExercise = useActiveWorkoutStore((state) => state.reorderExercise);
   const setsCompleted = useActiveWorkoutStore((state) => state.getSetsCompleted());
   const setsTotal = useActiveWorkoutStore((state) => state.getSetsTotal());
@@ -105,6 +192,16 @@ export function WorkoutRecordingScreen() {
   const [managingSetsExerciseId, setManagingSetsExerciseId] = useState<string | null>(null);
   const [activeSetId, setActiveSetId] = useState<string | null>(null);
   const [rpeTappedSetId, setRpeTappedSetId] = useState<string | null>(null);
+  const [rpePromptSetId, setRpePromptSetId] = useState<string | null>(null);
+  const [restPresetsByRole, setRestPresetsByRole] = useState<Record<LiftRestRole, number>>(() => ({
+    competition: getSavedRestPresetForRole('competition'),
+    variation: getSavedRestPresetForRole('variation'),
+    accessory: getSavedRestPresetForRole('accessory'),
+  }));
+  const [showSessionMenu, setShowSessionMenu] = useState(false);
+  const [sessionNotesDraft, setSessionNotesDraft] = useState('');
+  const [isSavingNotes, setIsSavingNotes] = useState(false);
+  const [isDiscarding, setIsDiscarding] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [isCompleting, setIsCompleting] = useState(false);
   const [currentPhase, setCurrentPhase] = useState<CyclePhase | undefined>(undefined);
@@ -112,6 +209,7 @@ export function WorkoutRecordingScreen() {
   const [prBannerText, setPrBannerText] = useState<string | null>(null);
   const priorBestMapRef = useRef<Record<string, ExerciseBestStats>>({});
   const prTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rpePulseAnim = useRef(new Animated.Value(1)).current;
   const [programContext, setProgramContext] = useState<{
     programName: string;
     weekNumber: number;
@@ -144,20 +242,21 @@ export function WorkoutRecordingScreen() {
     ? `W${programContext.weekNumber}D${programContext.dayNumber} · ${programContext.title || programContext.programName}`
     : t('workoutRecording.title', { defaultValue: '训练记录' });
 
-  const programPhaseLabel = useMemo(() => {
-    if (!programContext) return '';
-    if (!isZh) return programContext.phase;
-    const labels: Record<string, string> = {
-      entry: '适应期',
-      accumulation: '累积期',
-      intensification: '强化期',
-      deload: '减载期',
-      peak: '冲顶期',
-      test: '测试期',
-      maintenance: '维持期',
-    };
-    return labels[programContext.phase] ?? programContext.phase;
-  }, [isZh, programContext]);
+  const programPhaseLabel = useMemo(
+    () => (programContext ? getPhaseLabel(programContext.phase, isZh) : ''),
+    [isZh, programContext],
+  );
+
+  const activeExercise = useMemo(
+    () =>
+      exercises.find((ex) => ex.sets.some((s) => s.id === activeSetId)) ??
+      exercises.find((ex) => ex.sets.some((s) => !s.completed)) ??
+      exercises[0] ??
+      null,
+    [activeSetId, exercises],
+  );
+  const activeLiftRole = normalizeLiftRestRole(activeExercise?.exercise.role);
+  const activeRolePresetSec = restPresetsByRole[activeLiftRole];
 
   const reportError = (error: unknown) => {
     showAlert(t('common.error'), error instanceof Error ? error.message : String(error));
@@ -240,10 +339,7 @@ export function WorkoutRecordingScreen() {
   };
 
   const openFormCheckForExercise = (workoutExercise: ActiveWorkoutExercise) => {
-    const targetSet =
-      workoutExercise.sets.find((set) => set.id === activeSetId) ??
-      workoutExercise.sets.find((set) => !set.completed) ??
-      workoutExercise.sets[workoutExercise.sets.length - 1];
+    const targetSet = resolveFormCheckTargetSet(workoutExercise.sets, activeSetId);
 
     const query = new URLSearchParams({
       sessionId: session?.id ?? '',
@@ -268,14 +364,77 @@ export function WorkoutRecordingScreen() {
     clearGlobalRest();
   };
 
-  const startRestTimer = (rpeRequired: boolean, meta?: RestTimerReminderMeta | null) => {
-    startGlobalRest(rpeRequired ? 180 : 120, meta);
-  };
+  const startRestTimerForRole = useCallback(
+    (role: string | null | undefined, meta?: RestTimerReminderMeta | null) => {
+      const normalized = normalizeLiftRestRole(role);
+      const seconds = restPresetsByRole[normalized] ?? getSavedRestPresetForRole(normalized);
+      startGlobalRest(seconds, meta);
+    },
+    [restPresetsByRole, startGlobalRest],
+  );
+
+  const handleSelectRestPreset = useCallback(
+    (seconds: number) => {
+      triggerHapticSelection();
+      saveRestPresetForRole(activeLiftRole, seconds);
+      setRestPresetsByRole((prev) => ({
+        ...prev,
+        [activeLiftRole]: seconds,
+      }));
+      const currentExercises = useActiveWorkoutStore.getState().exercises;
+      const ordered = currentExercises.flatMap((ex) =>
+        ex.sets.map((s) => ({ setId: s.id, exerciseId: ex.id, completed: s.completed })),
+      );
+      const nextIncomplete = ordered.find((item) => !item.completed) ?? null;
+      const reminderMeta = buildRestReminderPayload({
+        exercises: currentExercises,
+        nextTarget: nextIncomplete
+          ? { setId: nextIncomplete.setId, exerciseId: nextIncomplete.exerciseId }
+          : null,
+        sessionId: session?.id,
+        locale: i18n.language,
+      });
+      startGlobalRest(seconds, reminderMeta);
+    },
+    [activeLiftRole, i18n.language, session?.id, startGlobalRest],
+  );
 
   const adjustRestTimer = (deltaSec: number) => {
     triggerHapticSelection();
     adjustGlobalRest(deltaSec);
   };
+
+  const promptMissingRpeInline = useCallback(
+    (targetSetId: string) => {
+      triggerHapticImpact('medium');
+      setActiveSetId(targetSetId);
+      setRpeTappedSetId(targetSetId);
+      setRpePromptSetId(targetSetId);
+
+      const owner = useActiveWorkoutStore
+        .getState()
+        .exercises.find((ex) => ex.sets.some((s) => s.id === targetSetId));
+      if (owner) {
+        setExpandedIds((current) => {
+          if (current.has(owner.id)) return current;
+          const next = new Set(current);
+          next.add(owner.id);
+          return next;
+        });
+      }
+
+      if (!reducedMotion && !isWeb) {
+        rpePulseAnim.setValue(0.97);
+        Animated.spring(rpePulseAnim, {
+          toValue: 1,
+          friction: 5,
+          tension: 120,
+          useNativeDriver: true,
+        }).start();
+      }
+    },
+    [isWeb, reducedMotion, rpePulseAnim],
+  );
 
   const isRestTimerActive = restRemainingSec !== null;
   if (restRemainingSec !== null) {
@@ -313,7 +472,7 @@ export function WorkoutRecordingScreen() {
         if (timerState.restRemainingSec !== null) {
           timerState.clearRest();
         } else {
-          timerState.startRest(180);
+          timerState.startRest(getSavedRestPresetForRole(activeLiftRole));
         }
       }
     };
@@ -322,7 +481,7 @@ export function WorkoutRecordingScreen() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, []);
+  }, [activeLiftRole]);
 
   // Smooth unfold/collapse animation for Rest Countdown pill banner
   useEffect(() => {
@@ -482,25 +641,24 @@ export function WorkoutRecordingScreen() {
           ? pendingUpdates.actualRpe
           : latestSet.actualRpe;
       if (rpeRequired && typeof effectiveRpe !== 'number') {
-        // Persist any newly typed weight/reps even when blocking completion for missing RPE
+        // Persist any newly typed weight/reps even when prompting inline for missing RPE
         if (Object.keys(patch).length > 0) {
           await trackWrite(updateSet(db, set.id, patch));
         }
-        triggerHapticSelection();
-        setActiveSetId(set.id);
-        setRpeTappedSetId(set.id);
-        showAlert(t('workout.rpeRequired'), t('workoutRecording.rpeAlertMainLift'));
+        promptMissingRpeInline(set.id);
         return;
       }
 
+      setRpePromptSetId(null);
       triggerHapticImpact('light');
       await trackWrite(updateSet(db, set.id, { ...patch, completed: true }));
 
+      const parentExercise = useActiveWorkoutStore
+        .getState()
+        .exercises.find((ex) => ex.sets.some((item) => item.id === set.id));
+
       // Live PR detection & celebration for completed non-warmup working sets
       if (!latestSet.isWarmup) {
-        const parentExercise = useActiveWorkoutStore
-          .getState()
-          .exercises.find((ex) => ex.sets.some((item) => item.id === set.id));
         const finalWeight =
           'actualWeight' in pendingUpdates
             ? pendingUpdates.actualWeight
@@ -533,8 +691,8 @@ export function WorkoutRecordingScreen() {
             const exLabel = isZh ? parentExercise.exercise.nameZh : parentExercise.exercise.nameEn;
             setPrBannerText(
               isZh
-                ? `🏆 新纪录！${exLabel} ${finalWeight} kg × ${finalReps}（${isWeightPr ? '负重 PR' : `预估 1RM ${e1rm} kg`}）`
-                : `🏆 New PR! ${exLabel} ${finalWeight} kg × ${finalReps} (${isWeightPr ? 'Weight PR' : `e1RM ${e1rm} kg`})`,
+                ? `新纪录 · ${exLabel} ${finalWeight} kg × ${finalReps}（${isWeightPr ? '负重 PR' : `预估 1RM ${e1rm} kg`}）`
+                : `New PR · ${exLabel} ${finalWeight} kg × ${finalReps} (${isWeightPr ? 'Weight PR' : `e1RM ${e1rm} kg`})`,
             );
             if (prTimerRef.current) clearTimeout(prTimerRef.current);
             prTimerRef.current = setTimeout(() => setPrBannerText(null), 5000);
@@ -550,7 +708,10 @@ export function WorkoutRecordingScreen() {
         sessionId: session?.id,
         locale: i18n.language,
       });
-      startRestTimer(rpeRequired, reminderMeta);
+      startRestTimerForRole(
+        parentExercise?.exercise.role ?? (rpeRequired ? 'competition' : 'accessory'),
+        reminderMeta,
+      );
 
       // Automatically advance spotlight to the next incomplete set
       if (nextTarget) {
@@ -593,14 +754,16 @@ export function WorkoutRecordingScreen() {
             .find((item) => item.id === set.id) ?? set;
         const nextRpe = latestSet.actualRpe;
         if (rpeRequired && typeof nextRpe !== 'number') {
-          triggerHapticSelection();
-          setActiveSetId(set.id);
-          setRpeTappedSetId(set.id);
-          showAlert(t('workout.rpeRequired'), t('workoutRecording.rpeAlertMainLift'));
+          promptMissingRpeInline(set.id);
           return;
         }
+        setRpePromptSetId(null);
         triggerHapticImpact('light');
         await trackWrite(completeSet(db, set.id));
+
+        const parentExercise = useActiveWorkoutStore
+          .getState()
+          .exercises.find((ex) => ex.sets.some((item) => item.id === set.id));
 
         // Compute the next target first so the rest timer can carry exact next-set details.
         const nextTarget = findNextIncompleteSet(set.id);
@@ -610,7 +773,10 @@ export function WorkoutRecordingScreen() {
           sessionId: session?.id,
           locale: i18n.language,
         });
-        startRestTimer(rpeRequired, reminderMeta);
+        startRestTimerForRole(
+          parentExercise?.exercise.role ?? (rpeRequired ? 'competition' : 'accessory'),
+          reminderMeta,
+        );
 
         // Automatically advance spotlight to the next incomplete set
         if (nextTarget) {
@@ -643,6 +809,7 @@ export function WorkoutRecordingScreen() {
     }
 
     triggerHapticSelection();
+    setRpePromptSetId((current) => (current === setId ? null : current));
     await trackWrite(updateSet(db, setId, { actualRpe: rpe }));
   };
 
@@ -805,19 +972,71 @@ export function WorkoutRecordingScreen() {
     }
   };
 
+  const handleOpenSessionMenu = () => {
+    triggerHapticSelection();
+    setSessionNotesDraft(session?.notes ?? '');
+    setShowSessionMenu(true);
+  };
+
+  const handleSaveSessionNotes = async () => {
+    if (!db || !session || isSavingNotes) return;
+    setIsSavingNotes(true);
+    try {
+      const trimmed = sessionNotesDraft.trim();
+      await updateWorkoutSession(db, session.id, { notes: trimmed || undefined });
+      patchSession({ notes: trimmed || undefined });
+      triggerHapticSuccess();
+      setShowSessionMenu(false);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setIsSavingNotes(false);
+    }
+  };
+
+  const handleDiscardWorkout = () => {
+    if (!db || isDiscarding) return;
+    confirmAction(
+      isZh ? '放弃本次训练' : 'Discard Workout',
+      isZh
+        ? '确定要放弃本次未完成的训练并清空组记录吗？此操作不可撤销。'
+        : 'Discard this active workout and clear its logged sets? This cannot be undone.',
+      async () => {
+        if (!db) return;
+        setIsDiscarding(true);
+        try {
+          await Promise.allSettled(Array.from(pendingWritesRef.current));
+          await discardWorkout(db);
+          setShowSessionMenu(false);
+          router.replace('/(tabs)' as Href);
+        } catch (error) {
+          reportError(error);
+        } finally {
+          setIsDiscarding(false);
+        }
+      },
+      {
+        confirmText: isZh ? '确认放弃' : 'Discard',
+        cancelText: t('common.cancel', { defaultValue: isZh ? '取消' : 'Cancel' }),
+        destructive: true,
+      },
+    );
+  };
+
   const handleCompleteWorkout = async () => {
     if (!db || !session || completingRef.current) {
       return;
     }
 
-    const missingRpe = exercises.some(
-      (exercise) =>
-        isMainLiftRole(exercise.exercise.role) &&
-        exercise.sets.some((set) => set.completed && typeof set.actualRpe !== 'number'),
-    );
-    if (missingRpe) {
-      showAlert(t('workout.rpeRequired'), t('workoutRecording.rpeAlertAllLifts'));
-      return;
+    for (const exercise of exercises) {
+      if (!isMainLiftRole(exercise.exercise.role)) continue;
+      const missingSet = exercise.sets.find(
+        (set) => set.completed && typeof set.actualRpe !== 'number',
+      );
+      if (missingSet) {
+        promptMissingRpeInline(missingSet.id);
+        return;
+      }
     }
 
     completingRef.current = true;
@@ -860,9 +1079,9 @@ export function WorkoutRecordingScreen() {
 
   const webRestWrapStyle: ViewStyle | undefined = isWeb
     ? ({
-        maxHeight: restBannerVisible ? 64 : 0,
+        maxHeight: restBannerVisible ? 88 : 0,
         opacity: restBannerVisible ? 1 : 0,
-        marginTop: restBannerVisible ? 6 : 0,
+        marginTop: restBannerVisible ? spacing.sm : 0,
         transform: restBannerVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, -6px, 0)',
         overflow: 'hidden',
         transition: reducedMotion
@@ -881,7 +1100,6 @@ export function WorkoutRecordingScreen() {
           <Pressable
             onPress={() => adjustRestTimer(-15)}
             style={({ pressed }) => [styles.restChip, pressed && styles.pressed]}
-            hitSlop={HIT_SLOP}
             accessibilityRole="button"
           >
             <Text style={styles.restChipText}>-15s</Text>
@@ -889,7 +1107,6 @@ export function WorkoutRecordingScreen() {
           <Pressable
             onPress={() => adjustRestTimer(30)}
             style={({ pressed }) => [styles.restChip, pressed && styles.pressed]}
-            hitSlop={HIT_SLOP}
             accessibilityRole="button"
           >
             <Text style={styles.restChipText}>+30s</Text>
@@ -897,7 +1114,6 @@ export function WorkoutRecordingScreen() {
           <Pressable
             onPress={clearRestTimer}
             style={({ pressed }) => [styles.restChip, pressed && styles.pressed]}
-            hitSlop={HIT_SLOP}
             accessibilityRole="button"
           >
             <Text style={styles.restChipText}>{isZh ? '跳过' : 'Skip'}</Text>
@@ -916,7 +1132,6 @@ export function WorkoutRecordingScreen() {
         <Pressable
           onPress={clearRestTimer}
           style={({ pressed }) => [styles.restDoneChip, pressed && styles.pressed]}
-          hitSlop={HIT_SLOP}
           accessibilityRole="button"
         >
           <Text style={styles.restDoneChipText}>{isZh ? '关闭' : 'Close'}</Text>
@@ -934,7 +1149,6 @@ export function WorkoutRecordingScreen() {
               <Pressable
                 onPress={handleBack}
                 style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
-                hitSlop={HIT_SLOP}
                 accessibilityRole="button"
                 accessibilityLabel={t('common.back')}
               >
@@ -954,18 +1168,33 @@ export function WorkoutRecordingScreen() {
                 ) : null}
               </View>
 
-              <Pressable
-                onPress={() => {
-                  triggerHapticSelection();
-                  setShowPicker(true);
-                }}
-                style={({ pressed }) => [styles.addExerciseBtn, pressed && styles.pressed]}
-                hitSlop={HIT_SLOP}
-                accessibilityRole="button"
-                accessibilityLabel={t('workout.addExercise')}
-              >
-                <Text style={styles.addExerciseBtnText}>{isZh ? '+ 动作' : '+ Exercise'}</Text>
-              </Pressable>
+              <View style={styles.headerRightActions}>
+                <Pressable
+                  onPress={() => {
+                    triggerHapticSelection();
+                    setShowPicker(true);
+                  }}
+                  style={({ pressed }) => [styles.addExerciseBtn, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('workout.addExercise')}
+                >
+                  <Text style={styles.addExerciseBtnText}>{isZh ? '+ 动作' : '+ Exercise'}</Text>
+                </Pressable>
+
+                <Pressable
+                  testID="workout-session-menu-btn"
+                  onPress={handleOpenSessionMenu}
+                  style={({ pressed }) => [styles.sessionMenuBtn, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel={isZh ? '训练选项' : 'Session options'}
+                >
+                  <Svg width={18} height={18} viewBox="0 0 22 22" fill="none">
+                    <Circle cx={5.5} cy={11} r={1.6} fill={theme.textSecondary} />
+                    <Circle cx={11} cy={11} r={1.6} fill={theme.textSecondary} />
+                    <Circle cx={16.5} cy={11} r={1.6} fill={theme.textSecondary} />
+                  </Svg>
+                </Pressable>
+              </View>
             </View>
 
             {/* A3 ProgressRing + Set Count Readout (left) + TimerPill (right) */}
@@ -997,12 +1226,51 @@ export function WorkoutRecordingScreen() {
               <TimerPill elapsedSeconds={elapsedSeconds} isRunning={isRunning} />
             </View>
 
+            {/* Per-role remembered rest timer presets (90s · 2m · 3m · 5m) */}
+            <View style={styles.restPresetRow} testID="workout-rest-preset-bar">
+              <View style={styles.restPresetLabelWrap}>
+                <NavIcon name="timer" size={14} color={theme.textTertiary} strokeWidth={1.75} />
+                <Text style={styles.restPresetRoleLabel} numberOfLines={1}>
+                  {`${getExerciseRoleLabel(activeLiftRole, isZh, { short: true })}${isZh ? '休息' : ' Rest'}`}
+                </Text>
+              </View>
+              <View style={styles.restPresetChips}>
+                {REST_PRESET_SECONDS.map((sec) => {
+                  const isSelected = activeRolePresetSec === sec;
+                  return (
+                    <Pressable
+                      key={sec}
+                      testID={`rest-preset-${sec}`}
+                      onPress={() => handleSelectRestPreset(sec)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isSelected }}
+                      style={({ pressed }) => [
+                        styles.restPresetChip,
+                        isSelected && styles.restPresetChipActive,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.restPresetChipText,
+                          isSelected && styles.restPresetChipTextActive,
+                        ]}
+                      >
+                        {formatRestPresetChipLabel(sec)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
             {prBannerText ? (
               <Pressable
                 onPress={() => setPrBannerText(null)}
                 style={styles.prBanner}
                 accessibilityRole="alert"
               >
+                <NavIcon name="achievements" size={16} color={theme.warning} strokeWidth={1.75} />
                 <Text style={styles.prBannerText}>{prBannerText}</Text>
               </Pressable>
             ) : null}
@@ -1070,26 +1338,28 @@ export function WorkoutRecordingScreen() {
                 workoutExercise.exercise.equipment,
                 workoutExercise.exercise.muscleGroups,
               );
-              const remainingWorkingSets = workoutExercise.sets.filter((set) => !set.completed && !set.isWarmup);
+              const nextGuidanceSet = resolveNextGuidanceTargetSet(workoutExercise.sets);
+              const eqMode = resolveSetEquipmentMode(workoutExercise.exercise.equipment);
               const blacklistMatch = matchBlacklistedExercise(workoutExercise.exercise);
               const isManaging = managingSetsExerciseId === workoutExercise.id;
               const allCompletedHaveRpe = completed > 0 && completedSets.every((set) => set.actualRpe != null);
+              const roleLabel = getExerciseRoleLabel(workoutExercise.exercise.role, isZh);
 
               let plannedSummary: string;
               let plannedStatusTone: 'default' | 'warning' | 'success';
               if (rpeRequired) {
                 if (allCompletedHaveRpe && completed === workoutExercise.sets.length) {
-                  plannedSummary = isZh ? '主项 · RPE 已填写' : `${t('workout.mainLift')} · RPE filled`;
+                  plannedSummary = isZh ? `${roleLabel} · RPE 已填写` : `${roleLabel} · RPE filled`;
                   plannedStatusTone = 'success';
                 } else if (allCompletedHaveRpe) {
-                  plannedSummary = isZh ? '主项 · 已记录 RPE' : `${t('workout.mainLift')} · RPE logged`;
+                  plannedSummary = isZh ? `${roleLabel} · 已记录 RPE` : `${roleLabel} · RPE logged`;
                   plannedStatusTone = 'success';
                 } else {
-                  plannedSummary = `${t('workout.mainLift')} · ${t('workout.rpeRequired')}`;
+                  plannedSummary = `${roleLabel} · ${t('workout.rpeRequired')}`;
                   plannedStatusTone = 'warning';
                 }
               } else {
-                plannedSummary = t('workout.accessoryWork');
+                plannedSummary = roleLabel || t('workout.accessoryWork');
                 plannedStatusTone = 'default';
               }
 
@@ -1102,7 +1372,7 @@ export function WorkoutRecordingScreen() {
               const menuActions: ExerciseCardMenuAction[] = [
                 {
                   id: 'generate-warmup',
-                  icon: '🔥',
+                  icon: '↗',
                   label: isZh ? '生成热身爬坡组' : 'Generate Warm-up Ramp',
                   onPress: () => void handleGenerateWarmup(workoutExercise),
                 },
@@ -1110,7 +1380,7 @@ export function WorkoutRecordingScreen() {
                   ? [
                       {
                         id: 'form-check',
-                        icon: '📹',
+                        icon: '◎',
                         label: t('formCheck.menuAction', {
                           defaultValue: isZh ? '动作分析' : 'Form Check',
                         }),
@@ -1197,13 +1467,13 @@ export function WorkoutRecordingScreen() {
                             triggerHapticSelection();
                             openFormCheckForExercise(workoutExercise);
                           }}
-                          hitSlop={HIT_SLOP}
                           accessibilityRole="button"
                           accessibilityLabel={isZh ? 'VBT 测速' : 'VBT Form Check'}
                           style={({ pressed }) => [styles.vbtPill, pressed && styles.pressed]}
                         >
+                          <NavIcon name="form-check" size={14} color={theme.primary} strokeWidth={1.75} />
                           <Text style={styles.vbtPillText}>
-                            {isZh ? '📹 测速' : '📹 VBT'}
+                            {isZh ? '测速' : 'VBT'}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -1213,7 +1483,6 @@ export function WorkoutRecordingScreen() {
                           event?.stopPropagation?.();
                           handleTogglePain(workoutExercise.id);
                         }}
-                        hitSlop={HIT_SLOP}
                         accessibilityRole="button"
                         accessibilityState={{ selected: hasPain }}
                         accessibilityLabel={painLabel}
@@ -1242,7 +1511,6 @@ export function WorkoutRecordingScreen() {
                           setManagingSetsExerciseId(null);
                         }}
                         style={({ pressed }) => [styles.managingDoneBtn, pressed && styles.pressed]}
-                        hitSlop={HIT_SLOP}
                         accessibilityRole="button"
                       >
                         <Text style={styles.managingDoneText}>{isZh ? '完成' : 'Done'}</Text>
@@ -1285,31 +1553,26 @@ export function WorkoutRecordingScreen() {
                         {guidance.title}
                       </Text>
                       <Text style={styles.guidanceText}>{guidance.message}</Text>
-                      {suggestedNextWeight != null && remainingWorkingSets.length > 0 && db ? (
+                      {suggestedNextWeight != null && nextGuidanceSet && db ? (
                         <Pressable
                           testID={`apply-guidance-${workoutExercise.id}`}
                           accessibilityRole="button"
                           onPress={() => {
                             triggerHapticSelection();
                             if (!db) return;
-                            const database = db;
-                            void (async () => {
-                              for (const set of remainingWorkingSets) {
-                                await trackWrite(
-                                  updateSet(database, set.id, {
-                                    actualWeight: suggestedNextWeight,
-                                    plannedWeight: set.plannedWeight ?? suggestedNextWeight,
-                                  }),
-                                );
-                              }
-                            })();
+                            void trackWrite(
+                              updateSet(db, nextGuidanceSet.id, {
+                                actualWeight: suggestedNextWeight,
+                                plannedWeight: nextGuidanceSet.plannedWeight ?? suggestedNextWeight,
+                              }),
+                            );
                           }}
                           style={({ pressed }) => [styles.guidanceApplyBtn, pressed && styles.pressed]}
                         >
                           <Text style={styles.guidanceApplyBtnText}>
                             {isZh
-                              ? `一键应用 ${suggestedNextWeight} kg 到剩余组`
-                              : `Apply ${suggestedNextWeight} kg to remaining sets`}
+                              ? `应用 ${suggestedNextWeight} kg 到下一组（第 ${nextGuidanceSet.setNumber} 组）`
+                              : `Apply ${suggestedNextWeight} kg to next set (Set ${nextGuidanceSet.setNumber})`}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -1326,7 +1589,8 @@ export function WorkoutRecordingScreen() {
 
                   {workoutExercise.sets.map((set) => {
                     const isSpotlight = activeSetId === set.id;
-                    const showInlineRpe = isSpotlight && (rpeRequired || rpeTappedSetId === set.id);
+                    const isRpePrompted = rpePromptSetId === set.id && set.actualRpe == null;
+                    const showInlineRpe = isSpotlight && (rpeRequired || rpeTappedSetId === set.id || isRpePrompted);
 
                     return (
                       <View key={set.id} style={styles.setBlock}>
@@ -1346,6 +1610,13 @@ export function WorkoutRecordingScreen() {
                           isWarmup={set.isWarmup}
                           rpeRequired={rpeRequired}
                           isSpotlight={isSpotlight}
+                          equipment={eqMode.equipment}
+                          weightStep={eqMode.weightStep}
+                          repStep={1}
+                          showQuickSteppers={isSpotlight && !set.completed}
+                          showPlateVisualizerToggle={
+                            isSpotlight && !set.completed && eqMode.equipment !== 'bodyweight'
+                          }
                           onFocusSet={() => {
                             if (activeSetId !== set.id) {
                               triggerHapticSelection();
@@ -1359,11 +1630,26 @@ export function WorkoutRecordingScreen() {
                           }}
                           spotlightFooter={
                             showInlineRpe ? (
-                              <RpeSelector
-                                value={set.actualRpe ?? null}
-                                required={rpeRequired}
-                                onChange={(rpe) => void handleRpeChange(set.id, rpe)}
-                              />
+                              <Animated.View
+                                testID={isRpePrompted ? `rpe-inline-prompt-${set.id}` : undefined}
+                                style={[
+                                  isRpePrompted && styles.rpeInlinePromptBox,
+                                  isRpePrompted && !isWeb && { transform: [{ scale: rpePulseAnim }] },
+                                ]}
+                              >
+                                {isRpePrompted ? (
+                                  <Text style={styles.rpeInlinePromptText}>
+                                    {isZh
+                                      ? '请先点选本组 RPE 后再勾选完成'
+                                      : 'Select RPE below to complete this main-lift set'}
+                                  </Text>
+                                ) : null}
+                                <RpeSelector
+                                  value={set.actualRpe ?? null}
+                                  required={rpeRequired}
+                                  onChange={(rpe) => void handleRpeChange(set.id, rpe)}
+                                />
+                              </Animated.View>
                             ) : undefined
                           }
                           onUpdate={(field, value) => void handleSetUpdate(set, field, value, rpeRequired)}
@@ -1376,7 +1662,6 @@ export function WorkoutRecordingScreen() {
                           <Pressable
                             onPress={() => void handleRemoveSet(workoutExercise.id, set.id)}
                             style={({ pressed }) => [styles.deleteSetBtn, pressed && styles.pressed]}
-                            hitSlop={HIT_SLOP}
                             accessibilityRole="button"
                             accessibilityLabel={t('workoutRecording.deleteSet', { number: set.setNumber })}
                           >
@@ -1390,7 +1675,7 @@ export function WorkoutRecordingScreen() {
                   <View style={styles.addSetWrap}>
                     {!hasWarmupSets && firstWorkingLoad > 20 ? (
                       <Button
-                        title={isZh ? '🔥 生成热身组' : '🔥 Warm-up Ramp'}
+                        title={isZh ? '生成热身组' : 'Warm-up Ramp'}
                         onPress={() => void handleGenerateWarmup(workoutExercise)}
                         variant="ghost"
                         size="sm"
@@ -1440,6 +1725,61 @@ export function WorkoutRecordingScreen() {
           onSelect={() => setShowPicker(false)}
           onClose={() => setShowPicker(false)}
         />
+
+        <AnimatedSheet
+          visible={showSessionMenu}
+          onClose={() => setShowSessionMenu(false)}
+          testID="workout-session-menu-sheet"
+        >
+          <SheetHeader
+            title={isZh ? '本次训练选项' : 'Session Options'}
+            subtitle={session?.date}
+            onClose={() => setShowSessionMenu(false)}
+            showDivider
+            testID="workout-session-menu-header"
+          />
+          <View style={[styles.sessionSheetBody, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]}>
+            <View style={styles.sessionNotesSection}>
+              <Text style={styles.sessionSectionLabel}>
+                {isZh ? '训练备注' : 'Session Notes'}
+              </Text>
+              <TextInput
+                testID="workout-session-notes-input"
+                value={sessionNotesDraft}
+                onChangeText={setSessionNotesDraft}
+                placeholder={
+                  isZh
+                    ? '记录睡眠、体感、装备或今日训练重点…'
+                    : 'Log readiness, sleep, gear, or session cues…'
+                }
+                placeholderTextColor={theme.textTertiary}
+                multiline
+                textAlignVertical="top"
+                style={styles.sessionNotesInput}
+              />
+              <Button
+                testID="save-session-notes-btn"
+                title={isZh ? '保存训练备注' : 'Save Session Notes'}
+                onPress={() => void handleSaveSessionNotes()}
+                loading={isSavingNotes}
+                disabled={!db || !session || isSavingNotes}
+                fullWidth
+              />
+            </View>
+
+            <View style={styles.sessionDangerSection}>
+              <Button
+                testID="discard-workout-btn"
+                title={isZh ? '放弃本次训练' : 'Discard Workout'}
+                variant="dangerSoft"
+                onPress={handleDiscardWorkout}
+                loading={isDiscarding}
+                disabled={!db || isDiscarding}
+                fullWidth
+              />
+            </View>
+          </View>
+        </AnimatedSheet>
       </SafeAreaView>
     </ScreenTransition>
   );
@@ -1460,16 +1800,16 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
     },
     header: {
       paddingHorizontal: spacing.lg,
-      paddingBottom: spacing.sm + 2,
+      paddingBottom: spacing.sm,
       backgroundColor: theme.background,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: theme.divider,
     },
     headerInner: {
-      gap: spacing.xs + 2,
+      gap: spacing.sm,
     },
     headerTopRow: {
-      minHeight: 46,
+      minHeight: 44,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
@@ -1506,8 +1846,14 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       fontWeight: '500',
       textAlign: 'center',
     },
+    headerRightActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      flexShrink: 0,
+    },
     addExerciseBtn: {
-      minHeight: 40,
+      minHeight: 44,
       minWidth: 44,
       paddingHorizontal: spacing.md,
       borderRadius: radius.sm,
@@ -1516,6 +1862,16 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       justifyContent: 'center',
     },
     addExerciseBtnText: { ...typography.footnote, color: theme.primary, fontWeight: '600' },
+    sessionMenuBtn: {
+      width: 44,
+      height: 44,
+      borderRadius: radius.sm,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     cockpitRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1553,14 +1909,62 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       fontWeight: '400',
       fontVariant: ['tabular-nums'],
     },
+    restPresetRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+    },
+    restPresetLabelWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      flexShrink: 1,
+    },
+    restPresetRoleLabel: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '600',
+    },
+    restPresetChips: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      flexShrink: 0,
+    },
+    restPresetChip: {
+      minHeight: 44,
+      minWidth: 48,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radius.sm,
+      borderWidth: 1,
+      borderColor: theme.borderLight,
+      backgroundColor: theme.surfaceMuted,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    restPresetChipActive: {
+      borderColor: theme.primaryBorder,
+      backgroundColor: theme.primarySoft,
+    },
+    restPresetChipText: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
+    },
+    restPresetChipTextActive: {
+      color: theme.primary,
+      fontWeight: '700',
+    },
     restPill: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: spacing.sm,
       paddingLeft: spacing.md,
-      paddingRight: spacing.xs + 2,
-      paddingVertical: spacing.xs + 2,
+      paddingRight: spacing.sm,
+      paddingVertical: spacing.xs,
       borderRadius: radius.md,
       backgroundColor: theme.primarySoft,
       borderWidth: 1,
@@ -1573,11 +1977,11 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       fontVariant: ['tabular-nums'],
       flexShrink: 1,
     },
-    restActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2 },
+    restActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
     restChip: {
-      minHeight: 34,
+      minHeight: 44,
       minWidth: 44,
-      paddingHorizontal: spacing.sm + 2,
+      paddingHorizontal: spacing.sm,
       alignItems: 'center',
       justifyContent: 'center',
       borderRadius: radius.sm,
@@ -1585,15 +1989,15 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       borderColor: theme.primaryBorder,
       backgroundColor: theme.surface,
     },
-    restChipText: { ...typography.caption, color: theme.primary, fontWeight: '500' },
+    restChipText: { ...typography.caption, color: theme.primary, fontWeight: '600', fontVariant: ['tabular-nums'] },
     restDonePill: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       gap: spacing.sm,
       paddingLeft: spacing.md,
-      paddingRight: spacing.xs + 2,
-      paddingVertical: spacing.xs + 2,
+      paddingRight: spacing.sm,
+      paddingVertical: spacing.xs,
       borderRadius: radius.md,
       backgroundColor: successBg,
       borderWidth: 1,
@@ -1601,7 +2005,7 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
     },
     restDoneText: { ...typography.footnote, color: successText, fontWeight: '600', flexShrink: 1 },
     restDoneChip: {
-      minHeight: 34,
+      minHeight: 44,
       minWidth: 44,
       paddingHorizontal: spacing.md,
       alignItems: 'center',
@@ -1635,10 +2039,13 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       flex: 1,
     },
     managingDoneBtn: {
+      minHeight: 44,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
       borderRadius: radius.sm,
       backgroundColor: theme.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     managingDoneText: {
       ...typography.caption,
@@ -1648,8 +2055,8 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
     columnHeaderRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: spacing.xs + 3,
-      paddingHorizontal: spacing.xs + 2,
+      gap: spacing.sm,
+      paddingHorizontal: spacing.xs,
       paddingBottom: spacing.xs,
       marginBottom: 2,
     },
@@ -1660,8 +2067,25 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
     colRpe: { flex: 0.95, textAlign: 'center' },
     colDone: { width: 44, textAlign: 'center' },
     setBlock: { marginBottom: 2 },
+    rpeInlinePromptBox: {
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: theme.warningBorder,
+      backgroundColor: theme.warningSoft,
+      paddingHorizontal: spacing.sm,
+      paddingTop: spacing.sm,
+      paddingBottom: spacing.xs,
+      marginTop: spacing.xs,
+    },
+    rpeInlinePromptText: {
+      ...typography.caption,
+      color: theme.warning,
+      fontWeight: '600',
+      paddingHorizontal: spacing.xs,
+      marginBottom: spacing.xs,
+    },
     deleteSetBtn: {
-      minHeight: 40,
+      minHeight: 44,
       marginTop: spacing.xs,
       marginBottom: spacing.xs,
       alignSelf: 'flex-start',
@@ -1702,9 +2126,9 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
     guidanceApplyBtn: {
       alignSelf: 'flex-start',
       marginTop: spacing.sm,
-      minHeight: 40,
+      minHeight: 44,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.xs + 2,
+      paddingVertical: spacing.xs,
       borderRadius: radius.sm,
       backgroundColor: theme.primary,
       alignItems: 'center',
@@ -1717,12 +2141,15 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
     },
     headerActionRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
-      gap: spacing.xs + 2,
+      gap: spacing.sm,
     },
     vbtPill: {
-      minHeight: 32,
-      paddingHorizontal: spacing.sm + 2,
+      minHeight: 44,
+      flexDirection: 'row',
+      gap: spacing.xs,
+      paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
       borderRadius: radius.sm,
       borderWidth: 1,
@@ -1735,11 +2162,11 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
       ...typography.caption,
       fontSize: 12,
       color: theme.primary,
-      fontWeight: '500',
+      fontWeight: '600',
     },
     painPill: {
-      minHeight: 32,
-      paddingHorizontal: spacing.sm + 2,
+      minHeight: 44,
+      paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
       borderRadius: radius.sm,
       borderWidth: 1,
@@ -1787,22 +2214,57 @@ const createStyles = (theme: ReturnType<typeof useThemeColors>) => {
     },
     prBanner: {
       marginTop: spacing.sm,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.sm,
       borderRadius: radius.md,
       backgroundColor: theme.warningSoft,
       borderWidth: 1,
       borderColor: theme.warningBorder,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm + 2,
+      paddingVertical: spacing.sm,
     },
     prBannerText: {
       ...typography.footnote,
       color: theme.warning,
       fontWeight: '600',
       textAlign: 'center',
+      flexShrink: 1,
+    },
+    sessionSheetBody: {
+      paddingHorizontal: spacing.lg,
+      paddingTop: spacing.md,
+      gap: spacing.lg,
+    },
+    sessionNotesSection: {
+      gap: spacing.sm,
+    },
+    sessionSectionLabel: {
+      ...typography.caption,
+      color: theme.textSecondary,
+      fontWeight: '600',
+      textTransform: 'uppercase',
+      letterSpacing: 0.4,
+    },
+    sessionNotesInput: {
+      ...typography.callout,
+      minHeight: 96,
+      borderRadius: radius.md,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.surfaceSecondary,
+      color: theme.textPrimary,
+      padding: spacing.md,
+    },
+    sessionDangerSection: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.divider,
+      paddingTop: spacing.md,
     },
     footerBar: {
       paddingHorizontal: spacing.lg,
-      paddingTop: spacing.sm + 2,
+      paddingTop: spacing.sm,
       backgroundColor: theme.background,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: theme.divider,

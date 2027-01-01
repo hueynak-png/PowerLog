@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useContext } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -8,9 +8,9 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 
-import { AnimatedSheet, Button, TextField } from '@/src/components/ui';
+import { AnimatedSheet, Button, SheetHeader, TextField } from '@/src/components/ui';
 import { FOOD_CATEGORIES, searchFoods } from '@/src/data/foodDatabase';
 import type { FoodCategory, FoodItem } from '@/src/data/foodDatabase';
 import type { NutritionFoodLogItem, NutritionPreset } from '@/src/domain/types';
@@ -187,7 +187,7 @@ export function FoodPickerSheet({
 }: FoodPickerSheetProps) {
   const theme = useThemeColors();
   const styles = React.useMemo(() => createStyles(theme), [theme]);
-  const insets = useSafeAreaInsets();
+  const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
   const { height: windowHeight } = useWindowDimensions();
 
   const [mode, setMode] = React.useState<PickerMode>('catalog');
@@ -243,7 +243,7 @@ export function FoodPickerSheet({
 
   /* -------------------------- responsive heights ------------------------- */
 
-  const footerBottomPad = Math.max(insets.bottom, spacing.md);
+  const footerBottomPad = Math.max(bottomInset, spacing.md);
 
   const listHeight = React.useMemo(() => {
     const sheetHeight = windowHeight * 0.88;
@@ -536,12 +536,12 @@ export function FoodPickerSheet({
       ? [
           `已选 ${selectedItems.length} 项`,
           `${formatInt(totals.calories)} kcal`,
-          `蛋白 ${totals.protein}g`,
+          `蛋白 ${formatMacro(totals.protein)}g`,
         ]
       : [
           `${selectedItems.length} selected`,
           `${formatInt(totals.calories)} kcal`,
-          `Protein ${totals.protein}g`,
+          `Protein ${formatMacro(totals.protein)}g`,
         ];
     return parts.join(' · ');
   }, [isZh, selectedItems.length, totals]);
@@ -618,24 +618,17 @@ export function FoodPickerSheet({
   const toggleLabel =
     mode === 'custom' ? (isZh ? '返回列表' : 'Back') : isZh ? '+ 自定义' : '+ Custom';
 
-  const doneLabel = isZh ? '完成' : 'Done';
-
   return (
     <AnimatedSheet visible={visible} onClose={onClose} maxHeight="88%">
       {/* ------------------------------ header ------------------------------ */}
-      <View style={styles.header}>
-        <View style={styles.headerTitleWrap}>
-          <Text style={styles.headerTitle} numberOfLines={2}>
-            {headerTitle}
-          </Text>
-          {toast ? (
-            <Text style={styles.toastText} numberOfLines={2}>
-              {toast}
-            </Text>
-          ) : null}
-        </View>
-
-        <View style={styles.headerActions}>
+      <SheetHeader
+        title={headerTitle}
+        subtitle={toast ?? undefined}
+        onClose={handleDone}
+        closeLabel={isZh ? '关闭添加食物' : 'Close food picker'}
+        showDivider
+        testID="food-picker-header"
+        rightAction={
           <Pressable
             onPress={handleToggleMode}
             style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
@@ -646,26 +639,8 @@ export function FoodPickerSheet({
               {toggleLabel}
             </Text>
           </Pressable>
-
-          <Pressable
-            onPress={handleDone}
-            style={({ pressed }) => [
-              styles.headerButton,
-              styles.headerButtonPrimary,
-              pressed && styles.pressed,
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel={doneLabel}
-          >
-            <Text
-              style={[styles.headerButtonText, styles.headerButtonTextPrimary]}
-              numberOfLines={1}
-            >
-              {doneLabel}
-            </Text>
-          </Pressable>
-        </View>
-      </View>
+        }
+      />
 
       {/* ------------------------------ catalog ----------------------------- */}
       {mode === 'catalog' ? (
@@ -986,39 +961,8 @@ export function FoodPickerSheet({
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
     /* header ------------------------------------------------------------- */
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.sm,
-      paddingBottom: spacing.md,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.divider,
-      gap: spacing.sm,
-    },
-    headerTitleWrap: {
-      flex: 1,
-      minWidth: 0,
-    },
-    headerTitle: {
-      ...typography.title3,
-      color: theme.textPrimary,
-    },
-    toastText: {
-      ...typography.caption,
-      color: theme.success,
-      fontWeight: '700',
-      marginTop: 2,
-    },
-    headerActions: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      flexShrink: 0,
-      gap: spacing.xs,
-    },
     headerButton: {
-      minHeight: 36,
+      minHeight: 44,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
       borderRadius: radius.sm,
@@ -1028,17 +972,10 @@ const createStyles = (theme: ColorPalette) =>
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
     },
-    headerButtonPrimary: {
-      backgroundColor: theme.primary,
-      borderColor: theme.primary,
-    },
     headerButtonText: {
       ...typography.footnote,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textSecondary,
-    },
-    headerButtonTextPrimary: {
-      color: theme.primaryText,
     },
     pressed: {
       opacity: 0.72,
@@ -1070,9 +1007,9 @@ const createStyles = (theme: ColorPalette) =>
       paddingVertical: spacing.sm,
     },
     searchClear: {
-      width: 28,
-      height: 28,
-      borderRadius: radius.full,
+      width: 32,
+      height: 32,
+      borderRadius: radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: theme.surfacePressed,
@@ -1081,7 +1018,7 @@ const createStyles = (theme: ColorPalette) =>
     searchClearText: {
       fontSize: 16,
       lineHeight: 18,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textSecondary,
     },
 
@@ -1096,7 +1033,7 @@ const createStyles = (theme: ColorPalette) =>
       alignItems: 'center',
     },
     chip: {
-      minHeight: 36,
+      minHeight: 44,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
       borderRadius: radius.sm,
@@ -1112,7 +1049,7 @@ const createStyles = (theme: ColorPalette) =>
     },
     chipText: {
       ...typography.footnote,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textSecondary,
     },
     chipTextSelected: {
@@ -1268,7 +1205,7 @@ const createStyles = (theme: ColorPalette) =>
     presetDeleteButton: {
       width: 44,
       height: 44,
-      borderRadius: radius.full,
+      borderRadius: radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: theme.surface,
@@ -1279,7 +1216,7 @@ const createStyles = (theme: ColorPalette) =>
     presetDeleteText: {
       fontSize: 18,
       lineHeight: 20,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.textSecondary,
     },
 

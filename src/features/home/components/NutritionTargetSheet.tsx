@@ -1,9 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AnimatedSheet, Button, NumberField } from '@/src/components/ui';
-import { useColorScheme } from '@/components/useColorScheme';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
+import {
+  AnimatedSheet,
+  Button,
+  NumberField,
+  SegmentedSlider,
+  SheetHeader,
+} from '@/src/components/ui';
+import type { SegmentedOption } from '@/src/components/ui/MotionPrimitives';
 import type {
   NutritionCyclingMode,
   NutritionDayType,
@@ -49,12 +55,6 @@ export interface NutritionTargetSheetProps {
 type TargetMode = 'auto' | 'custom';
 type SubMode = 'auto' | 'custom';
 type BoostKey = 'auto' | '6' | '10' | '14';
-
-interface SegmentOption<T extends string> {
-  key: T;
-  label: string;
-  testID?: string;
-}
 
 interface BoostPreset {
   key: BoostKey;
@@ -173,52 +173,6 @@ interface PreviewRow {
   plan: MacroDayPlan;
 }
 
-type SheetStyles = ReturnType<typeof createStyles>;
-
-interface SegmentedControlProps<T extends string> {
-  options: ReadonlyArray<SegmentOption<T>>;
-  value: T;
-  onChange: (key: T) => void;
-  styles: SheetStyles;
-}
-
-function SegmentedControl<T extends string>({
-  options,
-  value,
-  onChange,
-  styles,
-}: SegmentedControlProps<T>) {
-  return (
-    <View style={styles.segmentRow} accessibilityRole="tablist">
-      {options.map((option) => {
-        const selected = option.key === value;
-        return (
-          <Pressable
-            key={option.key}
-            onPress={() => onChange(option.key)}
-            style={({ pressed }) => [
-              styles.segment,
-              selected && styles.segmentSelected,
-              pressed && styles.segmentPressed,
-            ]}
-            accessibilityRole="tab"
-            accessibilityLabel={option.label}
-            accessibilityState={{ selected }}
-            testID={option.testID}
-          >
-            <Text
-              style={[styles.segmentText, selected && styles.segmentTextSelected]}
-              numberOfLines={1}
-            >
-              {option.label}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
 export function NutritionTargetSheet({
   visible,
   isZh,
@@ -230,10 +184,9 @@ export function NutritionTargetSheet({
   onClose,
 }: NutritionTargetSheetProps) {
   const colors = useThemeColors();
-  const isDark = useColorScheme() === 'dark';
   const { t } = useTranslation();
-  const insets = useSafeAreaInsets();
-  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
+  const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
+  const styles = useMemo(() => createStyles(colors), [colors]);
 
   const saveHandler = onSaveTargets ?? onSave;
   const bodyweight = isPositiveFinite(latestBodyweightKg) ? latestBodyweightKg : null;
@@ -314,20 +267,17 @@ export function NutritionTargetSheet({
     goal,
   }).fullTargets;
 
-  const goalOptions: ReadonlyArray<SegmentOption<NutritionGoal>> = GOAL_OPTIONS.map(
-    (option) => ({
-      key: option.key,
-      label: String(
-        t(option.i18nKey, {
-          defaultValue: isZh ? option.zhFallback : option.enFallback,
-        }),
-      ),
-      testID: `nutrition-goal-${option.key}`,
-    }),
-  );
+  const goalOptions: Array<SegmentedOption<NutritionGoal>> = GOAL_OPTIONS.map((option) => ({
+    value: option.key,
+    label: String(
+      t(option.i18nKey, {
+        defaultValue: isZh ? option.zhFallback : option.enFallback,
+      }),
+    ),
+  }));
 
   const goalLabel =
-    goalOptions.find((option) => option.key === goal)?.label ??
+    goalOptions.find((option) => option.value === goal)?.label ??
     (isZh ? '维持' : 'Maintain');
 
   const weeklyRatePct = (() => {
@@ -521,60 +471,52 @@ export function NutritionTargetSheet({
   /* Options                                                                */
   /* ---------------------------------------------------------------------- */
 
-  const cyclingOptions: ReadonlyArray<SegmentOption<NutritionCyclingMode>> = [
+  const cyclingOptions: Array<SegmentedOption<NutritionCyclingMode>> = [
     {
-      key: 'training_rest',
+      value: 'training_rest',
       label: isZh ? '训练/休息' : 'Train/Rest',
-      testID: 'nutrition-cycling-training_rest',
     },
     {
-      key: 'intensity_tiered',
+      value: 'intensity_tiered',
       label: isZh ? '三档强度' : '3-Tier',
-      testID: 'nutrition-cycling-intensity_tiered',
     },
     {
-      key: 'flat',
+      value: 'flat',
       label: isZh ? '每日持平' : 'Flat',
-      testID: 'nutrition-cycling-flat',
     },
   ];
 
   const boostPresets = buildBoostPresets(isZh);
 
-  const boostOptions: ReadonlyArray<SegmentOption<BoostKey>> = boostPresets.map(
-    (preset) => ({
-      key: preset.key,
-      label: preset.label,
-      testID: `nutrition-boost-${preset.key}`,
-    }),
-  );
+  const boostOptions: Array<SegmentedOption<BoostKey>> = boostPresets.map((preset) => ({
+    value: preset.key,
+    label: preset.label,
+  }));
 
-  const rolloverOptions: ReadonlyArray<SegmentOption<NutritionRolloverMode>> = [
+  const rolloverOptions: Array<SegmentedOption<NutritionRolloverMode>> = [
     {
-      key: 'gentle_weekly',
+      value: 'gentle_weekly',
       label: isZh ? '温和周结转' : 'Gentle weekly',
-      testID: 'nutrition-rollover-gentle_weekly',
     },
     {
-      key: 'off',
+      value: 'off',
       label: isZh ? '仅记录不回调' : 'Log only',
-      testID: 'nutrition-rollover-off',
     },
   ];
 
-  const modeOptions: ReadonlyArray<SegmentOption<TargetMode>> = [
-    { key: 'auto', label: isZh ? '自动推荐' : 'Auto', testID: 'nutrition-target-mode-auto' },
-    { key: 'custom', label: isZh ? '自定义' : 'Custom', testID: 'nutrition-target-mode-custom' },
+  const modeOptions: Array<SegmentedOption<TargetMode>> = [
+    { value: 'auto', label: isZh ? '自动推荐' : 'Auto' },
+    { value: 'custom', label: isZh ? '自定义' : 'Custom' },
   ];
 
-  const fatModeOptions: ReadonlyArray<SegmentOption<SubMode>> = [
-    { key: 'auto', label: isZh ? '自动' : 'Auto', testID: 'nutrition-fat-mode-auto' },
-    { key: 'custom', label: isZh ? '自定义' : 'Custom', testID: 'nutrition-fat-mode-custom' },
+  const fatModeOptions: Array<SegmentedOption<SubMode>> = [
+    { value: 'auto', label: isZh ? '自动' : 'Auto' },
+    { value: 'custom', label: isZh ? '自定义' : 'Custom' },
   ];
 
-  const carbModeOptions: ReadonlyArray<SegmentOption<SubMode>> = [
-    { key: 'auto', label: isZh ? '自动' : 'Auto', testID: 'nutrition-carb-mode-auto' },
-    { key: 'custom', label: isZh ? '自定义' : 'Custom', testID: 'nutrition-carb-mode-custom' },
+  const carbModeOptions: Array<SegmentedOption<SubMode>> = [
+    { value: 'auto', label: isZh ? '自动' : 'Auto' },
+    { value: 'custom', label: isZh ? '自定义' : 'Custom' },
   ];
 
   /* ---------------------------------------------------------------------- */
@@ -753,7 +695,7 @@ export function NutritionTargetSheet({
           ? '训练日上浮、休息日回落，周总热量守恒。'
           : 'Training days above, rest days below — weekly calories conserved.';
 
-  const bottomPadding = Math.max(insets.bottom, spacing.lg) + spacing.md;
+  const bottomPadding = Math.max(bottomInset, spacing.lg) + spacing.md;
 
   return (
     <AnimatedSheet
@@ -762,45 +704,32 @@ export function NutritionTargetSheet({
       maxHeight="88%"
       contentStyle={styles.sheetContainer}
     >
+      <SheetHeader
+        title={isZh ? '营养目标' : 'Nutrition Targets'}
+        subtitle={
+          isZh
+            ? '设定阶段目标、训练联动分档与四维宏量，保存后立即应用到每日推荐。'
+            : 'Set your phase goal, training-linked tiers and all four macros — saved values apply immediately.'
+        }
+        onClose={onClose}
+        closeLabel={isZh ? '关闭营养目标' : 'Close nutrition targets'}
+        showDivider
+        testID="nutrition-target-header"
+      />
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.header}>
-          <View style={styles.headerTopRow}>
-            <Text style={styles.title} accessibilityRole="header">
-              {isZh ? '营养目标' : 'Nutrition Targets'}
-            </Text>
-            <Pressable
-              onPress={onClose}
-              style={({ pressed }) => [
-                styles.closeButton,
-                pressed && styles.segmentPressed,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={isZh ? '关闭营养目标' : 'Close nutrition targets'}
-              testID="nutrition-target-close"
-            >
-              <Text style={styles.closeButtonText}>✕</Text>
-            </Pressable>
-          </View>
-          <Text style={styles.subtitle}>
-            {isZh
-              ? '设定阶段目标、训练联动分档与四维宏量，保存后立即应用到每日推荐。'
-              : 'Set your phase goal, training-linked tiers and all four macros — saved values apply immediately.'}
-          </Text>
-        </View>
-
         {/* 1. Phase goal -------------------------------------------------- */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{isZh ? '目标阶段' : 'PHASE GOAL'}</Text>
-          <SegmentedControl
+          <SegmentedSlider
             options={goalOptions}
             value={goal}
             onChange={handleSelectGoal}
-            styles={styles}
+            testID="nutrition-goal"
           />
           <View style={styles.rateRow}>
             <Text style={styles.rateLabel}>
@@ -817,22 +746,22 @@ export function NutritionTargetSheet({
           <Text style={styles.sectionTitle}>
             {isZh ? '训练联动分档' : 'TRAINING-LINKED TIERS'}
           </Text>
-          <SegmentedControl
+          <SegmentedSlider
             options={cyclingOptions}
             value={cyclingMode}
             onChange={handleSelectCycling}
-            styles={styles}
+            testID="nutrition-cycling"
           />
           {cyclingMode !== 'flat' && (
             <View style={styles.subBlock}>
               <Text style={styles.subLabel}>
                 {isZh ? '训练日热量上浮' : 'Training day calorie boost'}
               </Text>
-              <SegmentedControl
+              <SegmentedSlider
                 options={boostOptions}
                 value={boostKeyFor(boostPct)}
                 onChange={handleSelectBoost}
-                styles={styles}
+                testID="nutrition-boost"
               />
               {isAutoBoost && autoBoostHint !== null && (
                 <Text style={styles.autoBoostHint}>{autoBoostHint}</Text>
@@ -849,11 +778,11 @@ export function NutritionTargetSheet({
           <Text style={styles.sectionTitle}>
             {isZh ? '跨日动态调节' : 'CROSS-DAY ADJUSTMENT'}
           </Text>
-          <SegmentedControl
+          <SegmentedSlider
             options={rolloverOptions}
             value={rolloverMode}
             onChange={handleSelectRollover}
-            styles={styles}
+            testID="nutrition-rollover"
           />
           <Text style={styles.sectionHint}>
             {isZh
@@ -869,11 +798,11 @@ export function NutritionTargetSheet({
           <Text style={styles.sectionTitle}>
             {isZh ? '热量与四维宏量' : 'CALORIES & MACROS'}
           </Text>
-          <SegmentedControl
+          <SegmentedSlider
             options={modeOptions}
             value={mode}
             onChange={handleSelectMode}
-            styles={styles}
+            testID="nutrition-target-mode"
           />
 
           {mode === 'auto' ? (
@@ -935,11 +864,11 @@ export function NutritionTargetSheet({
                       : `Floor ≥ ${fatFloorGrams} g`}
                   </Text>
                 </View>
-                <SegmentedControl
+                <SegmentedSlider
                   options={fatModeOptions}
                   value={fatMode}
                   onChange={handleSelectFatMode}
-                  styles={styles}
+                  testID="nutrition-fat-mode"
                 />
                 <View style={styles.macroBlockBody}>
                   {fatMode === 'custom' ? (
@@ -970,11 +899,11 @@ export function NutritionTargetSheet({
                     {isZh ? '4/4/9 闭环' : '4/4/9 closure'}
                   </Text>
                 </View>
-                <SegmentedControl
+                <SegmentedSlider
                   options={carbModeOptions}
                   value={carbMode}
                   onChange={handleSelectCarbMode}
-                  styles={styles}
+                  testID="nutrition-carb-mode"
                 />
                 <View style={styles.macroBlockBody}>
                   {carbMode === 'custom' ? (
@@ -1107,7 +1036,7 @@ export function NutritionTargetSheet({
   );
 }
 
-const createStyles = (colors: ColorPalette, isDark: boolean) =>
+const createStyles = (colors: ColorPalette) =>
   StyleSheet.create({
     sheetContainer: {
       maxWidth: 560,
@@ -1119,40 +1048,7 @@ const createStyles = (colors: ColorPalette, isDark: boolean) =>
     },
     scrollContent: {
       paddingHorizontal: spacing.xl,
-      paddingTop: spacing.sm,
-    },
-    header: {
-      marginBottom: spacing.lg,
-    },
-    headerTopRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
-    },
-    closeButton: {
-      minWidth: 44,
-      minHeight: 44,
-      borderRadius: radius.sm,
-      backgroundColor: colors.surfaceMuted,
-      borderWidth: 1,
-      borderColor: colors.borderLight,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    closeButtonText: {
-      ...typography.subhead,
-      color: colors.textSecondary,
-      fontWeight: '600',
-    },
-    title: {
-      ...typography.title2,
-      color: colors.textPrimary,
-    },
-    subtitle: {
-      ...typography.footnote,
-      color: colors.textSecondary,
-      marginTop: spacing.xs,
+      paddingTop: spacing.lg,
     },
     section: {
       marginBottom: spacing.lg,
@@ -1174,39 +1070,6 @@ const createStyles = (colors: ColorPalette, isDark: boolean) =>
       color: colors.textSecondary,
       fontWeight: '400',
       marginTop: spacing.sm,
-    },
-    segmentRow: {
-      flexDirection: 'row',
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radius.md,
-      padding: spacing.xs,
-      borderWidth: 1,
-      borderColor: colors.borderLight,
-    },
-    segment: {
-      flex: 1,
-      minHeight: 44,
-      borderRadius: radius.sm,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: spacing.sm,
-    },
-    segmentSelected: {
-      backgroundColor: isDark ? colors.surfacePressed : colors.surface,
-      borderWidth: 1,
-      borderColor: colors.borderStrong,
-    },
-    segmentPressed: {
-      opacity: 0.72,
-    },
-    segmentText: {
-      ...typography.subhead,
-      fontWeight: '500',
-      color: colors.textSecondary,
-    },
-    segmentTextSelected: {
-      color: colors.textPrimary,
-      fontWeight: '600',
     },
     rateRow: {
       flexDirection: 'row',

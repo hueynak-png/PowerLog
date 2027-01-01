@@ -262,7 +262,7 @@ export function WorkoutStartScreen() {
             <View style={isWideLayout ? styles.ctaWide : undefined}>
               <Button
                 title={t('formCheck.entryButton')}
-                onPress={() => router.push('/form-check' as Href)}
+                onPress={() => router.push('/(tabs)/form-check' as Href)}
                 variant="secondary"
                 fullWidth
               />
@@ -316,7 +316,7 @@ const styles = StyleSheet.create({
   cardKicker: { ...typography.overline },
   statusPill: { ...typography.caption, fontWeight: '600', borderRadius: radius.xs, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, overflow: 'hidden' },
   resumeEyebrow: { ...typography.overline },
-  liveDot: { width: 10, height: 10, borderRadius: 5, marginRight: spacing.xs },
+  liveDot: { width: 10, height: 10, borderRadius: radius.full, marginRight: spacing.xs },
   cardTitle: { ...typography.title3 },
   lastWorkout: { ...typography.callout },
   loader: { alignSelf: 'flex-start' },

@@ -1632,6 +1632,7 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: '700',
     letterSpacing: -0.4,
+    fontVariant: ['tabular-nums'],
   },
   summaryUnit: {
     ...typography.footnote,
@@ -1761,10 +1762,11 @@ const styles = StyleSheet.create({
     ...typography.footnote,
     fontSize: 13,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   repVelocitySub: {
     ...typography.footnote,
-    fontSize: 10,
+    fontSize: 11,
   },
   metricRow: {
     flexDirection: 'row',
@@ -1788,10 +1790,12 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   stickingChip: {
+    minHeight: 36,
+    justifyContent: 'center',
     borderRadius: radius.sm,
     borderWidth: 1.5,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
+    paddingVertical: spacing.xs,
     maxWidth: '100%',
     flexShrink: 1,
   },
@@ -1853,18 +1857,19 @@ const styles = StyleSheet.create({
   },
   keyframeBadgeText: {
     ...typography.footnote,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
   },
   keyframeTime: {
     ...typography.footnote,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   keyframeSub: {
     ...typography.footnote,
-    fontSize: 10,
-    lineHeight: 14,
+    fontSize: 11,
+    lineHeight: 15,
     fontWeight: '600',
   },
 
@@ -1895,6 +1900,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   toggleRow: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
@@ -1944,7 +1950,7 @@ const styles = StyleSheet.create({
   },
   thumbTag: {
     ...typography.footnote,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
   },
   errorBanner: {
@@ -1988,10 +1994,11 @@ const styles = StyleSheet.create({
     ...typography.headline,
     fontSize: 22,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   scoreUnit: {
     ...typography.footnote,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
   },
   verdictWrap: {

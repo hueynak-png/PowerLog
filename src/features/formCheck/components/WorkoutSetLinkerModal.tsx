@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +9,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AnimatedSheet } from '@/src/components/ui/MotionPrimitives';
+import { SheetHeader } from '@/src/components/ui/SheetHeader';
 import { getDatabase, initDatabase } from '@/src/db';
 import type { PowerLogDatabase } from '@/src/db/types';
 import type {
@@ -21,7 +22,6 @@ import type {
   WorkoutSet,
 } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
-import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { formatLocalDate } from '@/src/lib/date';
 import { getAllExercises } from '@/src/repositories/exerciseRepository';
 import { getFormAnalysesBySession } from '@/src/repositories/formAnalysisRepository';
@@ -126,7 +126,6 @@ export function WorkoutSetLinkerModal({
   const db = useDatabase();
   const insets = useSafeAreaInsets();
   const colors = useThemeColors();
-  const { isDesktop } = useResponsiveLayout();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [sessions, setSessions] = useState<Array<{ session: WorkoutSession; isActive: boolean }>>([]);
@@ -312,83 +311,49 @@ export function WorkoutSetLinkerModal({
 
   const closeLabel = isZh ? '关闭' : 'Close';
 
+  const unlinkActionNode =
+    selectedSetId && onClear ? (
+      <Pressable
+        onPress={() => {
+          onClear();
+          onClose();
+        }}
+        accessibilityRole="button"
+        style={[
+          styles.unlinkBtn,
+          { backgroundColor: colors.dangerSoft, borderColor: colors.dangerBorder },
+        ]}
+      >
+        <Text style={[styles.unlinkText, { color: colors.danger }]}>
+          {isZh ? '取消关联' : 'Unlink'}
+        </Text>
+      </Pressable>
+    ) : null;
+
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={[styles.backdrop, isDesktop ? styles.backdropDesktop : styles.backdropMobile]}>
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={onClose}
-          accessibilityRole="button"
-          accessibilityLabel={closeLabel}
-        />
+    <AnimatedSheet visible={visible} onClose={onClose} testID="workout-set-linker-sheet">
+      <SheetHeader
+        title={isZh ? '关联训练组' : 'Link to Workout Set'}
+        subtitle={
+          isZh
+            ? '选择进行中或历史训练中的某一组，保存时将自动关联 VBT 测速数据。'
+            : 'Pick any set from an active or past workout to link your VBT metrics.'
+        }
+        onClose={onClose}
+        closeLabel={closeLabel}
+        rightAction={unlinkActionNode}
+        showDivider
+        testID="workout-set-linker-header"
+      />
 
-        <View
-          style={[
-            styles.sheet,
-            isDesktop ? styles.sheetDesktop : styles.sheetMobile,
-            {
-              backgroundColor: colors.surface,
-              borderColor: colors.borderLight,
-              shadowColor: colors.shadowMedium,
-              paddingBottom: isDesktop ? spacing.lg : Math.max(insets.bottom, spacing.lg),
-            },
-          ]}
-        >
-          {!isDesktop ? (
-            <View style={styles.grabberWrap}>
-              <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
-            </View>
-          ) : null}
-
-          <View style={styles.header}>
-            <View style={styles.headerTextWrap}>
-              <Text style={[styles.title, { color: colors.textPrimary }]}>
-                {isZh ? '关联训练组' : 'Link to Workout Set'}
-              </Text>
-              <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-                {isZh
-                  ? '选择进行中或历史训练中的某一组，保存时将自动关联 VBT 测速数据。'
-                  : 'Pick any set from an active or past workout to link your VBT metrics.'}
-              </Text>
-            </View>
-            <View style={styles.headerActions}>
-              {selectedSetId && onClear ? (
-                <Pressable
-                  onPress={() => {
-                    onClear();
-                    onClose();
-                  }}
-                  accessibilityRole="button"
-                  style={[
-                    styles.unlinkBtn,
-                    { backgroundColor: colors.dangerSoft, borderColor: colors.dangerBorder },
-                  ]}
-                >
-                  <Text style={[styles.unlinkText, { color: colors.danger }]}>
-                    {isZh ? '取消关联' : 'Unlink'}
-                  </Text>
-                </Pressable>
-              ) : null}
-              <Pressable
-                onPress={onClose}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel={closeLabel}
-                style={[
-                  styles.closeBtn,
-                  { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
-                ]}
-              >
-                <Text style={[styles.closeGlyph, { color: colors.textSecondary }]}>✕</Text>
-              </Pressable>
-            </View>
-          </View>
-
-          <ScrollView
-            style={styles.scroll}
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}
-          >
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, spacing.lg) },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
             {loadingSessions ? (
               <View style={styles.centerBox}>
                 <ActivityIndicator size="small" color={colors.primary} />
@@ -659,24 +624,24 @@ export function WorkoutSetLinkerModal({
                                                 style={[
                                                   styles.vbtPill,
                                                   {
-                                                    backgroundColor: colors.accentSoft,
-                                                    borderColor: colors.accentBorder,
+                                                    backgroundColor: colors.primarySoft,
+                                                    borderColor: colors.primaryBorder,
                                                   },
                                                 ]}
                                               >
                                                 <Text
                                                   style={[
                                                     styles.vbtPillText,
-                                                    { color: colors.accent },
+                                                    { color: colors.primary },
                                                   ]}
                                                 >
                                                   {existingAnalysis.firstRepMcvMs != null
                                                     ? isZh
-                                                      ? `⚡ 已测速 ${existingAnalysis.firstRepMcvMs.toFixed(2)} m/s`
-                                                      : `⚡ VBT ${existingAnalysis.firstRepMcvMs.toFixed(2)} m/s`
+                                                      ? `已测速 ${existingAnalysis.firstRepMcvMs.toFixed(2)} m/s`
+                                                      : `VBT ${existingAnalysis.firstRepMcvMs.toFixed(2)} m/s`
                                                     : isZh
-                                                      ? `⚡ 已测速 ${existingAnalysis.repCount} 次`
-                                                      : `⚡ VBT ${existingAnalysis.repCount} reps`}
+                                                      ? `已测速 ${existingAnalysis.repCount} 次`
+                                                      : `VBT ${existingAnalysis.repCount} reps`}
                                                 </Text>
                                               </View>
                                             ) : null}
@@ -710,86 +675,17 @@ export function WorkoutSetLinkerModal({
               })
             )}
           </ScrollView>
-        </View>
-      </View>
-    </Modal>
+    </AnimatedSheet>
   );
 }
 
-function createStyles(colors: ColorPalette) {
+function createStyles(_colors: ColorPalette) {
   return StyleSheet.create({
-    backdrop: {
-      flex: 1,
-      backgroundColor: colors.overlay,
-    },
-    backdropMobile: {
-      justifyContent: 'flex-end',
-    },
-    backdropDesktop: {
-      justifyContent: 'center',
-      alignItems: 'center',
-      padding: spacing.lg,
-    },
-    sheet: {
-      borderWidth: 1,
-      shadowOpacity: 0.24,
-      shadowOffset: { width: 0, height: 14 },
-      shadowRadius: 28,
-      elevation: 14,
-    },
-    sheetMobile: {
-      width: '100%',
-      maxHeight: '86%',
-      borderTopLeftRadius: radius.xl,
-      borderTopRightRadius: radius.xl,
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.sm,
-    },
-    sheetDesktop: {
-      width: '100%',
-      maxWidth: 540,
-      maxHeight: '84%',
-      borderRadius: radius.xl,
-      paddingHorizontal: spacing.xl,
-      paddingTop: spacing.xl,
-    },
-    grabberWrap: {
-      alignItems: 'center',
-      paddingBottom: spacing.sm,
-    },
-    grabber: {
-      width: 36,
-      height: 4,
-      borderRadius: radius.full,
-    },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      justifyContent: 'space-between',
-      gap: spacing.sm,
-      paddingBottom: spacing.md,
-    },
-    headerTextWrap: {
-      flex: 1,
-      minWidth: 0,
-    },
-    title: {
-      ...typography.headline,
-      fontWeight: '700',
-    },
-    subtitle: {
-      ...typography.footnote,
-      marginTop: 3,
-      lineHeight: 18,
-    },
-    headerActions: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs + 2,
-    },
     unlinkBtn: {
-      paddingHorizontal: spacing.sm + 2,
-      paddingVertical: 6,
+      minHeight: 44,
+      justifyContent: 'center',
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
       borderRadius: radius.sm,
       borderWidth: 1,
     },
@@ -797,25 +693,13 @@ function createStyles(colors: ColorPalette) {
       ...typography.caption,
       fontWeight: '700',
     },
-    closeBtn: {
-      width: 32,
-      height: 32,
-      borderRadius: radius.full,
-      borderWidth: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    closeGlyph: {
-      fontSize: 13,
-      lineHeight: 16,
-      fontWeight: '700',
-    },
     scroll: {
       flexShrink: 1,
     },
     scrollContent: {
+      paddingHorizontal: spacing.lg,
+      paddingTop: spacing.md,
       gap: spacing.sm,
-      paddingBottom: spacing.sm,
     },
     centerBox: {
       alignItems: 'center',
@@ -833,6 +717,7 @@ function createStyles(colors: ColorPalette) {
       overflow: 'hidden',
     },
     sessionHeader: {
+      minHeight: 48,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
@@ -867,6 +752,7 @@ function createStyles(colors: ColorPalette) {
     },
     sessionMeta: {
       ...typography.caption,
+      fontVariant: ['tabular-nums'],
     },
     chevron: {
       fontSize: 14,
@@ -875,7 +761,7 @@ function createStyles(colors: ColorPalette) {
     sessionBody: {
       borderTopWidth: StyleSheet.hairlineWidth,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm + 2,
+      paddingVertical: spacing.sm,
       gap: spacing.md,
     },
     inlineLoading: {
@@ -889,7 +775,7 @@ function createStyles(colors: ColorPalette) {
       paddingVertical: spacing.xs,
     },
     exerciseBlock: {
-      gap: spacing.xs + 2,
+      gap: spacing.xs,
     },
     exerciseHeaderRow: {
       flexDirection: 'row',
@@ -913,40 +799,41 @@ function createStyles(colors: ColorPalette) {
       fontWeight: '700',
     },
     setsList: {
-      gap: spacing.xs + 2,
+      gap: spacing.sm,
     },
     setRow: {
+      minHeight: 48,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       borderWidth: 1,
       borderRadius: radius.md,
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm + 2,
+      paddingVertical: spacing.sm,
       gap: spacing.sm,
     },
     setRowMain: {
       flex: 1,
       minWidth: 0,
-      gap: 4,
+      gap: spacing.xs,
     },
     setRowTop: {
       flexDirection: 'row',
       alignItems: 'center',
       flexWrap: 'wrap',
-      gap: spacing.xs + 2,
+      gap: spacing.xs,
     },
     setNumberLabel: {
       ...typography.footnote,
       fontWeight: '700',
     },
     warmupTag: {
-      borderRadius: radius.sm,
-      paddingHorizontal: 5,
-      paddingVertical: 1,
+      borderRadius: radius.xs,
+      paddingHorizontal: spacing.xs,
+      paddingVertical: 2,
     },
     warmupTagText: {
-      fontSize: 10,
+      fontSize: 11,
       fontWeight: '700',
     },
     setMetricsText: {
@@ -959,12 +846,13 @@ function createStyles(colors: ColorPalette) {
     },
     rpePill: {
       borderRadius: radius.xs,
-      paddingHorizontal: 6,
+      paddingHorizontal: spacing.sm,
       paddingVertical: 2,
     },
     rpePillText: {
       fontSize: 11,
       fontWeight: '600',
+      fontVariant: ['tabular-nums'],
     },
     vbtPill: {
       alignSelf: 'flex-start',

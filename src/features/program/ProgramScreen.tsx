@@ -35,6 +35,7 @@ import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import { confirmAction, showAlert } from '@/src/lib/alert';
 import { formatLocalDate, parseLocalDate, getFirstTrainingOffset } from '@/src/lib/date';
+import { getPhaseLabel } from '@/src/lib/domainLabels';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import {
   cloneProgram,
@@ -116,7 +117,7 @@ export function ProgramScreen() {
   const isDark = useColorScheme() === 'dark';
   const isWeb = Platform.OS === 'web';
   const isZh = i18n.language?.startsWith('zh');
-  const styles = useMemo(() => createStyles(theme), [theme]);
+  const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
 
   const [scrollY, setScrollY] = useState(0);
   const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -515,16 +516,19 @@ export function ProgramScreen() {
       );
 
       // Defensive client-side structural validation before showing the preview.
+      const incompletePlanMsg = isZh
+        ? INCOMPLETE_PLAN_ERROR
+        : 'AI returned an incomplete plan structure. Please reduce duration or retry.';
       if (!Array.isArray(result?.data?.weeks) || result.data.weeks.length === 0) {
-        throw new Error(INCOMPLETE_PLAN_ERROR);
+        throw new Error(incompletePlanMsg);
       }
       for (const week of result.data.weeks) {
         if (!Array.isArray(week?.days) || week.days.length === 0) {
-          throw new Error(INCOMPLETE_PLAN_ERROR);
+          throw new Error(incompletePlanMsg);
         }
         for (const day of week.days) {
           if (!Array.isArray(day?.exercises) || day.exercises.length === 0) {
-            throw new Error(INCOMPLETE_PLAN_ERROR);
+            throw new Error(incompletePlanMsg);
           }
           for (const exercise of day.exercises) {
             if (
@@ -532,7 +536,7 @@ export function ProgramScreen() {
               typeof exercise.exerciseNameEn !== 'string' ||
               exercise.exerciseNameEn.trim().length === 0
             ) {
-              throw new Error(INCOMPLETE_PLAN_ERROR);
+              throw new Error(incompletePlanMsg);
             }
           }
         }
@@ -594,10 +598,14 @@ export function ProgramScreen() {
 
     // If a different cycle is already active, confirm replacement
     if (cycle && cycle.programId !== program.id) {
-      const currentName = programs.find(p => p.id === cycle.programId)?.name ?? '未知计划';
+      const currentName =
+        programs.find((p) => p.id === cycle.programId)?.name ??
+        (isZh ? '未知计划' : 'Unknown Program');
       confirmAction(
-        '替换当前激活周期',
-        `当前已激活: ${currentName}\n是否替换为: ${program.name}？`,
+        isZh ? '替换当前激活周期' : 'Replace Active Cycle',
+        isZh
+          ? `当前已激活: ${currentName}\n是否替换为: ${program.name}？`
+          : `Currently active: ${currentName}\nReplace with: ${program.name}?`,
         async () => {
           await doSetActive(program);
         },
@@ -681,7 +689,9 @@ export function ProgramScreen() {
     const isDeletingActive = cycle != null && cycle.programId === program.id;
     const baseMessage = t('programOpts.programDeleteConfirm', { name: program.name });
     const confirmMessage = isDeletingActive
-      ? `${baseMessage}\n\n⚠️ 该计划是当前正在激活的周期，删除将同时结束当前周期并移除其日历排期，确定删除吗？`
+      ? isZh
+        ? `${baseMessage}\n\n⚠️ 该计划是当前正在激活的周期，删除将同时结束当前周期并移除其日历排期，确定删除吗？`
+        : `${baseMessage}\n\nWarning: This program is currently active. Deleting it will end the active cycle and remove its calendar schedule. Continue?`
       : baseMessage;
     confirmAction(t('program.deleteProgram'), confirmMessage, async () => {
       await deleteProgram(db, program.id);
@@ -716,39 +726,86 @@ export function ProgramScreen() {
       console.log(`[ProgramScreen] Scheduled ${scheduled} program days starting ${startDate}`);
       await refresh();
       if (wasReplacing) {
-        showAlert('已替换', `当前激活周期已替换。${scheduled} 个训练日已排入日历。`);
+        showAlert(
+          isZh ? '已替换' : 'Cycle Replaced',
+          isZh
+            ? `当前激活周期已替换。${scheduled} 个训练日已排入日历。`
+            : `Active cycle replaced. ${scheduled} training days scheduled on calendar.`,
+        );
       } else {
-        showAlert('已激活', `${scheduled} 个训练日已排入日历。`);
+        showAlert(
+          isZh ? '已激活' : 'Program Activated',
+          isZh
+            ? `${scheduled} 个训练日已排入日历。`
+            : `${scheduled} training days scheduled on calendar.`,
+        );
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
-      showAlert('激活失败', `当前计划未切换；日历排程未发生部分写入。\n${message}`);
+      showAlert(
+        isZh ? '激活失败' : 'Activation Failed',
+        isZh
+          ? `当前计划未切换；日历排程未发生部分写入。\n${message}`
+          : `Active program unchanged; no partial calendar schedule written.\n${message}`,
+      );
     }
   };
 
   const handleInstantiate = async () => {
     if (!db || !instantiatingProgram) return;
     if (!instSquatMax || !instBenchMax || !instDeadliftMax) {
-      showAlert('数据缺失', '请填写 Squat / Bench / Deadlift 三项基准值。');
+      showAlert(
+        isZh ? '数据缺失' : 'Missing Baselines',
+        isZh
+          ? '请填写 Squat / Bench / Deadlift 三项基准值。'
+          : 'Please enter Squat, Bench, and Deadlift baseline values.',
+      );
       return;
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(instStartDate)) {
-      showAlert('日期格式错误', '请输入 YYYY-MM-DD 格式的开始日期。');
+      showAlert(
+        isZh ? '日期格式错误' : 'Invalid Date Format',
+        isZh ? '请输入 YYYY-MM-DD 格式的开始日期。' : 'Please enter a start date in YYYY-MM-DD format.',
+      );
       return;
     }
 
     // Outlier warnings (non-blocking)
     const warnings: string[] = [];
-    if (instSquatMax < 50 || instSquatMax > 400) warnings.push(`Squat ${instSquatMax}kg 超出常见范围 (50-400)`);
-    if (instBenchMax < 30 || instBenchMax > 300) warnings.push(`Bench ${instBenchMax}kg 超出常见范围 (30-300)`);
-    if (instDeadliftMax < 60 || instDeadliftMax > 450) warnings.push(`Deadlift ${instDeadliftMax}kg 超出常见范围 (60-450)`);
+    if (instSquatMax < 50 || instSquatMax > 400) {
+      warnings.push(
+        isZh
+          ? `Squat ${instSquatMax}kg 超出常见范围 (50-400)`
+          : `Squat ${instSquatMax} kg outside typical range (50-400)`,
+      );
+    }
+    if (instBenchMax < 30 || instBenchMax > 300) {
+      warnings.push(
+        isZh
+          ? `Bench ${instBenchMax}kg 超出常见范围 (30-300)`
+          : `Bench ${instBenchMax} kg outside typical range (30-300)`,
+      );
+    }
+    if (instDeadliftMax < 60 || instDeadliftMax > 450) {
+      warnings.push(
+        isZh
+          ? `Deadlift ${instDeadliftMax}kg 超出常见范围 (60-450)`
+          : `Deadlift ${instDeadliftMax} kg outside typical range (60-450)`,
+      );
+    }
 
     // Stale data warning
     const staleLifts: string[] = [];
     if (trainingMaxes?.squat?.staleDays && trainingMaxes.squat.staleDays > 60) staleLifts.push('Squat');
     if (trainingMaxes?.bench?.staleDays && trainingMaxes.bench.staleDays > 60) staleLifts.push('Bench');
     if (trainingMaxes?.deadlift?.staleDays && trainingMaxes.deadlift.staleDays > 60) staleLifts.push('Deadlift');
-    if (staleLifts.length > 0) warnings.push(`${staleLifts.join('、')} 估算值较旧（>60天），建议确认后再生成`);
+    if (staleLifts.length > 0) {
+      warnings.push(
+        isZh
+          ? `${staleLifts.join('、')} 估算值较旧（>60天），建议确认后再生成`
+          : `${staleLifts.join(', ')} estimates are >60 days old; please verify before generating.`,
+      );
+    }
 
     const effectiveTrainingMaxPercent = Math.min(100, Math.max(50, trainingMaxPercent ?? 90));
     const finalSquat = useTrainingMax ? instSquatMax * effectiveTrainingMaxPercent / 100 : instSquatMax;
@@ -756,7 +813,12 @@ export function ProgramScreen() {
     const finalDeadlift = useTrainingMax ? instDeadliftMax * effectiveTrainingMaxPercent / 100 : instDeadliftMax;
 
     if (!(finalSquat > 0 && finalBench > 0 && finalDeadlift > 0)) {
-      showAlert('数据无效', '训练基准值必须大于 0，请检查输入或训练上限百分比（50-100）。');
+      showAlert(
+        isZh ? '数据无效' : 'Invalid Values',
+        isZh
+          ? '训练基准值必须大于 0，请检查输入或训练上限百分比（50-100）。'
+          : 'Baseline values must be greater than 0. Check inputs or TM percentage (50-100).',
+      );
       return;
     }
 
@@ -778,8 +840,18 @@ export function ProgramScreen() {
       });
       setShowInstantiateModal(false);
       const wasReplacing = cycle != null && cycle.programId !== instantiatingProgram.id;
-      const aiNote = enableAiAdjustment ? (instantiated.adjustmentSummary ? `\n${instantiated.adjustmentSummary}` : '\nAI 疲劳微调已启用（前 2 周，当前状态无需调整）') : '';
-      const replaceNote = wasReplacing ? '\n已替换当前激活周期' : '';
+      const aiNote = enableAiAdjustment
+        ? instantiated.adjustmentSummary
+          ? `\n${instantiated.adjustmentSummary}`
+          : isZh
+            ? '\nAI 疲劳微调已启用（前 2 周，当前状态无需调整）'
+            : '\nAI fatigue adjustment enabled (first 2 weeks, no adjustment needed)'
+        : '';
+      const replaceNote = wasReplacing
+        ? isZh
+          ? '\n已替换当前激活周期'
+          : '\nReplaced previous active cycle'
+        : '';
 
       // Compute first training date from startDate + schedule
       const scheduleOffsets = effectiveScheduleOffsets;
@@ -788,13 +860,21 @@ export function ProgramScreen() {
       firstTrainingDateObj.setDate(firstTrainingDateObj.getDate() + startOffset);
       const firstTrainingDate = formatLocalDate(firstTrainingDateObj);
 
-      showAlert('计划已生成',
-        `${instantiatingProgram.name} 已生成\n\n` +
-        `开始日期：${instStartDate}\n` +
-        `第一天训练：${firstTrainingDate}\n` +
-        `训练频率：每周 ${scheduleOffsets.length} 天\n` +
-        `周期长度：${instantiatingProgram.durationWeeks} 周\n\n` +
-        `已排入日历。${aiNote}${replaceNote}`
+      showAlert(
+        isZh ? '计划已生成' : 'Program Generated',
+        isZh
+          ? `${instantiatingProgram.name} 已生成\n\n` +
+            `开始日期：${instStartDate}\n` +
+            `第一天训练：${firstTrainingDate}\n` +
+            `训练频率：每周 ${scheduleOffsets.length} 天\n` +
+            `周期长度：${instantiatingProgram.durationWeeks} 周\n\n` +
+            `已排入日历。${aiNote}${replaceNote}`
+          : `${instantiatingProgram.name} generated\n\n` +
+            `Start date: ${instStartDate}\n` +
+            `First session: ${firstTrainingDate}\n` +
+            `Frequency: ${scheduleOffsets.length} days/week\n` +
+            `Duration: ${instantiatingProgram.durationWeeks} weeks\n\n` +
+            `Scheduled on calendar.${aiNote}${replaceNote}`,
       );
 
       // Navigate to calendar after alert
@@ -852,7 +932,7 @@ export function ProgramScreen() {
   const webIslandShadow: ViewStyle | undefined = isWeb
     ? ({
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.075), 0 14px 36px rgba(0, 0, 0, 0.44)'
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'
           : '0 10px 28px rgba(15, 23, 42, 0.065), 0 2px 6px rgba(15, 23, 42, 0.03)',
       } as unknown as ViewStyle)
     : undefined;
@@ -860,7 +940,7 @@ export function ProgramScreen() {
   const webGroupedShadow: ViewStyle | undefined = isWeb
     ? ({
         boxShadow: isDark
-          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 8px 24px rgba(0, 0, 0, 0.34)'
+          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.07)'
           : '0 6px 20px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.03)',
       } as unknown as ViewStyle)
     : undefined;
@@ -882,19 +962,7 @@ export function ProgramScreen() {
   const totalCycleWeeks = cycle ? Math.max(activeProgram?.durationWeeks ?? cycle.currentWeek ?? 1, 1) : 1;
   const clampedCycleWeek = cycle ? Math.max(1, Math.min(cycle.currentWeek, totalCycleWeeks)) : 1;
   const cycleProgress = cycle ? Math.max(0, Math.min(1, clampedCycleWeek / totalCycleWeeks)) : 0;
-  const cyclePhaseLabel = cycle
-    ? isZh
-      ? ({
-          entry: '适应期',
-          accumulation: '累积期',
-          intensification: '强化期',
-          deload: '减载期',
-          peak: '冲顶期',
-          test: '测试期',
-          maintenance: '维持期',
-        }[cycle.currentPhase] ?? cycle.currentPhase)
-      : cycle.currentPhase
-    : '';
+  const cyclePhaseLabel = cycle ? getPhaseLabel(cycle.currentPhase, isZh) : '';
   const currentCycleDay = cycle
     ? activeWeekDays.find((day) => day.dayNumber === cycle.currentDay) ?? activeWeekDays[0] ?? null
     : null;
@@ -1206,10 +1274,10 @@ export function ProgramScreen() {
               <View style={isWideLayout ? styles.libraryGrid : [styles.insetIsland24, webGroupedShadow]}>
                 {programs.map((program, idx) => {
                   const sourceLabelMap: Record<string, string> = {
-                    imported_excel: 'Excel 导入',
-                    imported_text: '文本导入',
-                    ai_generated: 'AI 生成',
-                    manual: '手动创建',
+                    imported_excel: isZh ? 'Excel 导入' : 'Excel Import',
+                    imported_text: isZh ? '文本导入' : 'Text Import',
+                    ai_generated: isZh ? 'AI 生成' : 'AI Generated',
+                    manual: isZh ? '手动创建' : 'Custom',
                   };
                   const sourceLabel = sourceLabelMap[program.source] ?? program.source.replace(/_/g, ' ');
                   const isSeedProgram = program.id.startsWith('seed-program-');
@@ -1291,7 +1359,13 @@ export function ProgramScreen() {
                           ) : (
                             <Button
                               testID="brad-excel-activate-btn"
-                              title={program.requiresInstantiation ? '生成并激活' : t('program.setActive')}
+                              title={
+                                program.requiresInstantiation
+                                  ? t('programOpts.generateAndActivate', {
+                                      defaultValue: isZh ? '生成并激活' : 'Generate & Activate',
+                                    })
+                                  : t('program.setActive')
+                              }
                               onPress={() => void handleSetActive(program)}
                               variant="primary"
                               size="sm"
@@ -1609,7 +1683,7 @@ export function ProgramScreen() {
   );
 }
 
-const createStyles = (theme: ColorPalette) =>
+const createStyles = (theme: ColorPalette, isDark: boolean) =>
   StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: 'transparent' },
     content: {
@@ -1625,15 +1699,15 @@ const createStyles = (theme: ColorPalette) =>
     heroIsland28: {
       backgroundColor: theme.surface,
       borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.borderLight,
+      borderWidth: isDark ? 1 : StyleSheet.hairlineWidth,
+      borderColor: isDark ? theme.border : theme.borderLight,
       padding: spacing.lg,
       gap: spacing.md,
       shadowColor: theme.shadowMedium,
       shadowOffset: { width: 0, height: 10 },
-      shadowOpacity: 1,
+      shadowOpacity: isDark ? 0 : 1,
       shadowRadius: 24,
-      elevation: 2,
+      elevation: isDark ? 0 : 2,
     },
     cycleHeroRow: {
       flexDirection: 'row',
@@ -1847,13 +1921,13 @@ const createStyles = (theme: ColorPalette) =>
     insetIsland24: {
       backgroundColor: theme.surface,
       borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.borderLight,
+      borderWidth: isDark ? 1 : StyleSheet.hairlineWidth,
+      borderColor: isDark ? theme.border : theme.borderLight,
       shadowColor: theme.shadow,
       shadowOffset: { width: 0, height: 6 },
-      shadowOpacity: 1,
+      shadowOpacity: isDark ? 0 : 1,
       shadowRadius: 18,
-      elevation: 1,
+      elevation: isDark ? 0 : 1,
       overflow: 'hidden',
     },
     libraryGrid: {
@@ -1868,13 +1942,13 @@ const createStyles = (theme: ColorPalette) =>
       minWidth: 320,
       backgroundColor: theme.surface,
       borderRadius: radius.lg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.borderLight,
+      borderWidth: isDark ? 1 : StyleSheet.hairlineWidth,
+      borderColor: isDark ? theme.border : theme.borderLight,
       shadowColor: theme.shadow,
       shadowOffset: { width: 0, height: 6 },
-      shadowOpacity: 1,
+      shadowOpacity: isDark ? 0 : 1,
       shadowRadius: 18,
-      elevation: 1,
+      elevation: isDark ? 0 : 1,
       overflow: 'hidden',
     },
     emptyIsland: {

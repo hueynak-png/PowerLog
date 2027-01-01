@@ -127,6 +127,12 @@ export function getReauthTargetUrl(loc?: LocationLike | null): string {
   return relative;
 }
 
+const staticStyles = StyleSheet.create({
+  hydratingShell: {
+    flex: 1,
+  },
+});
+
 const useSafeTopInset = (): number => useContext(SafeAreaInsetsContext)?.top ?? 0;
 
 export function WebAccessGate({ children }: PropsWithChildren) {
@@ -138,26 +144,13 @@ export function WebAccessGate({ children }: PropsWithChildren) {
   const topInset = useSafeTopInset();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
-  // Stale-while-revalidate cold start: if a valid 14-day cached session exists,
-  // hydrate auth store and unlock at 0ms while silently verifying in background.
-  const initialCachedRef = useRef<CachedAccessSession | null | undefined>(undefined);
-  if (initialCachedRef.current === undefined) {
-    initialCachedRef.current = isWeb ? readCachedAccessSession() : null;
-  }
-  const hasInitialCache = Boolean(initialCachedRef.current);
-
-  const [authenticated, setAuthenticated] = useState<boolean>(() => {
-    const cached = initialCachedRef.current;
-    if (!isWeb) return true;
-    if (!cached) return false;
-    useAuthStore.getState().setAuthSession(
-      { userId: cached.userId, email: cached.email, role: cached.role },
-      { offline: isBrowserOffline() },
-    );
-    return true;
-  });
-  const [checkingSession, setCheckingSession] = useState<boolean>(isWeb && !hasInitialCache);
-  const [offlineMode, setOfflineMode] = useState<boolean>(hasInitialCache && isBrowserOffline());
+  // Keep SSR and initial client hydration tree identical (avoiding React #418/#422/#425
+  // from localStorage auth/locale/theme divergence during static expo export hydration).
+  // Cached-session SWR unlock runs immediately on frame-0 mount inside useEffect (0ms network wait).
+  const [hasHydrated, setHasHydrated] = useState<boolean>(!isWeb);
+  const [authenticated, setAuthenticated] = useState<boolean>(!isWeb);
+  const [checkingSession, setCheckingSession] = useState<boolean>(isWeb);
+  const [offlineMode, setOfflineMode] = useState<boolean>(false);
   const [reason, setReason] = useState<string | null>(null);
   const [hasError, setHasError] = useState(false);
   const mountedRef = useRef(true);
@@ -297,8 +290,25 @@ export function WebAccessGate({ children }: PropsWithChildren) {
 
   useEffect(() => {
     if (!isWeb) return;
-    void checkSession({ silent: hasInitialCache });
-  }, [checkSession, hasInitialCache]);
+
+    const cached = readCachedAccessSession();
+    if (cached) {
+      const offline = isBrowserOffline();
+      useAuthStore.getState().setAuthSession(
+        { userId: cached.userId, email: cached.email, role: cached.role },
+        { offline },
+      );
+      setAuthenticated(true);
+      setOfflineMode(offline);
+      setCheckingSession(false);
+      setHasHydrated(true);
+      void checkSession({ silent: true });
+      return;
+    }
+
+    setHasHydrated(true);
+    void checkSession({ silent: false });
+  }, [checkSession]);
 
   useEffect(() => {
     if (!isWeb || !offlineMode) return;
@@ -330,6 +340,9 @@ export function WebAccessGate({ children }: PropsWithChildren) {
   }, [topInset]);
 
   if (!isWeb) return <>{children}</>;
+  if (!hasHydrated) {
+    return <View style={staticStyles.hydratingShell} testID="web-access-hydrating-shell" />;
+  }
   if (authenticated) {
     if (!offlineMode) return <>{children}</>;
     return (

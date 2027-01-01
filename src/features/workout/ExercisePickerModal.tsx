@@ -12,10 +12,12 @@ import {
 
 import { AnimatedSheet } from '@/src/components/ui/MotionPrimitives';
 import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
+import { SheetHeader } from '@/src/components/ui/SheetHeader';
 import { ExerciseMediaThumb } from '@/src/components/workout/ExerciseMediaPreview';
 import type { Exercise } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { confirmAction } from '@/src/lib/alert';
+import { getExerciseRoleLabel, getLiftFamilyLabel } from '@/src/lib/domainLabels';
 import { getAllExercises } from '@/src/repositories/exerciseRepository';
 import { matchBlacklistedExercise } from '@/src/services/athleteCoachContextService';
 import { useActiveWorkoutStore } from '@/src/stores/useActiveWorkoutStore';
@@ -42,25 +44,6 @@ const familyOrder: string[] = [
   'accessory',
 ];
 
-const groupLabelsZh: Record<string, string> = {
-  squat: '深蹲类',
-  bench: '卧推类',
-  deadlift: '硬拉类',
-  upper: '上肢辅助',
-  lower: '下肢辅助',
-  core: '核心',
-  other: '其他',
-  accessory: '辅助',
-};
-
-const roleLabelsZh: Record<string, string> = {
-  competition: '主项',
-  variation: '变式',
-  accessory: '辅助',
-  main: '主项',
-  secondary: '次项',
-};
-
 const normalizeEnglishName = (value?: string | null) =>
   (value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -68,10 +51,13 @@ const normalizeChineseName = (value?: string | null) =>
   (value ?? '').toLowerCase().replace(/\s+/g, '').trim();
 
 const getGroupLabel = (family: string, isZh: boolean) =>
-  isZh ? groupLabelsZh[family] ?? family.replace(/_/g, ' ') : family.replace(/_/g, ' ');
+  getLiftFamilyLabel(family, isZh, { category: true }) || family.replace(/_/g, ' ');
 
-const getRoleLabel = (role: string, isZh: boolean) =>
-  isZh ? roleLabelsZh[role] ?? role.replace(/_/g, ' ') : role.replace(/_/g, ' ');
+const getRoleLabel = (role: string, isZh: boolean) => {
+  const normalizedRole =
+    role === 'main' ? 'competition' : role === 'secondary' ? 'variation' : role;
+  return getExerciseRoleLabel(normalizedRole, isZh) || role.replace(/_/g, ' ');
+};
 
 export function ExercisePickerModal({
   visible = true,
@@ -202,20 +188,13 @@ export function ExercisePickerModal({
   return (
     <AnimatedSheet visible={visible} onClose={handleClose}>
       <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-        <View style={styles.header}>
-          <Text style={styles.title} numberOfLines={1}>
-            {t('workout.addExercise')}
-          </Text>
-          <Pressable
-            onPress={handleClose}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={closeLabel}
-            style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.closeText}>{closeLabel}</Text>
-          </Pressable>
-        </View>
+        <SheetHeader
+          title={t('workout.addExercise')}
+          onClose={handleClose}
+          closeLabel={closeLabel}
+          showDivider
+          testID="exercise-picker-header"
+        />
 
         <View style={styles.searchWrap}>
           <TextInput
@@ -378,38 +357,6 @@ const createStyles = (theme: ColorPalette) =>
       backgroundColor: 'transparent',
       flexShrink: 1,
     },
-    header: {
-      alignItems: 'center',
-      backgroundColor: 'transparent',
-      borderBottomColor: theme.border,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      flexDirection: 'row',
-      gap: spacing.md,
-      minHeight: 56,
-      paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.sm,
-    },
-    title: {
-      ...typography.headline,
-      color: theme.textPrimary,
-      flex: 1,
-    },
-    closeButton: {
-      alignItems: 'center',
-      backgroundColor: theme.surfaceSecondary,
-      borderColor: theme.border,
-      borderRadius: radius.md,
-      borderWidth: 1,
-      justifyContent: 'center',
-      minHeight: 44,
-      minWidth: 44,
-      paddingHorizontal: spacing.md,
-    },
-    closeText: {
-      ...typography.callout,
-      color: theme.textPrimary,
-      fontWeight: '600',
-    },
     searchWrap: {
       backgroundColor: 'transparent',
       borderBottomColor: theme.borderLight,
@@ -495,19 +442,19 @@ const createStyles = (theme: ColorPalette) =>
       flexShrink: 1,
     },
     blacklistBadge: {
-      borderRadius: radius.sm,
+      borderRadius: radius.xs,
       backgroundColor: theme.dangerSoft,
       borderWidth: 1,
       borderColor: theme.dangerBorder,
-      paddingHorizontal: 6,
-      paddingVertical: 1,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 2,
       flexShrink: 0,
     },
     blacklistBadgeText: {
       ...typography.caption,
-      fontSize: 10,
+      fontSize: 11,
       color: theme.danger,
-      fontWeight: '800',
+      fontWeight: '700',
     },
     subtitle: {
       ...typography.footnote,
@@ -517,18 +464,18 @@ const createStyles = (theme: ColorPalette) =>
     blacklistHint: {
       ...typography.caption,
       color: theme.danger,
-      marginTop: 3,
+      marginTop: spacing.xs,
       lineHeight: 16,
     },
     roleTag: {
       ...typography.caption,
       backgroundColor: theme.primarySoft,
-      borderRadius: radius.md,
+      borderRadius: radius.xs,
       color: theme.primary,
       fontWeight: '600',
       overflow: 'hidden',
       paddingHorizontal: spacing.sm,
-      paddingVertical: 3,
+      paddingVertical: spacing.xs,
       textTransform: 'capitalize',
     },
     indicatorWrap: {

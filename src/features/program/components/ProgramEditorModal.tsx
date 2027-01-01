@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,11 +9,13 @@ import {
   View,
 } from 'react-native';
 
+import { AnimatedSheet, SheetHeader } from '@/src/components/ui';
 import { Button } from '@/src/components/ui/Button';
 import { SafeAreaView } from '@/src/components/ui/SafeAreaView';
 import type { CyclePhase, Exercise, Program } from '@/src/domain/types';
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { showAlert } from '@/src/lib/alert';
+import { getPhaseLabel } from '@/src/lib/domainLabels';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import { getAllExercises } from '@/src/repositories/exerciseRepository';
 import {
@@ -42,11 +43,11 @@ const GOAL_OPTIONS: Array<{ value: string; zh: string; en: string }> = [
   { value: 'maintenance', zh: '保持', en: 'Maintenance' },
 ];
 
-const PHASE_OPTIONS: Array<{ value: CyclePhase; zh: string; en: string }> = [
-  { value: 'accumulation', zh: '积累期', en: 'Accum.' },
-  { value: 'intensification', zh: '强化期', en: 'Intens.' },
-  { value: 'peak', zh: '冲峰期', en: 'Peak' },
-  { value: 'deload', zh: '减载周', en: 'Deload' },
+const PHASE_VALUES: readonly CyclePhase[] = [
+  'accumulation',
+  'intensification',
+  'peak',
+  'deload',
 ];
 
 const createBlankDay = (dayNumber: number, isZh: boolean): ManualDayDraft => ({
@@ -348,32 +349,33 @@ export function ProgramEditorModal({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.header}>
-          <Pressable onPress={onClose} accessibilityRole="button" style={styles.headerBtn}>
-            <Text style={styles.headerCancel}>{isZh ? '取消' : 'Cancel'}</Text>
-          </Pressable>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {draft.id
+    <AnimatedSheet visible={visible} onClose={onClose} maxHeight="92%">
+      <SafeAreaView style={styles.safeArea} edges={['bottom']}>
+        <SheetHeader
+          title={
+            draft.id
               ? isZh
                 ? '编辑训练计划'
                 : 'Edit Program'
               : isZh
                 ? '新建手动计划'
-                : 'New Custom Program'}
-          </Text>
-          <Pressable
-            onPress={() => void handleSave()}
-            disabled={saving}
-            accessibilityRole="button"
-            style={styles.headerBtn}
-          >
-            <Text style={[styles.headerSave, saving && { opacity: 0.5 }]}>
-              {saving ? (isZh ? '保存中…' : 'Saving…') : isZh ? '保存' : 'Save'}
-            </Text>
-          </Pressable>
-        </View>
+                : 'New Custom Program'
+          }
+          onClose={onClose}
+          closeLabel={isZh ? '取消' : 'Cancel'}
+          rightAction={
+            <Button
+              title={saving ? (isZh ? '保存中…' : 'Saving…') : isZh ? '保存' : 'Save'}
+              onPress={() => void handleSave()}
+              loading={saving}
+              disabled={saving}
+              size="sm"
+            />
+          }
+          showDivider
+          style={styles.sheetHeader}
+          testID="program-editor-sheet-header"
+        />
 
         {pickerOpen ? (
           <View style={styles.pickerContainer}>
@@ -502,17 +504,17 @@ export function ProgramEditorModal({
 
               {currentWeek ? (
                 <View style={styles.chipRow}>
-                  {PHASE_OPTIONS.map((opt) => {
-                    const active = currentWeek.phase === opt.value;
+                  {PHASE_VALUES.map((phase) => {
+                    const active = currentWeek.phase === phase;
                     return (
                       <Pressable
-                        key={opt.value}
-                        onPress={() => updateCurrentWeek((w) => ({ ...w, phase: opt.value }))}
+                        key={phase}
+                        onPress={() => updateCurrentWeek((w) => ({ ...w, phase }))}
                         style={[styles.chip, active && styles.chipActive]}
                         accessibilityRole="button"
                       >
                         <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                          {isZh ? opt.zh : opt.en}
+                          {getPhaseLabel(phase, isZh, { short: true })}
                         </Text>
                       </Pressable>
                     );
@@ -684,46 +686,19 @@ export function ProgramEditorModal({
           </ScrollView>
         )}
       </SafeAreaView>
-    </Modal>
+    </AnimatedSheet>
   );
 }
 
 const createStyles = (theme: ColorPalette) =>
   StyleSheet.create({
     safeArea: {
-      flex: 1,
-      backgroundColor: theme.background,
+      flexShrink: 1,
+      backgroundColor: 'transparent',
     },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm + 2,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.divider,
-    },
-    headerBtn: {
-      minWidth: 56,
-      paddingVertical: 6,
-    },
-    headerCancel: {
-      ...typography.subhead,
-      color: theme.textSecondary,
-      fontWeight: '600',
-    },
-    headerTitle: {
-      ...typography.headline,
-      color: theme.textPrimary,
-      fontWeight: '700',
-      flex: 1,
-      textAlign: 'center',
-    },
-    headerSave: {
-      ...typography.subhead,
-      color: theme.primary,
-      fontWeight: '600',
-      textAlign: 'right',
+    sheetHeader: {
+      paddingHorizontal: spacing.lg,
+      paddingTop: spacing.xs,
     },
     scrollContent: {
       padding: spacing.lg,

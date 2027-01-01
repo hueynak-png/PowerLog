@@ -682,20 +682,35 @@ export function WorkoutSummaryScreen() {
 
             <SectionHeader title={t('workout.mainLifts')} />
             {summary.mainLiftPerformance.length > 0 ? (
-              summary.mainLiftPerformance.map((lift, index) => (
-                <Card key={`${lift.exerciseId}-${index}`} style={styles.card}>
-                  <Text style={styles.cardTitle}>{lift.exerciseNameEn}</Text>
-                  <Text style={styles.cardSubtitle}>{lift.exerciseNameZh}</Text>
-                  <View style={styles.liftStats}>
-                    <Text style={styles.stat}>{lift.topWeight} kg</Text>
-                    <Text style={styles.stat}>{lift.topReps} {t('common.reps')}</Text>
-                    <Text style={styles.stat}>RPE {lift.avgRpe.toFixed(1)}</Text>
-                  </View>
-                  <Text style={[styles.status, { color: lift.allSetsCompleted ? theme.success : theme.warning }]}>
-                    {lift.allSetsCompleted ? t('workoutSummary.allSetsCompleted') : t('workoutSummary.someSetsMissed')}
-                  </Text>
-                </Card>
-              ))
+              summary.mainLiftPerformance.map((lift, index) => {
+                const primaryLiftName = isZh
+                  ? lift.exerciseNameZh || lift.exerciseNameEn
+                  : lift.exerciseNameEn || lift.exerciseNameZh;
+                const secondaryLiftName = isZh
+                  ? lift.exerciseNameEn && lift.exerciseNameEn !== primaryLiftName
+                    ? lift.exerciseNameEn
+                    : ''
+                  : lift.exerciseNameZh && lift.exerciseNameZh !== primaryLiftName
+                    ? lift.exerciseNameZh
+                    : '';
+
+                return (
+                  <Card key={`${lift.exerciseId}-${index}`} style={styles.card}>
+                    <Text style={styles.cardTitle}>{primaryLiftName}</Text>
+                    {secondaryLiftName ? (
+                      <Text style={styles.cardSubtitle}>{secondaryLiftName}</Text>
+                    ) : null}
+                    <View style={styles.liftStats}>
+                      <Text style={styles.stat}>{lift.topWeight} kg</Text>
+                      <Text style={styles.stat}>{lift.topReps} {t('common.reps')}</Text>
+                      <Text style={styles.stat}>RPE {lift.avgRpe.toFixed(1)}</Text>
+                    </View>
+                    <Text style={[styles.status, { color: lift.allSetsCompleted ? theme.success : theme.warning }]}>
+                      {lift.allSetsCompleted ? t('workoutSummary.allSetsCompleted') : t('workoutSummary.someSetsMissed')}
+                    </Text>
+                  </Card>
+                );
+              })
             ) : (
               <Card variant="outlined" style={styles.card}>
                 <Text style={styles.empty}>{t('workoutSummary.noMainLiftData')}</Text>
@@ -708,6 +723,14 @@ export function WorkoutSummaryScreen() {
                 {exercises.map((we) => {
                   const nameEn = we.exercise.nameEn;
                   const nameZh = we.exercise.nameZh;
+                  const primaryExName = isZh ? nameZh || nameEn : nameEn || nameZh;
+                  const secondaryExName = isZh
+                    ? nameEn && nameEn !== primaryExName
+                      ? nameEn
+                      : ''
+                    : nameZh && nameZh !== primaryExName
+                      ? nameZh
+                      : '';
                   const inferredFamily = inferLiftFamily(we.exercise);
                   const completedCount = we.sets.filter((s) => s.completed).length;
 
@@ -716,11 +739,13 @@ export function WorkoutSummaryScreen() {
                       <View style={styles.exerciseHeaderRow}>
                         <View style={styles.exerciseTitleWrap}>
                           <Text style={styles.cardTitle} numberOfLines={1}>
-                            {isZh ? nameZh : nameEn}
+                            {primaryExName}
                           </Text>
-                          <Text style={styles.cardSubtitle} numberOfLines={1}>
-                            {isZh ? nameEn : nameZh}
-                          </Text>
+                          {secondaryExName ? (
+                            <Text style={styles.cardSubtitle} numberOfLines={1}>
+                              {secondaryExName}
+                            </Text>
+                          ) : null}
                         </View>
                         <View style={styles.exerciseCountPill}>
                           <Text style={styles.exerciseCountText}>
@@ -752,13 +777,13 @@ export function WorkoutSummaryScreen() {
                               linkedAnalysis.lastRepMcvMs != null
                             ) {
                               vbtParts.push(
-                                `⚡ VBT ${linkedAnalysis.firstRepMcvMs.toFixed(2)}→${linkedAnalysis.lastRepMcvMs.toFixed(2)} m/s`,
+                                `VBT ${linkedAnalysis.firstRepMcvMs.toFixed(2)}→${linkedAnalysis.lastRepMcvMs.toFixed(2)} m/s`,
                               );
                             } else {
                               vbtParts.push(
                                 isZh
-                                  ? `⚡ VBT ${linkedAnalysis.repCount} 次`
-                                  : `⚡ VBT ${linkedAnalysis.repCount} reps`,
+                                  ? `VBT ${linkedAnalysis.repCount} 次`
+                                  : `VBT ${linkedAnalysis.repCount} reps`,
                               );
                             }
                             if (linkedAnalysis.velocityLossPct != null) {
@@ -822,6 +847,12 @@ export function WorkoutSummaryScreen() {
                                         : styles.vbtActionBtnIdle,
                                     ]}
                                   >
+                                    <NavIcon
+                                      name="form-check"
+                                      size={14}
+                                      color={linkedAnalysis ? theme.primary : theme.textSecondary}
+                                      strokeWidth={1.75}
+                                    />
                                     <Text
                                       style={[
                                         styles.vbtActionText,
@@ -830,11 +861,11 @@ export function WorkoutSummaryScreen() {
                                     >
                                       {linkedAnalysis
                                         ? isZh
-                                          ? '📹 重测'
-                                          : '📹 Re-check'
+                                          ? '重测'
+                                          : 'Re-check'
                                         : isZh
-                                          ? '📹 测速'
-                                          : '📹 VBT'}
+                                          ? '测速'
+                                          : 'VBT'}
                                     </Text>
                                   </Pressable>
                                 ) : null}
@@ -1025,12 +1056,12 @@ function createStyles(theme: ColorPalette) {
     cardTitle: { ...typography.headline, color: theme.textPrimary },
     cardSubtitle: { ...typography.footnote, color: theme.textSecondary },
     liftStats: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm },
-    stat: { ...typography.callout, backgroundColor: theme.surfaceMuted, color: theme.textPrimary, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.sm, overflow: 'hidden' },
+    stat: { ...typography.callout, backgroundColor: theme.surfaceMuted, color: theme.textPrimary, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.sm, overflow: 'hidden', fontVariant: ['tabular-nums'] },
     status: { ...typography.footnote, fontWeight: '700', marginTop: spacing.xs },
     exerciseHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
     exerciseTitleWrap: { flex: 1, minWidth: 0 },
     exerciseCountPill: { backgroundColor: theme.surfaceMuted, borderRadius: radius.xs, paddingHorizontal: spacing.sm, paddingVertical: 2 },
-    exerciseCountText: { ...typography.caption, color: theme.textSecondary, fontWeight: '700' },
+    exerciseCountText: { ...typography.caption, color: theme.textSecondary, fontWeight: '700', fontVariant: ['tabular-nums'] },
     setsContainer: { marginTop: spacing.xs, gap: spacing.xs },
     setBlock: { borderTopColor: theme.borderLight, borderTopWidth: 1, paddingTop: spacing.xs, gap: spacing.xs },
     warmupSetBlock: { opacity: 0.72 },
@@ -1038,14 +1069,14 @@ function createStyles(theme: ColorPalette) {
     setInfo: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flex: 1, flexWrap: 'wrap' },
     setCheck: { ...typography.callout, fontWeight: '700', width: 16 },
     setLabel: { ...typography.footnote, color: theme.textSecondary, fontWeight: '600', minWidth: 44 },
-    setMetrics: { ...typography.callout, color: theme.textPrimary, fontWeight: '600' },
-    setRpe: { ...typography.caption, color: theme.primary, fontWeight: '700' },
-    vbtActionBtn: { borderRadius: radius.sm, borderWidth: 1, paddingHorizontal: spacing.sm, paddingVertical: 4 },
+    setMetrics: { ...typography.callout, color: theme.textPrimary, fontWeight: '600', fontVariant: ['tabular-nums'] },
+    setRpe: { ...typography.caption, color: theme.primary, fontWeight: '700', fontVariant: ['tabular-nums'] },
+    vbtActionBtn: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs, borderRadius: radius.sm, borderWidth: 1, paddingHorizontal: spacing.md, paddingVertical: spacing.xs },
     vbtActionBtnIdle: { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight },
     vbtActionBtnLinked: { backgroundColor: theme.primarySoft, borderColor: theme.primaryBorder },
     vbtActionText: { ...typography.caption, fontWeight: '700' },
-    vbtBadge: { backgroundColor: theme.primarySoft, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 4 },
-    vbtBadgeText: { ...typography.caption, color: theme.primary, fontWeight: '600' },
+    vbtBadge: { backgroundColor: theme.primarySoft, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
+    vbtBadgeText: { ...typography.caption, color: theme.primary, fontWeight: '600', fontVariant: ['tabular-nums'] },
     suggestion: { borderBottomColor: theme.borderLight, borderBottomWidth: 1, paddingVertical: spacing.sm },
     severity: { ...typography.caption, color: theme.warning, fontWeight: '700', textTransform: 'uppercase' },
     alert: { color: theme.danger },

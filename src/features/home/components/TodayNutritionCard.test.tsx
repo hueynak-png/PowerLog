@@ -285,6 +285,17 @@ describe('TodayNutritionCard', () => {
     mockedIsAIConfigured.mockReturnValue(false);
     mockedRequestNutritionParse.mockReset();
     mockedCompressWebImageFile.mockReset();
+    mockedUpsertNutritionByDate.mockImplementation(async (_db, payload) =>
+      makeEntry({
+        id: 'entry-auto-saved',
+        date: payload.date,
+        foodItems: payload.foodItems ?? [],
+        statusTags: payload.statusTags ?? [],
+        notes: payload.notes,
+        aiTags: payload.aiTags ?? [],
+        updatedAt: '2025-03-10T12:30:00.000Z',
+      }),
+    );
   });
 
   afterEach(() => {
@@ -379,17 +390,23 @@ describe('TodayNutritionCard', () => {
     expect(moreChip().props.accessibilityState?.selected).toBe(false);
 
     // 选中「偏少」
-    fireEvent.press(lessChip());
+    await act(async () => {
+      fireEvent.press(lessChip());
+    });
     expect(lessChip().props.accessibilityState?.selected).toBe(true);
     expect(moreChip().props.accessibilityState?.selected).toBe(false);
 
     // 再选「偏多」→ 自动取消「偏少」
-    fireEvent.press(moreChip());
+    await act(async () => {
+      fireEvent.press(moreChip());
+    });
     expect(lessChip().props.accessibilityState?.selected).toBe(false);
     expect(moreChip().props.accessibilityState?.selected).toBe(true);
 
     // 「高蛋白」可与之多选共存
-    fireEvent.press(highProteinChip());
+    await act(async () => {
+      fireEvent.press(highProteinChip());
+    });
     expect(moreChip().props.accessibilityState?.selected).toBe(true);
     expect(highProteinChip().props.accessibilityState?.selected).toBe(true);
   });
@@ -412,7 +429,9 @@ describe('TodayNutritionCard', () => {
     fireEvent.press(getByText('今日营养'));
 
     // 展示「沿用昨日」按钮并一键导入
-    fireEvent.press(getByText(/沿用昨日/));
+    await act(async () => {
+      fireEvent.press(getByText(/沿用昨日/));
+    });
 
     // 370 kcal / 蛋白 16g（300+70 kcal，10+6 g）
     expect(getByText(/^370 \/ \d+ kcal$/)).toBeTruthy();
@@ -426,7 +445,7 @@ describe('TodayNutritionCard', () => {
     expect(getByText(/^16\/\d+g$/)).toBeTruthy();
   });
 
-  it('persists with the local todayDate and full totals, then notifies the parent', async () => {
+  it('auto-persists immediately with local todayDate and full totals when mutating, with no manual save button', async () => {
     const todayEntry = makeEntry({
       id: 'entry-today',
       date: TODAY_DATE,
@@ -436,17 +455,22 @@ describe('TodayNutritionCard', () => {
       id: 'entry-today',
       date: TODAY_DATE,
       foodItems: [chickenItem],
+      statusTags: ['high_protein'],
       updatedAt: '2025-03-10T13:00:00.000Z',
     });
 
     mockedUpsertNutritionByDate.mockResolvedValueOnce(savedEntry);
 
-    const { getByText, getByTestId, props } = await renderCard({
+    const { getByText, getByLabelText, queryByTestId, props } = await renderCard({
       initialEntry: todayEntry,
     });
 
     fireEvent.press(getByText('今日营养'));
-    fireEvent.press(getByTestId('save-nutrition-button'));
+    // Decision #4: redundant bottom manual Save button is removed
+    expect(queryByTestId('save-nutrition-button')).toBeNull();
+
+    // Toggling a status tag immediately auto-persists without any manual save click
+    fireEvent.press(getByLabelText(/高蛋白/));
 
     await waitFor(() =>
       expect(mockedUpsertNutritionByDate).toHaveBeenCalledTimes(1),
@@ -455,12 +479,13 @@ describe('TodayNutritionCard', () => {
     const [dbArg, payload] = mockedUpsertNutritionByDate.mock.calls[0];
 
     expect(dbArg).toBe(mockDb);
-    // 关键：使用 props.todayDate（本地 YYYY-MM-DD），而不是 new Date().toISOString() 的 UTC 日期
+    // Uses props.todayDate (local YYYY-MM-DD), never UTC new Date().toISOString()
     expect(payload.date).toBe(TODAY_DATE);
     expect(payload.totalCalories).toBe(200);
     expect(payload.totalProtein).toBe(30);
     expect(payload.totalCarbs).toBe(10);
     expect(payload.totalFat).toBe(5);
+    expect(payload.statusTags).toContain('high_protein');
     expect(payload.foodItems).toHaveLength(1);
     expect(payload.foodItems[0]).toMatchObject({
       id: 'food-chicken',
@@ -475,7 +500,7 @@ describe('TodayNutritionCard', () => {
     );
   });
 
-  it('shows an error and re-enables the save button when saving fails', async () => {
+  it('shows inline retry banner when auto-save fails and recovers on Retry', async () => {
     const todayEntry = makeEntry({
       id: 'entry-today',
       date: TODAY_DATE,
@@ -485,34 +510,111 @@ describe('TodayNutritionCard', () => {
       id: 'entry-today',
       date: TODAY_DATE,
       foodItems: [chickenItem],
+      statusTags: ['high_protein'],
       updatedAt: '2025-03-10T14:00:00.000Z',
     });
 
     mockedUpsertNutritionByDate.mockRejectedValueOnce(new Error('sqlite busy'));
     mockedUpsertNutritionByDate.mockResolvedValueOnce(savedEntry);
 
-    const { getByText, getByTestId } = await renderCard({
+    const { getByText, getByLabelText, getByTestId, queryByTestId } = await renderCard({
       initialEntry: todayEntry,
     });
 
     fireEvent.press(getByText('今日营养'));
-    fireEvent.press(getByTestId('save-nutrition-button'));
+    fireEvent.press(getByLabelText(/高蛋白/));
 
     await waitFor(() =>
-      expect(getByText('保存失败，请稍后重试。')).toBeTruthy(),
+      expect(getByTestId('nutrition-save-error-banner')).toBeTruthy(),
     );
+    expect(getByText('自动保存失败，请点击重试。')).toBeTruthy();
 
-    // loading 结束：按钮恢复可点击
-    const retryButton = getByTestId('save-nutrition-button');
-    expect(retryButton.props.accessibilityState?.disabled ?? false).toBe(false);
-
-    // 再次点击可以重新触发保存（证明没有卡在 loading）
-    fireEvent.press(getByTestId('save-nutrition-button'));
+    fireEvent.press(getByTestId('nutrition-retry-save-button'));
 
     await waitFor(() =>
       expect(mockedUpsertNutritionByDate).toHaveBeenCalledTimes(2),
     );
-    await waitFor(() => expect(getByText('已保存 ✓')).toBeTruthy());
+    await waitFor(() =>
+      expect(queryByTestId('nutrition-save-error-banner')).toBeNull(),
+    );
+    expect(getByText('已自动保存')).toBeTruthy();
+  });
+
+  it('auto-persists food removal, shows 9s Undo banner, and persists restored foods on Undo', async () => {
+    const todayEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+    });
+
+    mockedUpsertNutritionByDate.mockImplementation(async (_db, payload) =>
+      makeEntry({
+        id: 'entry-today',
+        date: payload.date,
+        foodItems: payload.foodItems ?? [],
+        updatedAt: `2025-03-10T15:00:0${mockedUpsertNutritionByDate.mock.calls.length}.000Z`,
+      }),
+    );
+
+    const { getByText, getByLabelText, getByTestId, queryByText } = await renderCard({
+      initialEntry: todayEntry,
+    });
+
+    fireEvent.press(getByText('今日营养'));
+    expect(getByText('鸡胸肉')).toBeTruthy();
+
+    // Remove food -> immediate SQLite auto-save with empty list + Undo banner
+    fireEvent.press(getByLabelText('移除 鸡胸肉'));
+
+    await waitFor(() =>
+      expect(mockedUpsertNutritionByDate).toHaveBeenCalledTimes(1),
+    );
+    expect(mockedUpsertNutritionByDate.mock.calls[0][1].foodItems).toHaveLength(0);
+    expect(queryByText('鸡胸肉')).toBeNull();
+    expect(getByTestId('nutrition-undo-banner')).toBeTruthy();
+
+    // Press Undo -> restores chickenItem AND auto-persists restored list to SQLite
+    fireEvent.press(getByTestId('nutrition-undo-button'));
+
+    await waitFor(() =>
+      expect(mockedUpsertNutritionByDate).toHaveBeenCalledTimes(2),
+    );
+    expect(mockedUpsertNutritionByDate.mock.calls[1][1].foodItems).toHaveLength(1);
+    expect(mockedUpsertNutritionByDate.mock.calls[1][1].foodItems[0].id).toBe('food-chicken');
+    expect(getByText('鸡胸肉')).toBeTruthy();
+  });
+
+  it('auto-dismisses the Undo banner after 9 seconds', async () => {
+    jest.useFakeTimers();
+    const todayEntry = makeEntry({
+      id: 'entry-today',
+      date: TODAY_DATE,
+      foodItems: [chickenItem],
+    });
+    mockedUpsertNutritionByDate.mockResolvedValue(
+      makeEntry({ id: 'entry-today', date: TODAY_DATE, foodItems: [] }),
+    );
+
+    const { getByText, getByLabelText, getByTestId, queryByTestId } = await renderCard({
+      initialEntry: todayEntry,
+    });
+
+    fireEvent.press(getByText('今日营养'));
+    await act(async () => {
+      fireEvent.press(getByLabelText('移除 鸡胸肉'));
+    });
+
+    expect(getByTestId('nutrition-undo-banner')).toBeTruthy();
+
+    act(() => {
+      jest.advanceTimersByTime(8900);
+    });
+    expect(getByTestId('nutrition-undo-banner')).toBeTruthy();
+
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+    expect(queryByTestId('nutrition-undo-banner')).toBeNull();
   });
 
   it('parses an AI meal sentence, adds foods, shows undo, and removes the batch on undo', async () => {
@@ -591,7 +693,9 @@ describe('TodayNutritionCard', () => {
     fireEvent.press(getByText('100g'));
 
     // 点击快捷 200g 按钮
-    fireEvent.press(getByLabelText('200g'));
+    await act(async () => {
+      fireEvent.press(getByLabelText('200g'));
+    });
 
     // 份量翻倍，热量由 200 kcal 变为 400 kcal
     expect(getByText('400 kcal')).toBeTruthy();
@@ -780,7 +884,9 @@ describe('TodayNutritionCard', () => {
     fireEvent.press(getByText('230g'));
 
     fireEvent.changeText(getByTestId('qty-input-food-stir-fry'), '100');
-    fireEvent.press(getByText('确定'));
+    await act(async () => {
+      fireEvent.press(getByText('确定'));
+    });
 
     expect(getByText('100g')).toBeTruthy();
     expect(queryByText('92g')).toBeNull();
@@ -818,7 +924,9 @@ describe('TodayNutritionCard', () => {
     // 展开「微调营养素」，将脂肪从 26g 调整为 10g
     fireEvent.press(getByTestId('macro-editor-toggle-food-dish'));
     fireEvent.changeText(getByTestId('macro-fat-input-food-dish'), '10');
-    fireEvent.press(getByTestId('macro-editor-apply-food-dish'));
+    await act(async () => {
+      fireEvent.press(getByTestId('macro-editor-apply-food-dish'));
+    });
 
     // 热量自动按 4/4/9 重算：28*4 + 18*4 + 10*9 = 274 kcal
     expect(getByText('274 kcal')).toBeTruthy();

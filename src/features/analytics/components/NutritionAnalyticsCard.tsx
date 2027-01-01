@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  Pressable,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 
 import { useTranslation } from 'react-i18next';
+import { useColorScheme } from '@/components/useColorScheme';
 import { LineChart } from '@/src/components/charts/LineChart';
 import { SegmentedSlider } from '@/src/components/ui';
 import type { NutritionEntry, Profile } from '@/src/domain/types';
@@ -129,10 +130,33 @@ export function NutritionAnalyticsCard({
   trainingDatesSet,
 }: NutritionAnalyticsCardProps) {
   const theme = useThemeColors();
+  const isDark = useColorScheme() === 'dark';
+  const isWeb = Platform.OS === 'web';
   const { t } = useTranslation();
   const [windowKey, setWindowKey] = React.useState<WindowKey>('14');
   const windowDays = Number(windowKey);
   const [metric, setMetric] = React.useState<NutritionMetric>('protein');
+
+  const webCardShadow: ViewStyle | undefined = React.useMemo(
+    () =>
+      isWeb
+        ? ({
+            boxShadow: isDark
+              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.06)'
+              : '0 4px 16px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.025)',
+          } as unknown as ViewStyle)
+        : undefined,
+    [isDark, isWeb],
+  );
+
+  const metricOptions = React.useMemo(
+    () =>
+      METRIC_OPTIONS.map((option) => ({
+        value: option.key,
+        label: isZh ? option.zh : option.en,
+      })),
+    [isZh],
+  );
 
   const fullTargets = React.useMemo(
     () =>
@@ -357,7 +381,7 @@ export function NutritionAnalyticsCard({
         };
       case 'carbs':
         return {
-          color: theme.accent,
+          color: theme.warning,
           unit: 'g',
           title: isZh
             ? `每日碳水 · 目标 ${fullTargets.carbTargetGrams}g`
@@ -447,9 +471,13 @@ export function NutritionAnalyticsCard({
         styles.card,
         {
           backgroundColor: theme.surface,
-          borderColor: theme.glassBorder,
-          shadowColor: theme.shadowMedium,
+          borderColor: isDark ? theme.border : theme.borderLight,
+          shadowColor: isDark ? 'transparent' : theme.shadow,
+          shadowOpacity: isDark ? 0 : 1,
+          shadowRadius: isDark ? 0 : 12,
+          elevation: isDark ? 0 : 1,
         },
+        webCardShadow,
         cardStyle,
       ]}
     >
@@ -458,6 +486,7 @@ export function NutritionAnalyticsCard({
           options={windowOptions}
           value={windowKey}
           onChange={setWindowKey}
+          testID="nutrition-window"
         />
       </View>
 
@@ -579,48 +608,12 @@ export function NutritionAnalyticsCard({
       ) : null}
 
       <View style={styles.toggleRow}>
-        <View
-          style={[
-            styles.toggleTrack,
-            { backgroundColor: theme.surfaceMuted, borderColor: theme.borderLight },
-          ]}
-        >
-          {METRIC_OPTIONS.map((option) => {
-            const selected = metric === option.key;
-            const label = isZh ? option.zh : option.en;
-
-            return (
-              <Pressable
-                key={option.key}
-                onPress={() => handleMetricPress(option.key)}
-                accessibilityRole="button"
-                accessibilityLabel={label}
-                accessibilityState={{ selected }}
-                testID={`nutrition-metric-${option.key}`}
-                style={({ pressed }) => [
-                  styles.togglePill,
-                  selected
-                    ? {
-                        backgroundColor: theme.primary,
-                        borderColor: theme.primary,
-                      }
-                    : null,
-                  pressed ? styles.togglePillPressed : null,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.togglePillText,
-                    { color: selected ? theme.primaryText : theme.textSecondary },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <SegmentedSlider
+          options={metricOptions}
+          value={metric}
+          onChange={handleMetricPress}
+          testID="nutrition-metric"
+        />
       </View>
 
       <LineChart
@@ -640,10 +633,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
     borderWidth: 1,
     padding: spacing.lg,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 1,
-    shadowRadius: 20,
-    elevation: 2,
+    shadowOffset: { width: 0, height: 4 },
   },
   sliderWrap: { marginBottom: spacing.md },
   kpiRow: {
@@ -657,7 +647,7 @@ const styles = StyleSheet.create({
   },
   kpiLabel: {
     ...typography.caption,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   kpiValue: {
     fontSize: 20,
@@ -665,25 +655,25 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -0.3,
     fontVariant: ['tabular-nums'],
-    marginTop: 1,
+    marginTop: spacing.xs,
   },
   kpiSubRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    marginTop: 1,
+    gap: spacing.xs,
+    marginTop: spacing.xs,
   },
   kpiSub: {
-    fontSize: 11,
-    lineHeight: 15,
-    fontWeight: '500',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '400',
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
   },
   warnDot: {
     width: 14,
     height: 14,
-    borderRadius: 7,
+    borderRadius: radius.full,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -702,24 +692,24 @@ const styles = StyleSheet.create({
   },
   metaLabel: {
     ...typography.caption,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   metaValue: {
     ...typography.caption,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   warnRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 6,
-    marginTop: spacing.xs + 2,
+    gap: spacing.sm,
+    marginTop: spacing.sm,
   },
   warnText: {
     flex: 1,
     fontSize: 12,
     lineHeight: 17,
-    fontWeight: '600',
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
   insightBar: {
@@ -730,32 +720,32 @@ const styles = StyleSheet.create({
   insightHeadRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    gap: spacing.xs + 2,
+    gap: spacing.sm,
   },
   insightLabel: {
     ...typography.caption,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   insightValue: {
     flex: 1,
     fontSize: 13,
     lineHeight: 18,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   insightDetail: {
-    fontSize: 11,
-    lineHeight: 15,
-    fontWeight: '500',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '400',
     fontVariant: ['tabular-nums'],
-    marginTop: 2,
+    marginTop: spacing.xs,
   },
   insightStatus: {
     fontSize: 12,
     lineHeight: 17,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
-    marginTop: 2,
+    marginTop: spacing.xs,
   },
   splitBar: {
     flexDirection: 'row',
@@ -771,14 +761,14 @@ const styles = StyleSheet.create({
   },
   splitLabel: {
     ...typography.caption,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   splitValue: {
     fontSize: 12,
     lineHeight: 16,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
-    marginTop: 1,
+    marginTop: spacing.xs,
   },
   splitDivider: {
     width: StyleSheet.hairlineWidth,
@@ -787,30 +777,5 @@ const styles = StyleSheet.create({
   toggleRow: {
     marginTop: spacing.md,
     marginBottom: spacing.md,
-  },
-  toggleTrack: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    borderRadius: radius.md,
-    borderWidth: 1,
-    padding: 3,
-    gap: 3,
-    minHeight: 44,
-  },
-  togglePill: {
-    flex: 1,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.xs,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  togglePillPressed: { opacity: 0.72 },
-  togglePillText: {
-    ...typography.footnote,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
   },
 });
