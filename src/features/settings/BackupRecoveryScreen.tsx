@@ -17,17 +17,17 @@ import { Button, Card, GeminiBackdrop, SafeAreaView, ScreenTransition, SectionHe
 import { useDatabase } from '@/src/hooks/useDatabase';
 import { useResponsiveLayout } from '@/src/hooks/useResponsiveLayout';
 import {
+  formatSnapshotSize,
   getBackupMeta,
   getCurrentDbMeta,
   listBackupKeys,
   restoreFromBackup,
   type DatabaseSnapshotMeta,
-} from '@/src/services/backupRecoveryService';
+} from '@/src/services/localBackupService';
 import {
   isWorkoutInProgressForRestore,
   resetClientRuntimeAfterRestore,
 } from '@/src/services/restoreRuntimeService';
-import { formatSnapshotSize } from '@/src/services/snapshotBackupService';
 import { spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 

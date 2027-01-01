@@ -300,5 +300,16 @@ CREATE TABLE IF NOT EXISTS program_day_reschedules (
     );
 
     CREATE INDEX IF NOT EXISTS idx_pah_program_created ON plan_adjustment_history(program_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS athlete_coach_profile (
+      id TEXT PRIMARY KEY NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      phase_and_goal TEXT NOT NULL DEFAULT '',
+      injury_status TEXT NOT NULL DEFAULT '',
+      blacklist_exercises TEXT NOT NULL DEFAULT '',
+      whitelist_exercises TEXT NOT NULL DEFAULT '',
+      rpe_deload_rules TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
 `);
 };

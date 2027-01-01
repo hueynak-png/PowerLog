@@ -1,24 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
 import type { PowerLogDatabase } from '@/src/db/types';
-import { getDatabase, initDatabase } from '@/src/db';
+import { useAppStore } from '@/src/stores/useAppStore';
 
 export function useDatabase(): PowerLogDatabase | null {
-  const [db, setDb] = useState<PowerLogDatabase | null>(null);
-  useEffect(() => {
-    let isMounted = true;
-    initDatabase()
-      .then(getDatabase)
-      .then((database) => {
-        if (isMounted) setDb(database);
-      })
-      .catch((error) => {
-        console.error('[useDatabase] Failed to initialize database:', error);
-      });
+  const db = useAppStore((state) => state.db);
 
-    return () => {
-      isMounted = false;
-    };
+  useEffect(() => {
+    const state = useAppStore.getState();
+    if (!state.db && !state.isInitialized && !state.isInitializing) {
+      void state.initialize();
+    }
   }, []);
+
   return db;
 }

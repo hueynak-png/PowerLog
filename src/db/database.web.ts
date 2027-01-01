@@ -1,11 +1,13 @@
-import initSqlJs, { type Database } from 'sql.js';
+import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 
 import { getActiveUserId, isOwnerUser, scopedStorageKey } from '@/src/lib/storageNamespace';
 
 import { runMigrations } from './migrations';
-import { notifyDatabasePersisted, registerActiveDatabaseGetter } from './persistenceEvents';
+import { notifyDatabasePersisted } from './persistenceEvents';
 import type { PowerLogDatabase } from './types';
 
+const IDB_NAME = 'PowerLogStorage';
+const IDB_STORE = 'databases';
 const LEGACY_DB_STORAGE_KEY = 'powerlog-db';
 const LEGACY_BACKUP_KEY_PREFIX = 'powerlog-db-backup';
 const DB_LOCK_PREFIX = 'powerlog-db-lock:';
@@ -212,197 +214,253 @@ const getSqlJsConfig = (): { locateFile: () => string } | undefined => {
   return undefined;
 };
 
-const loadFromIndexedDB = (key = LEGACY_DB_STORAGE_KEY): Promise<Uint8Array | null> =>
+let sqlJsPromise: Promise<SqlJsStatic> | null = null;
+
+/** Singleton sql.js loader shared across DB init, snapshot validation, and backup inspection. */
+export const loadSqlJs = (): Promise<SqlJsStatic> => {
+  if (!sqlJsPromise) {
+    sqlJsPromise = initSqlJs(getSqlJsConfig()).catch((error) => {
+      sqlJsPromise = null;
+      throw error;
+    });
+  }
+  return sqlJsPromise;
+};
+
+const openPowerLogIndexedDb = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
-    const request = indexedDB.open('PowerLogStorage', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('databases');
-    };
-    request.onsuccess = () => {
-      const database = request.result;
-
-      let settled = false;
-
-      const closeDatabase = (): void => {
-        if (typeof database.close === 'function') {
-          database.close();
-        }
-      };
-
-      const finish = (): void => {
-        if (settled) return;
-        settled = true;
-        closeDatabase();
-        resolve(get.result ?? null);
-      };
-
-      const fail = (error: unknown): void => {
-        if (settled) return;
-        settled = true;
-        closeDatabase();
-        reject(error ?? new Error('IndexedDB read failed'));
-      };
-
-      const tx = database.transaction('databases', 'readonly');
-      const store = tx.objectStore('databases');
-      const get = store.get(key);
-      const supportsTransactionCompletion =
-        'oncomplete' in tx ||
-        typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
-
-      tx.oncomplete = finish;
-      tx.onerror = () => fail(tx.error);
-      tx.onabort = () => fail(tx.error ?? new Error('IndexedDB transaction aborted'));
-
-      get.onsuccess = () => {
-        if (!supportsTransactionCompletion) finish();
-      };
-      get.onerror = () => fail(get.error);
-    };
-    request.onerror = () => reject(request.error);
-  });
-
-const saveToIndexedDB = (data: Uint8Array, key = LEGACY_DB_STORAGE_KEY): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const request = indexedDB.open('PowerLogStorage', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('databases');
-    };
-    request.onsuccess = () => {
-      const database = request.result;
-
-      let settled = false;
-
-      const closeDatabase = (): void => {
-        if (typeof database.close === 'function') {
-          database.close();
-        }
-      };
-
-      const succeed = (): void => {
-        if (settled) return;
-        settled = true;
-        closeDatabase();
-        resolve();
-      };
-
-      const fail = (error: unknown): void => {
-        if (settled) return;
-        settled = true;
-        closeDatabase();
-        reject(error ?? new Error('IndexedDB write failed'));
-      };
-
-      const tx = database.transaction('databases', 'readwrite');
-      const store = tx.objectStore('databases');
-      const supportsTransactionCompletion =
-        'oncomplete' in tx ||
-        typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
-
-      tx.oncomplete = succeed;
-      tx.onerror = () => fail(tx.error);
-      tx.onabort = () => fail(tx.error ?? new Error('IndexedDB transaction aborted'));
-
-      const put = store.put(data, key);
-      put.onsuccess = () => {
-        if (!supportsTransactionCompletion) succeed();
-      };
-      put.onerror = () => fail(put.error);
-    };
-    request.onerror = () => reject(request.error);
-  });
-
-const pruneIndexedDbBackups = (prefix: string, maxKeep = MAX_LOCAL_BACKUPS): Promise<void> =>
-  new Promise((resolve) => {
-    let request: IDBOpenDBRequest;
-    try {
-      request = indexedDB.open('PowerLogStorage', 1);
-    } catch {
-      resolve();
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is unavailable in this environment.'));
       return;
     }
-
+    const request = indexedDB.open(IDB_NAME, 1);
     request.onupgradeneeded = () => {
       try {
-        request.result.createObjectStore('databases');
+        request.result.createObjectStore(IDB_STORE);
       } catch {
         // Store already exists.
       }
     };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Failed to open IndexedDB'));
+  });
 
-    request.onsuccess = () => {
-      const database = request.result;
-      let settled = false;
+const closeIndexedDbSafely = (database: IDBDatabase): void => {
+  if (typeof database.close === 'function') {
+    database.close();
+  }
+};
 
-      const closeDatabase = (): void => {
-        if (typeof database.close === 'function') {
-          database.close();
-        }
-      };
+const loadFromIndexedDB = async (key = LEGACY_DB_STORAGE_KEY): Promise<Uint8Array | null> => {
+  const database = await openPowerLogIndexedDb();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let hasReadResult = false;
+    let readResult: Uint8Array | null = null;
+    let txCompleted = false;
 
-      const done = (): void => {
-        if (settled) return;
-        settled = true;
-        closeDatabase();
-        resolve();
-      };
+    const tryFinish = (): void => {
+      if (settled || !hasReadResult) return;
+      if (supportsTransactionCompletion && !txCompleted) return;
+      settled = true;
+      closeIndexedDbSafely(database);
+      resolve(readResult);
+    };
 
-      try {
-        const tx = database.transaction('databases', 'readwrite');
-        const store = tx.objectStore('databases');
-        if (typeof store.getAllKeys !== 'function' || typeof store.delete !== 'function') {
-          done();
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      closeIndexedDbSafely(database);
+      reject(error ?? new Error('IndexedDB read failed'));
+    };
+
+    const tx = database.transaction(IDB_STORE, 'readonly');
+    const store = tx.objectStore(IDB_STORE);
+    const get = store.get(key);
+    const supportsTransactionCompletion =
+      'oncomplete' in tx ||
+      typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
+
+    tx.oncomplete = () => {
+      txCompleted = true;
+      tryFinish();
+    };
+    tx.onerror = () => fail(tx.error);
+    tx.onabort = () => fail(tx.error ?? new Error('IndexedDB transaction aborted'));
+
+    get.onsuccess = () => {
+      hasReadResult = true;
+      readResult = get.result ?? null;
+      tryFinish();
+    };
+    get.onerror = () => fail(get.error);
+  });
+};
+
+const saveToIndexedDB = async (data: Uint8Array, key = LEGACY_DB_STORAGE_KEY): Promise<void> => {
+  const database = await openPowerLogIndexedDb();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const succeed = (): void => {
+      if (settled) return;
+      settled = true;
+      closeIndexedDbSafely(database);
+      resolve();
+    };
+
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      closeIndexedDbSafely(database);
+      reject(error ?? new Error('IndexedDB write failed'));
+    };
+
+    const tx = database.transaction(IDB_STORE, 'readwrite');
+    const store = tx.objectStore(IDB_STORE);
+    const supportsTransactionCompletion =
+      'oncomplete' in tx ||
+      typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
+
+    tx.oncomplete = succeed;
+    tx.onerror = () => fail(tx.error);
+    tx.onabort = () => fail(tx.error ?? new Error('IndexedDB transaction aborted'));
+
+    const put = store.put(data, key);
+    put.onsuccess = () => {
+      if (!supportsTransactionCompletion) succeed();
+    };
+    put.onerror = () => fail(put.error);
+  });
+};
+
+export const getLocalBackupKeyPrefix = (): string => `${getActiveBackupPrefix()}-`;
+
+export const readIndexedDbSnapshot = async (key?: string): Promise<Uint8Array | null> =>
+  loadFromIndexedDB(key ?? getActiveDbKey());
+
+export const listLocalBackupKeys = async (): Promise<string[]> => {
+  const backupKeyPrefix = getLocalBackupKeyPrefix();
+  const database = await openPowerLogIndexedDb();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let hasKeys = false;
+    let txCompleted = false;
+    let resultKeys: string[] = [];
+
+    const tryFinish = (): void => {
+      if (settled || !hasKeys) return;
+      if (supportsTransactionCompletion && !txCompleted) return;
+      settled = true;
+      closeIndexedDbSafely(database);
+      resolve(resultKeys);
+    };
+
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      closeIndexedDbSafely(database);
+      reject(error ?? new Error('IndexedDB key listing failed'));
+    };
+
+    const tx = database.transaction(IDB_STORE, 'readonly');
+    const store = tx.objectStore(IDB_STORE);
+    const req = store.getAllKeys();
+    const supportsTransactionCompletion =
+      'oncomplete' in tx ||
+      typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
+
+    tx.oncomplete = () => {
+      txCompleted = true;
+      tryFinish();
+    };
+    tx.onerror = () => fail(tx.error);
+    tx.onabort = () => fail(tx.error ?? new Error('IndexedDB transaction aborted'));
+
+    req.onsuccess = () => {
+      const rawKeys = Array.isArray(req.result) ? req.result : [];
+      resultKeys = rawKeys
+        .filter((k): k is string => typeof k === 'string' && k.startsWith(backupKeyPrefix))
+        .sort((a, b) => b.localeCompare(a));
+      hasKeys = true;
+      tryFinish();
+    };
+    req.onerror = () => fail(req.error);
+  });
+};
+
+const pruneIndexedDbBackups = async (prefix: string, maxKeep = MAX_LOCAL_BACKUPS): Promise<void> => {
+  let database: IDBDatabase;
+  try {
+    database = await openPowerLogIndexedDb();
+  } catch {
+    return;
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const done = (): void => {
+      if (settled) return;
+      settled = true;
+      closeIndexedDbSafely(database);
+      resolve();
+    };
+
+    try {
+      const tx = database.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      if (typeof store.getAllKeys !== 'function' || typeof store.delete !== 'function') {
+        done();
+        return;
+      }
+
+      const supportsTransactionCompletion =
+        'oncomplete' in tx ||
+        typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
+
+      tx.oncomplete = done;
+      tx.onerror = done;
+      tx.onabort = done;
+
+      const getAllKeysReq = store.getAllKeys();
+      getAllKeysReq.onerror = done;
+      getAllKeysReq.onsuccess = () => {
+        const rawKeys = Array.isArray(getAllKeysReq.result) ? getAllKeysReq.result : [];
+        const keyPrefix = `${prefix}-`;
+        const matchingKeys = rawKeys
+          .filter((key): key is string => typeof key === 'string' && key.startsWith(keyPrefix))
+          .sort();
+
+        if (matchingKeys.length <= maxKeep) {
+          if (!supportsTransactionCompletion) done();
           return;
         }
 
-        const supportsTransactionCompletion =
-          'oncomplete' in tx ||
-          typeof (tx as unknown as { addEventListener?: unknown }).addEventListener === 'function';
-
-        tx.oncomplete = done;
-        tx.onerror = done;
-        tx.onabort = done;
-
-        const getAllKeysReq = store.getAllKeys();
-        getAllKeysReq.onerror = done;
-        getAllKeysReq.onsuccess = () => {
-          const rawKeys = Array.isArray(getAllKeysReq.result) ? getAllKeysReq.result : [];
-          const keyPrefix = `${prefix}-`;
-          const matchingKeys = rawKeys
-            .filter((key): key is string => typeof key === 'string' && key.startsWith(keyPrefix))
-            .sort();
-
-          if (matchingKeys.length <= maxKeep) {
-            if (!supportsTransactionCompletion) done();
-            return;
-          }
-
-          const toDelete = matchingKeys.slice(0, matchingKeys.length - maxKeep);
-          let remaining = toDelete.length;
-          const onDeleteSettled = () => {
-            remaining -= 1;
-            if (!supportsTransactionCompletion && remaining <= 0) {
-              done();
-            }
-          };
-
-          for (const key of toDelete) {
-            try {
-              const delReq = store.delete(key);
-              delReq.onsuccess = onDeleteSettled;
-              delReq.onerror = onDeleteSettled;
-            } catch {
-              onDeleteSettled();
-            }
+        const toDelete = matchingKeys.slice(0, matchingKeys.length - maxKeep);
+        let remaining = toDelete.length;
+        const onDeleteSettled = () => {
+          remaining -= 1;
+          if (!supportsTransactionCompletion && remaining <= 0) {
+            done();
           }
         };
-      } catch {
-        done();
-      }
-    };
 
-    request.onerror = () => resolve();
+        for (const key of toDelete) {
+          try {
+            const delReq = store.delete(key);
+            delReq.onsuccess = onDeleteSettled;
+            delReq.onerror = onDeleteSettled;
+          } catch {
+            onDeleteSettled();
+          }
+        }
+      };
+    } catch {
+      done();
+    }
   });
+};
 
 let activeSqlDb: Database | null = null;
 let swapActiveSqlDb: ((next: Database) => void) | null = null;
@@ -419,7 +477,7 @@ const createWebDatabase = async (
   requestPersistentStorageOnce();
   ensureSyncChannel();
 
-  const SQL = await initSqlJs(getSqlJsConfig());
+  const SQL = await loadSqlJs();
 
   let savedData = await withDbLock(targetKey, async () => {
     let loaded = await loadFromIndexedDB(targetKey);
@@ -762,7 +820,6 @@ export const getDatabase = async (): Promise<PowerLogDatabase> => {
 };
 
 export const getActiveDatabase = (): PowerLogDatabase | null => activeWrapper;
-registerActiveDatabaseGetter(getActiveDatabase);
 
 export const exportDatabaseSnapshot = async (): Promise<Uint8Array> => {
   await getDatabase();
@@ -790,7 +847,7 @@ export const createDatabaseSnapshotBackup = async (snapshot?: Uint8Array): Promi
 };
 
 export const replaceDatabaseSnapshot = async (data: Uint8Array): Promise<void> => {
-  const SQL = await initSqlJs(getSqlJsConfig());
+  const SQL = await loadSqlJs();
   const validationDb = new SQL.Database(data);
 
   try {

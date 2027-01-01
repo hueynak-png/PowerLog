@@ -7,6 +7,7 @@ import type { PowerLogDatabase } from '@/src/db/types';
 import { confirmAction } from '@/src/lib/alert';
 import {
   getAthleteCoachProfile,
+  hydrateAthleteCoachProfile,
   resetAthleteCoachProfile,
   saveAthleteCoachProfile,
   type AthleteCoachProfile,
@@ -94,8 +95,18 @@ export default function AthleteCoachSSOTSection({
   const [importError, setImportError] = useState<string | null>(null);
 
   useEffect(() => {
-    setProfile(getAthleteCoachProfile());
-  }, []);
+    if (!db) {
+      setProfile(getAthleteCoachProfile());
+      return;
+    }
+    let active = true;
+    void hydrateAthleteCoachProfile(db).then((hydrated) => {
+      if (active) setProfile(hydrated);
+    });
+    return () => {
+      active = false;
+    };
+  }, [db]);
 
   const blacklistCount = useMemo(
     () =>
@@ -113,7 +124,7 @@ export default function AthleteCoachSSOTSection({
 
   const handleToggleEnabled = (nextEnabled: boolean): void => {
     const persisted = getAthleteCoachProfile();
-    saveAthleteCoachProfile({ ...persisted, enabled: nextEnabled });
+    saveAthleteCoachProfile({ ...persisted, enabled: nextEnabled }, db);
     setProfile((prev) => ({ ...prev, enabled: nextEnabled }));
     setSavedMessage(
       nextEnabled
@@ -127,7 +138,7 @@ export default function AthleteCoachSSOTSection({
   };
 
   const handleSave = (): void => {
-    const saved = saveAthleteCoachProfile(profile);
+    const saved = saveAthleteCoachProfile(profile, db);
     setProfile(saved);
     setSavedMessage(
       isZh
@@ -143,7 +154,7 @@ export default function AthleteCoachSSOTSection({
         ? '确定将伤病红线、黑名单、白名单与减载规则重置为默认空配置吗？'
         : 'Reset injury guardrails, blacklist, whitelist, and deload rules to empty defaults?',
       () => {
-        const reset = resetAthleteCoachProfile();
+        const reset = resetAthleteCoachProfile(db);
         setProfile(reset);
         setSavedMessage(isZh ? '已恢复默认教练档案' : 'Coach profile reset to defaults');
       },

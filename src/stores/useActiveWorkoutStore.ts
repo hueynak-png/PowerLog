@@ -20,7 +20,11 @@ import {
 } from '@/src/repositories';
 import { advanceCycleDay, getPlannedExercises, getPlannedSets } from '@/src/repositories/programRepository';
 import { updateWorkoutExerciseOrder } from '@/src/repositories/workoutRepository';
-import { scopedStorageKey } from '@/src/lib/storageNamespace';
+import {
+  getScopedLocalStorageItem,
+  removeScopedLocalStorageItem,
+  setScopedLocalStorageItem,
+} from '@/src/lib/storageNamespace';
 import { useTimerStore } from './useTimerStore';
 
 type ActiveWorkoutExercise = WorkoutExercise & { exercise: Exercise; sets: WorkoutSet[] };
@@ -71,22 +75,12 @@ const getTodayLocalDate = (): string => {
 };
 
 const persistActiveSession = (sessionId: string | null) => {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      const storageKey = scopedStorageKey(ACTIVE_SESSION_KEY);
-      if (sessionId) window.localStorage.setItem(storageKey, sessionId);
-      else window.localStorage.removeItem(storageKey);
-    } catch { /* ignore */ }
-  }
+  if (sessionId) setScopedLocalStorageItem(ACTIVE_SESSION_KEY, sessionId);
+  else removeScopedLocalStorageItem(ACTIVE_SESSION_KEY);
 };
 
-export const getPersistedActiveSessionId = (): string | null => {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try { return window.localStorage.getItem(scopedStorageKey(ACTIVE_SESSION_KEY)); }
-    catch { return null; }
-  }
-  return null;
-};
+export const getPersistedActiveSessionId = (): string | null =>
+  getScopedLocalStorageItem(ACTIVE_SESSION_KEY);
 
 export const getPersistedActiveSession = getPersistedActiveSessionId;
 

@@ -61,6 +61,39 @@ export const migrateLegacyLocalStorageKey = (
   }
 };
 
+export const getLocalStorageItem = (key: string): string | null => {
+  const storage = getSafeLocalStorage();
+  if (!storage) return null;
+
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+export const setLocalStorageItem = (key: string, value: string): void => {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // Ignore storage errors (e.g. private mode or quota exceeded).
+  }
+};
+
+export const removeLocalStorageItem = (key: string): void => {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+
+  try {
+    storage.removeItem(key);
+  } catch {
+    // Ignore storage errors.
+  }
+};
+
 export const getScopedLocalStorageItem = (baseKey: string): string | null => {
   const storage = getSafeLocalStorage();
   if (!storage) return null;

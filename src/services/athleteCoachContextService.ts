@@ -7,8 +7,11 @@ export interface AthleteCoachProfile {
   rpeDeloadRules: string;
 }
 
+import { getActiveDatabase } from '@/src/db/database';
+import type { PowerLogDatabase } from '@/src/db/types';
 import {
   getScopedLocalStorageItem,
+  scopedStorageKey,
   setScopedLocalStorageItem,
 } from '@/src/lib/storageNamespace';
 import type {
@@ -20,6 +23,7 @@ import type {
 import { resolveFullMacroTargets } from '@/src/lib/nutrition';
 
 const STORAGE_KEY = 'ironbase-athlete-coach-ssot';
+const COACH_PROFILE_ROW_ID = 'default';
 const MAX_ATHLETE_COACH_CONTEXT_CHARS = 3800;
 
 export const OWNER_PERSONAL_ATHLETE_COACH_PROFILE: AthleteCoachProfile = {
@@ -45,54 +49,201 @@ export const DEFAULT_ATHLETE_COACH_PROFILE: AthleteCoachProfile = {
   rpeDeloadRules: '',
 };
 
-export function getAthleteCoachProfile(): AthleteCoachProfile {
+interface AthleteCoachProfileRow {
+  id: string;
+  enabled: number;
+  phase_and_goal: string;
+  injury_status: string;
+  blacklist_exercises: string;
+  whitelist_exercises: string;
+  rpe_deload_rules: string;
+  updated_at: string;
+}
+
+let cachedScope: string | null = null;
+let cachedProfile: AthleteCoachProfile | null = null;
+
+const getCurrentCoachScope = (): string => scopedStorageKey(STORAGE_KEY);
+
+const normalizeCoachProfile = (raw: Partial<AthleteCoachProfile> | null | undefined): AthleteCoachProfile => ({
+  enabled:
+    typeof raw?.enabled === 'boolean'
+      ? raw.enabled
+      : DEFAULT_ATHLETE_COACH_PROFILE.enabled,
+  phaseAndGoal:
+    typeof raw?.phaseAndGoal === 'string'
+      ? raw.phaseAndGoal
+      : DEFAULT_ATHLETE_COACH_PROFILE.phaseAndGoal,
+  injuryStatus:
+    typeof raw?.injuryStatus === 'string'
+      ? raw.injuryStatus
+      : DEFAULT_ATHLETE_COACH_PROFILE.injuryStatus,
+  blacklistExercises:
+    typeof raw?.blacklistExercises === 'string'
+      ? raw.blacklistExercises
+      : DEFAULT_ATHLETE_COACH_PROFILE.blacklistExercises,
+  whitelistExercises:
+    typeof raw?.whitelistExercises === 'string'
+      ? raw.whitelistExercises
+      : DEFAULT_ATHLETE_COACH_PROFILE.whitelistExercises,
+  rpeDeloadRules:
+    typeof raw?.rpeDeloadRules === 'string'
+      ? raw.rpeDeloadRules
+      : DEFAULT_ATHLETE_COACH_PROFILE.rpeDeloadRules,
+});
+
+const readLegacyLocalStorageCoachProfile = (): AthleteCoachProfile | null => {
   try {
     const raw = getScopedLocalStorageItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_ATHLETE_COACH_PROFILE };
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AthleteCoachProfile>;
-    return {
-      enabled:
-        typeof parsed.enabled === 'boolean'
-          ? parsed.enabled
-          : DEFAULT_ATHLETE_COACH_PROFILE.enabled,
-      phaseAndGoal:
-        typeof parsed.phaseAndGoal === 'string'
-          ? parsed.phaseAndGoal
-          : DEFAULT_ATHLETE_COACH_PROFILE.phaseAndGoal,
-      injuryStatus:
-        typeof parsed.injuryStatus === 'string'
-          ? parsed.injuryStatus
-          : DEFAULT_ATHLETE_COACH_PROFILE.injuryStatus,
-      blacklistExercises:
-        typeof parsed.blacklistExercises === 'string'
-          ? parsed.blacklistExercises
-          : DEFAULT_ATHLETE_COACH_PROFILE.blacklistExercises,
-      whitelistExercises:
-        typeof parsed.whitelistExercises === 'string'
-          ? parsed.whitelistExercises
-          : DEFAULT_ATHLETE_COACH_PROFILE.whitelistExercises,
-      rpeDeloadRules:
-        typeof parsed.rpeDeloadRules === 'string'
-          ? parsed.rpeDeloadRules
-          : DEFAULT_ATHLETE_COACH_PROFILE.rpeDeloadRules,
-    };
+    if (!parsed || typeof parsed !== 'object') return null;
+    return normalizeCoachProfile(parsed);
   } catch {
-    return { ...DEFAULT_ATHLETE_COACH_PROFILE };
+    return null;
   }
+};
+
+const writeCoachProfileRow = async (
+  db: PowerLogDatabase,
+  profile: AthleteCoachProfile,
+): Promise<void> => {
+  await db.runAsync(
+    `INSERT INTO athlete_coach_profile (
+      id, enabled, phase_and_goal, injury_status,
+      blacklist_exercises, whitelist_exercises, rpe_deload_rules, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      enabled = excluded.enabled,
+      phase_and_goal = excluded.phase_and_goal,
+      injury_status = excluded.injury_status,
+      blacklist_exercises = excluded.blacklist_exercises,
+      whitelist_exercises = excluded.whitelist_exercises,
+      rpe_deload_rules = excluded.rpe_deload_rules,
+      updated_at = excluded.updated_at`,
+    [
+      COACH_PROFILE_ROW_ID,
+      profile.enabled ? 1 : 0,
+      profile.phaseAndGoal,
+      profile.injuryStatus,
+      profile.blacklistExercises,
+      profile.whitelistExercises,
+      profile.rpeDeloadRules,
+      new Date().toISOString(),
+    ],
+  );
+};
+
+/** Clears the in-memory coach profile cache (used on restore / user switch / tests). */
+export function invalidateAthleteCoachProfileCache(): void {
+  cachedScope = null;
+  cachedProfile = null;
 }
 
-export function saveAthleteCoachProfile(profile: AthleteCoachProfile): AthleteCoachProfile {
-  const next: AthleteCoachProfile = { ...profile };
+/**
+ * Hydrates the in-memory coach profile cache from SQLite (`athlete_coach_profile`).
+ * Transparently migrates any pre-v22 `localStorage` entry into SQLite on first run
+ * so existing user rules are preserved without data loss.
+ */
+export async function hydrateAthleteCoachProfile(
+  db: PowerLogDatabase,
+): Promise<AthleteCoachProfile> {
+  const scope = getCurrentCoachScope();
   try {
-    setScopedLocalStorageItem(STORAGE_KEY, JSON.stringify(next));
+    const row = await db.getFirstAsync<AthleteCoachProfileRow>(
+      'SELECT * FROM athlete_coach_profile WHERE id = ? LIMIT 1',
+      [COACH_PROFILE_ROW_ID],
+    );
+    if (row) {
+      const hydrated: AthleteCoachProfile = {
+        enabled: Number(row.enabled) === 1,
+        phaseAndGoal: row.phase_and_goal ?? '',
+        injuryStatus: row.injury_status ?? '',
+        blacklistExercises: row.blacklist_exercises ?? '',
+        whitelistExercises: row.whitelist_exercises ?? '',
+        rpeDeloadRules: row.rpe_deload_rules ?? '',
+      };
+      cachedScope = scope;
+      cachedProfile = hydrated;
+      return { ...hydrated };
+    }
+
+    const legacy = readLegacyLocalStorageCoachProfile();
+    if (legacy) {
+      await writeCoachProfileRow(db, legacy).catch(() => undefined);
+      cachedScope = scope;
+      cachedProfile = legacy;
+      return { ...legacy };
+    }
   } catch {
-    // ignore quota/private mode errors
+    const legacy = readLegacyLocalStorageCoachProfile();
+    if (legacy) {
+      cachedScope = scope;
+      cachedProfile = legacy;
+      return { ...legacy };
+    }
   }
-  return next;
+
+  const fallback = { ...DEFAULT_ATHLETE_COACH_PROFILE };
+  cachedScope = scope;
+  cachedProfile = fallback;
+  return { ...fallback };
 }
 
-export function resetAthleteCoachProfile(): AthleteCoachProfile {
-  return saveAthleteCoachProfile({ ...DEFAULT_ATHLETE_COACH_PROFILE });
+/**
+ * Synchronous read of the athlete-coach profile backed by the in-memory cache
+ * hydrated from SQLite at boot/restore (falling back to legacy localStorage
+ * before DB hydration or in isolated DB-free unit tests).
+ */
+export function getAthleteCoachProfile(): AthleteCoachProfile {
+  const scope = getCurrentCoachScope();
+  if (cachedProfile !== null && cachedScope === scope) {
+    return { ...cachedProfile };
+  }
+  const legacy = readLegacyLocalStorageCoachProfile();
+  return legacy ?? { ...DEFAULT_ATHLETE_COACH_PROFILE };
+}
+
+export async function saveAthleteCoachProfileAsync(
+  db: PowerLogDatabase,
+  profile: AthleteCoachProfile,
+): Promise<AthleteCoachProfile> {
+  const next = normalizeCoachProfile(profile);
+  cachedScope = getCurrentCoachScope();
+  cachedProfile = next;
+  await writeCoachProfileRow(db, next);
+  return { ...next };
+}
+
+export async function resetAthleteCoachProfileAsync(
+  db: PowerLogDatabase,
+): Promise<AthleteCoachProfile> {
+  return saveAthleteCoachProfileAsync(db, { ...DEFAULT_ATHLETE_COACH_PROFILE });
+}
+
+export function saveAthleteCoachProfile(
+  profile: AthleteCoachProfile,
+  db?: PowerLogDatabase | null,
+): AthleteCoachProfile {
+  const next = normalizeCoachProfile(profile);
+  cachedScope = getCurrentCoachScope();
+  cachedProfile = next;
+
+  const targetDb = db ?? getActiveDatabase();
+  if (targetDb) {
+    void writeCoachProfileRow(targetDb, next).catch(() => undefined);
+  } else {
+    try {
+      setScopedLocalStorageItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore quota/private mode errors
+    }
+  }
+  return { ...next };
+}
+
+export function resetAthleteCoachProfile(db?: PowerLogDatabase | null): AthleteCoachProfile {
+  return saveAthleteCoachProfile({ ...DEFAULT_ATHLETE_COACH_PROFILE }, db);
 }
 
 export function parseBlacklistArray(blacklistText: string): string[] {

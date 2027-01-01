@@ -1,3 +1,10 @@
+import {
+  DELTA_DELETE_ORDER,
+  DELTA_TABLE_COLUMNS,
+  DELTA_TABLE_PRIMARY_KEY,
+  DELTA_TRACKED_TABLES,
+  type DeltaTableName,
+} from '@/src/db/schemaDescriptor';
 import type { PowerLogDatabase } from '@/src/db/types';
 import {
   getActiveUserId,
@@ -6,7 +13,10 @@ import {
   setScopedLocalStorageItem,
 } from '@/src/lib/storageNamespace';
 
+import { hydrateAthleteCoachProfile } from './athleteCoachContextService';
 import { getWebClientId } from './syncService';
+
+export { DELTA_TABLE_COLUMNS, DELTA_TRACKED_TABLES, type DeltaTableName };
 
 const DELTA_STATE_KEY = 'ironbase-delta-sync-state-v1';
 const API_BASE = '/api/sync/delta';
@@ -22,203 +32,8 @@ const MAX_DEFERRED_ATTEMPTS = 10;
 const ROW_LOOKUP_CHUNK = 200;
 const PUSH_BATCH_SIZE = 200;
 
-export const DELTA_TRACKED_TABLES = [
-  'profile',
-  'exercises',
-  'workout_sessions',
-  'workout_exercises',
-  'workout_sets',
-  'set_form_analyses',
-  'bodyweight_entries',
-  'nutrition_entries',
-  'nutrition_presets',
-  'nutrition_target_history',
-  'maxes',
-  'rest_days',
-  'weekly_reviews',
-  'program_day_reschedules',
-] as const;
-
-export type DeltaTableName = (typeof DELTA_TRACKED_TABLES)[number];
-
-const DELTA_TABLE_PRIMARY_KEY: Record<DeltaTableName, string> = {
-  profile: 'id',
-  exercises: 'id',
-  workout_sessions: 'id',
-  workout_exercises: 'id',
-  workout_sets: 'id',
-  set_form_analyses: 'id',
-  bodyweight_entries: 'id',
-  nutrition_entries: 'id',
-  nutrition_presets: 'id',
-  nutrition_target_history: 'id',
-  maxes: 'id',
-  rest_days: 'date',
-  weekly_reviews: 'id',
-  program_day_reschedules: 'id',
-};
-
-/**
- * Exact SQLite column allowlists matching src/db/schema.ts.
- * Prevents unknown/malicious payload fields from being interpolated into SQL.
- */
-export const DELTA_TABLE_COLUMNS: Record<DeltaTableName, readonly string[]> = {
-  profile: [
-    'id',
-    'name',
-    'preferred_unit',
-    'default_session_duration',
-    'preferred_training_days_per_week',
-    'last_settings_saved_at',
-    'protein_target_grams',
-    'calorie_target',
-    'nutrition_goal',
-    'nutrition_cycling_mode',
-    'nutrition_rollover_mode',
-    'fat_target_grams',
-    'carb_target_grams',
-    'training_day_calorie_boost_pct',
-    'target_weekly_weight_rate_pct',
-    'estimated_tdee',
-    'tdee_updated_at',
-  ],
-  exercises: [
-    'id',
-    'name_en',
-    'name_zh',
-    'category',
-    'lift_family',
-    'role',
-    'muscle_groups',
-    'equipment',
-    'is_custom',
-  ],
-  workout_sessions: [
-    'id',
-    'program_day_id',
-    'date',
-    'started_at',
-    'ended_at',
-    'duration_seconds',
-    'completion_rate',
-    'total_volume',
-    'notes',
-    'ai_summary_status',
-    'ai_summary_json',
-  ],
-  workout_exercises: [
-    'id',
-    'workout_session_id',
-    'exercise_id',
-    'planned_exercise_id',
-    'order_index',
-    'notes',
-  ],
-  workout_sets: [
-    'id',
-    'workout_exercise_id',
-    'set_number',
-    'set_label',
-    'planned_weight',
-    'actual_weight',
-    'planned_reps',
-    'actual_reps',
-    'planned_rep_range',
-    'planned_rpe',
-    'actual_rpe',
-    'planned_percent',
-    'completed',
-    'is_warmup',
-    'notes',
-  ],
-  set_form_analyses: [
-    'id',
-    'workout_set_id',
-    'workout_session_id',
-    'exercise_id',
-    'exercise_name_en',
-    'exercise_name_zh',
-    'lift_family',
-    'analyzed_at',
-    'analyzed_date',
-    'source',
-    'weight_kg',
-    'rep_count',
-    'velocity_loss_pct',
-    'calibrated',
-    'first_rep_mcv_ms',
-    'last_rep_mcv_ms',
-    'suggested_rpe',
-    'actual_rpe_at_save',
-    'depth_pass_rate',
-    'avg_torso_lean_deg',
-    'max_bar_drift_norm',
-    'flag_summary_json',
-    'reps_json',
-    'ai_feedback_json',
-  ],
-  bodyweight_entries: ['id', 'date', 'bodyweight', 'notes'],
-  nutrition_entries: [
-    'id',
-    'date',
-    'status_tags',
-    'notes',
-    'ai_tags',
-    'food_items_json',
-    'total_calories',
-    'total_protein',
-    'total_carbs',
-    'total_fat',
-    'updated_at',
-    'day_type_override',
-    'is_partial_log',
-    'resolved_calorie_target',
-    'resolved_protein_target',
-    'resolved_carb_target',
-    'resolved_fat_target',
-  ],
-  nutrition_presets: ['id', 'name', 'food_items_json', 'created_at', 'updated_at'],
-  nutrition_target_history: [
-    'id',
-    'source',
-    'reason',
-    'previous_targets_json',
-    'next_targets_json',
-    'created_at',
-  ],
-  maxes: ['id', 'lift_type', 'one_rm', 'source', 'date', 'notes'],
-  rest_days: ['date', 'reason', 'created_at'],
-  weekly_reviews: ['id', 'period_start', 'period_end', 'generated_at', 'status', 'review_json'],
-  program_day_reschedules: [
-    'id',
-    'program_id',
-    'program_day_id',
-    'from_date',
-    'to_date',
-    'operation_type',
-    'affected_count',
-    'created_at',
-  ],
-};
-
 const UPSERT_ORDER = DELTA_TRACKED_TABLES;
-
-const DELETE_ORDER: readonly DeltaTableName[] = [
-  'set_form_analyses',
-  'workout_sets',
-  'workout_exercises',
-  'workout_sessions',
-  'exercises',
-  'bodyweight_entries',
-  'nutrition_entries',
-  'nutrition_presets',
-  'nutrition_target_history',
-  'maxes',
-  'rest_days',
-  'weekly_reviews',
-  'program_day_reschedules',
-  'profile',
-];
+const DELETE_ORDER = DELTA_DELETE_ORDER;
 
 export interface DeltaOpInput {
   id: string;
@@ -929,6 +744,9 @@ export const syncDeltaWithCloud = async (
 
   // 2. Merge deferred + newly pulled remote ops into local SQLite.
   const applyRes = await applyRemoteDeltaOps(db, incomingOps, clientId, protectedLocalKeys);
+  if (applyRes.appliedRows.some((row) => row.tableName === 'athlete_coach_profile')) {
+    await hydrateAthleteCoachProfile(db).catch(() => undefined);
+  }
   const appliedFingerprints = await readRowFingerprints(db, applyRes.appliedRows);
   const deferredOps = nextDeferredOps(previousDeferred, applyRes.failedOps);
   assertSameUser();

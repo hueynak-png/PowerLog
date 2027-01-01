@@ -8,7 +8,7 @@ const localPayload = {
   meta: { sha256: 'a'.repeat(64), schemaVersion: 11, appVersion: '1.5.0', platform: 'web' },
 };
 
-jest.mock('./snapshotBackupService', () => ({
+jest.mock('./localBackupService', () => ({
   createSnapshotUploadPayload: jest.fn(),
 }));
 jest.mock('./syncService', () => {
@@ -33,8 +33,10 @@ jest.mock('./syncService', () => {
     uploadSnapshot: jest.fn(),
   };
 });
+jest.mock('@/src/db/database', () => ({
+  getActiveDatabase: jest.fn(() => null),
+}));
 jest.mock('@/src/db/persistenceEvents', () => ({
-  getRegisteredActiveDatabase: jest.fn(() => null),
   subscribeToDatabasePersisted: jest.fn(),
 }));
 jest.mock('@/src/lib/storageNamespace', () => ({
@@ -53,7 +55,7 @@ import {
   scheduleAutoUpload,
 } from './autoSyncService';
 
-const mockCreateSnapshotUploadPayload = (jest.requireMock('./snapshotBackupService') as { createSnapshotUploadPayload: any }).createSnapshotUploadPayload;
+const mockCreateSnapshotUploadPayload = (jest.requireMock('./localBackupService') as { createSnapshotUploadPayload: any }).createSnapshotUploadPayload;
 const syncServiceMock = jest.requireMock('./syncService') as { getSyncStatus: any; uploadSnapshot: any };
 const mockGetSyncStatus = syncServiceMock.getSyncStatus;
 const mockUploadSnapshot = syncServiceMock.uploadSnapshot;

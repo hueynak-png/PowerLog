@@ -1,7 +1,11 @@
 import { create } from 'zustand';
 
 import type { RestTimerReminderMeta } from '@/src/lib/restReminderPayload';
-import { scopedStorageKey } from '@/src/lib/storageNamespace';
+import {
+  getScopedLocalStorageItem,
+  removeScopedLocalStorageItem,
+  setScopedLocalStorageItem,
+} from '@/src/lib/storageNamespace';
 import {
   acquireRestWakeLock,
   cancelServerRestTimerPush,
@@ -87,82 +91,37 @@ const clearTimerInterval = (intervalId: ReturnType<typeof setInterval> | null): 
   }
 };
 
-// ---- rest timer storage helpers (web only, safely guarded) ----
+// ---- rest timer storage helpers (unified via storageNamespace) ----
 
 const persistRestEndAt = (value: number | null): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-  try {
-    if (!window.localStorage) {
-      return;
-    }
-    const storageKey = scopedStorageKey(REST_STORAGE_KEY);
-    if (value == null) {
-      window.localStorage.removeItem(storageKey);
-    } else {
-      window.localStorage.setItem(storageKey, String(value));
-    }
-  } catch {
-    /* storage unavailable / blocked */
+  if (value == null) {
+    removeScopedLocalStorageItem(REST_STORAGE_KEY);
+  } else {
+    setScopedLocalStorageItem(REST_STORAGE_KEY, String(value));
   }
 };
 
 const readRestEndAt = (): number | null => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-  try {
-    if (!window.localStorage) {
-      return null;
-    }
-    const raw = window.localStorage.getItem(scopedStorageKey(REST_STORAGE_KEY));
-    if (!raw) {
-      return null;
-    }
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  const raw = getScopedLocalStorageItem(REST_STORAGE_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
 };
 
 const persistRestMeta = (value: RestTimerReminderMeta | null): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-  try {
-    if (!window.localStorage) {
-      return;
-    }
-    const storageKey = scopedStorageKey(REST_META_STORAGE_KEY);
-    if (value == null) {
-      window.localStorage.removeItem(storageKey);
-    } else {
-      window.localStorage.setItem(storageKey, JSON.stringify(value));
-    }
-  } catch {
-    /* storage unavailable / blocked */
+  if (value == null) {
+    removeScopedLocalStorageItem(REST_META_STORAGE_KEY);
+  } else {
+    setScopedLocalStorageItem(REST_META_STORAGE_KEY, JSON.stringify(value));
   }
 };
 
 const readRestMeta = (): RestTimerReminderMeta | null => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
+  const raw = getScopedLocalStorageItem(REST_META_STORAGE_KEY);
+  if (!raw) return null;
   try {
-    if (!window.localStorage) {
-      return null;
-    }
-    const raw = window.localStorage.getItem(scopedStorageKey(REST_META_STORAGE_KEY));
-    if (!raw) {
-      return null;
-    }
     const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object') {
-      return parsed as RestTimerReminderMeta;
-    }
-    return null;
+    return parsed && typeof parsed === 'object' ? (parsed as RestTimerReminderMeta) : null;
   } catch {
     return null;
   }

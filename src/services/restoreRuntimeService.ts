@@ -1,9 +1,14 @@
 import { getDatabase } from '@/src/db/database';
 import {
+  hydrateAthleteCoachProfile,
+  invalidateAthleteCoachProfileCache,
+} from '@/src/services/athleteCoachContextService';
+import {
   clearPersistedActiveSession,
   getPersistedActiveSession,
   useActiveWorkoutStore,
 } from '@/src/stores/useActiveWorkoutStore';
+import { useAppStore } from '@/src/stores/useAppStore';
 import { useSettingsStore } from '@/src/stores/useSettingsStore';
 import { useTimerStore } from '@/src/stores/useTimerStore';
 
@@ -35,11 +40,17 @@ export const resetClientRuntimeAfterRestore = async (
     isLoaded: false,
   });
 
+  invalidateAthleteCoachProfileCache();
+
   try {
     const db = await getDatabase();
-    await useSettingsStore.getState().loadSettings(db);
+    useAppStore.getState().setDatabase(db);
+    await Promise.all([
+      useSettingsStore.getState().loadSettings(db),
+      hydrateAthleteCoachProfile(db),
+    ]);
   } catch {
-    // Settings hydration should never block displaying the restore result.
+    // Settings / coach profile hydration should never block displaying the restore result.
   }
 
   const shouldReloadWeb =

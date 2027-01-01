@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 
+import {
+  getLocalStorageItem,
+  setLocalStorageItem,
+} from '@/src/lib/storageNamespace';
+
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export const THEME_MODE_STORAGE_KEY = 'ironbase-theme-mode';
@@ -8,20 +13,8 @@ const isThemeMode = (value: string | null): value is ThemeMode =>
   value === 'system' || value === 'light' || value === 'dark';
 
 const readInitialMode = (): ThemeMode => {
-  if (typeof window === 'undefined') {
-    return 'system';
-  }
-
-  try {
-    if (!window.localStorage) {
-      return 'system';
-    }
-
-    const stored = window.localStorage.getItem(THEME_MODE_STORAGE_KEY);
-    return isThemeMode(stored) ? stored : 'system';
-  } catch {
-    return 'system';
-  }
+  const stored = getLocalStorageItem(THEME_MODE_STORAGE_KEY);
+  return isThemeMode(stored) ? stored : 'system';
 };
 
 export const syncWebDocumentTheme = (mode: ThemeMode): void => {
@@ -45,14 +38,7 @@ export const useThemeStore = create<{
 }>((set) => ({
   mode: readInitialMode(),
   setMode: (mode) => {
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage?.setItem(THEME_MODE_STORAGE_KEY, mode);
-      } catch {
-        // Ignore storage failures (e.g. private mode or quota errors).
-      }
-    }
-
+    setLocalStorageItem(THEME_MODE_STORAGE_KEY, mode);
     syncWebDocumentTheme(mode);
     set({ mode });
   },

@@ -1,16 +1,16 @@
-import { getDatabase } from '@/src/db/database';
 import { CURRENT_SCHEMA_VERSION } from '@/src/db/migrations';
 import {
   createPreRestoreBackup,
   exportLocalSnapshot,
   replaceLocalSnapshot,
+  restoreSnapshotBytes,
   sha256Hex,
   validateDatabaseSnapshot,
   validateLocalDatabaseSnapshot,
+  type LocalReplacementRunner,
   type SnapshotValidationResult,
 } from '@/src/db/snapshot';
 
-import { runLocalDatabaseReplacement } from './autoSyncService';
 import {
   downloadLatestSnapshot,
   downloadSnapshotById,
@@ -19,7 +19,6 @@ import {
 } from './syncService';
 
 type DownloadedSnapshot = { bytes: Uint8Array; meta: RemoteSnapshotMeta };
-type LocalReplacementRunner = <T>(replace: () => Promise<T>) => Promise<T>;
 
 export interface CloudSnapshotRestoreDependencies {
   downloadLatestSnapshot: () => Promise<DownloadedSnapshot>;
@@ -31,15 +30,8 @@ export interface CloudSnapshotRestoreDependencies {
   validateLocalDatabaseSnapshot: (supportedSchemaVersion: number) => Promise<SnapshotValidationResult>;
   markSnapshotRestored: (meta: RemoteSnapshotMeta) => void;
   supportedSchemaVersion: number;
-  /**
-   * Wraps the local replacement: quiesces automatic sync before it and re-baselines delta sync
-   * after it. Defaults to the web runner (pass-through elsewhere).
-   */
   runLocalReplacement?: LocalReplacementRunner;
 }
-
-const runLocalReplacementDefault: LocalReplacementRunner = (replace) =>
-  runLocalDatabaseReplacement(replace, getDatabase);
 
 const defaultDependencies: CloudSnapshotRestoreDependencies = {
   downloadLatestSnapshot,
@@ -51,7 +43,6 @@ const defaultDependencies: CloudSnapshotRestoreDependencies = {
   validateLocalDatabaseSnapshot,
   markSnapshotRestored,
   supportedSchemaVersion: CURRENT_SCHEMA_VERSION,
-  runLocalReplacement: runLocalReplacementDefault,
 };
 
 const assertRemoteMetadata = (meta: RemoteSnapshotMeta): void => {
@@ -67,7 +58,6 @@ export const restoreLatestCloudSnapshot = async (
   overrides: Partial<CloudSnapshotRestoreDependencies> = {},
 ): Promise<{ meta: RemoteSnapshotMeta; backupId: string }> => {
   const dependencies = { ...defaultDependencies, ...overrides };
-  const runLocalReplacement = dependencies.runLocalReplacement ?? runLocalReplacementDefault;
   const { bytes, meta } = await dependencies.downloadLatestSnapshot();
   assertRemoteMetadata(meta);
 
@@ -76,38 +66,21 @@ export const restoreLatestCloudSnapshot = async (
     throw new Error('Cloud snapshot checksum does not match its metadata.');
   }
 
-  // This is intentionally before every IndexedDB write or local status update.
-  await dependencies.validateDatabaseSnapshot(bytes, dependencies.supportedSchemaVersion);
-
-  const backup = await runLocalReplacement(async () => {
-    // Read the rollback source only once in-flight sync work has settled, keeping the exact
-    // original bytes in memory while also retaining the user-visible pre-restore backup.
-    const originalBytes = await dependencies.exportLocalSnapshot();
-    const preRestoreBackup = await dependencies.createPreRestoreBackup(originalBytes);
-
-    try {
-      await dependencies.replaceLocalSnapshot(bytes);
-      await dependencies.validateLocalDatabaseSnapshot(dependencies.supportedSchemaVersion);
-
+  const restored = await restoreSnapshotBytes(bytes, {
+    supportedSchemaVersion: dependencies.supportedSchemaVersion,
+    runReplacement: dependencies.runLocalReplacement,
+    validateDatabaseSnapshot: dependencies.validateDatabaseSnapshot,
+    exportLocalSnapshot: dependencies.exportLocalSnapshot,
+    createPreRestoreBackup: dependencies.createPreRestoreBackup,
+    replaceLocalSnapshot: dependencies.replaceLocalSnapshot,
+    validateLocalDatabaseSnapshot: dependencies.validateLocalDatabaseSnapshot,
+    onValidated: () => {
       // Status is intentionally written only after the post-replacement checks.
       dependencies.markSnapshotRestored(meta);
-    } catch (restoreError) {
-      try {
-        await dependencies.replaceLocalSnapshot(originalBytes);
-        await dependencies.validateLocalDatabaseSnapshot(dependencies.supportedSchemaVersion);
-      } catch (rollbackError) {
-        throw new Error(
-          `恢复失败且本地回滚失败。Restore error: ${restoreError instanceof Error ? restoreError.message : 'unknown error'}. Rollback error: ${rollbackError instanceof Error ? rollbackError.message : 'unknown error'}.`,
-        );
-      }
-
-      throw restoreError;
-    }
-
-    return preRestoreBackup;
+    },
   });
 
-  return { meta, backupId: backup.backupId };
+  return { meta, backupId: restored.backupId };
 };
 
 export const restoreCloudSnapshotById = async (

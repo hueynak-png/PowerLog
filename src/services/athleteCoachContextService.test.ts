@@ -1,9 +1,19 @@
+import initSqlJs from 'sql.js/dist/sql-asm.js';
+
+import { createTables } from '@/src/db/schema';
+import type { PowerLogDatabase } from '@/src/db/types';
+import { useAuthStore } from '@/src/stores/useAuthStore';
+
 import {
   DEFAULT_ATHLETE_COACH_PROFILE,
   OWNER_PERSONAL_ATHLETE_COACH_PROFILE,
+  getAthleteCoachProfile,
+  hydrateAthleteCoachProfile,
+  invalidateAthleteCoachProfileCache,
   matchBlacklistedExercise,
   parseWeeklyVolumeBounds,
   parseWhitelistArray,
+  saveAthleteCoachProfileAsync,
   type AthleteCoachProfile,
 } from './athleteCoachContextService';
 
@@ -450,6 +460,160 @@ describe('athleteCoachContextService', () => {
 
     it('defaults to { min: 8, max: 16 } when no profile is passed and none is stored', () => {
       expect(parseWeeklyVolumeBounds()).toEqual({ min: 8, max: 16 });
+    });
+  });
+
+  describe('SQLite v22 persistence, legacy migration, and restore round-trip', () => {
+    const originalWindow = globalThis.window;
+
+    const createRawAndAdapter = async (initialBytes?: Uint8Array) => {
+      const SQL = await initSqlJs();
+      const raw = initialBytes ? new SQL.Database(initialBytes) : new SQL.Database();
+      const normalize = (params?: unknown[]) =>
+        (params ?? []).map((v) => (v === undefined ? null : v)) as (string | number | null | Uint8Array)[];
+      const getAllAsync = async <T,>(sql: string, params?: unknown[]): Promise<T[]> => {
+        const stmt = raw.prepare(sql);
+        stmt.bind(normalize(params));
+        const rows: T[] = [];
+        while (stmt.step()) rows.push(stmt.getAsObject() as T);
+        stmt.free();
+        return rows;
+      };
+      const db: PowerLogDatabase = {
+        execAsync: async (sql: string) => {
+          raw.exec(sql);
+        },
+        runAsync: async (sql: string, params?: unknown[]) => {
+          raw.run(sql, normalize(params));
+          return { changes: raw.getRowsModified(), lastInsertRowId: 0 };
+        },
+        getAllAsync,
+        getFirstAsync: async <T,>(sql: string, params?: unknown[]) => (await getAllAsync<T>(sql, params))[0] ?? null,
+      };
+      if (!initialBytes) {
+        await createTables(db);
+      }
+      return { raw, db };
+    };
+
+    const installStorage = (initial: Record<string, string> = {}) => {
+      const store = new Map(Object.entries(initial));
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+          localStorage: {
+            getItem: (key: string) => store.get(key) ?? null,
+            setItem: (key: string, value: string) => {
+              store.set(key, value);
+            },
+            removeItem: (key: string) => {
+              store.delete(key);
+            },
+          },
+        },
+      });
+      return store;
+    };
+
+    afterEach(() => {
+      invalidateAthleteCoachProfileCache();
+      useAuthStore.getState().clearAuthSession();
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: originalWindow,
+      });
+    });
+
+    it('hydrates from legacy localStorage into SQLite on first run and serves synchronous reads from cache', async () => {
+      installStorage({
+        'ironbase-athlete-coach-ssot': JSON.stringify({
+          enabled: true,
+          phaseAndGoal: 'Hypertrophy block',
+          injuryStatus: 'Right knee tendonitis',
+          blacklistExercises: 'Leg Extension',
+          whitelistExercises: 'Belt Squat',
+          rpeDeloadRules: 'RPE <= 8',
+        }),
+      });
+      const { raw, db } = await createRawAndAdapter();
+      try {
+        const hydrated = await hydrateAthleteCoachProfile(db);
+        expect(hydrated).toEqual({
+          enabled: true,
+          phaseAndGoal: 'Hypertrophy block',
+          injuryStatus: 'Right knee tendonitis',
+          blacklistExercises: 'Leg Extension',
+          whitelistExercises: 'Belt Squat',
+          rpeDeloadRules: 'RPE <= 8',
+        });
+
+        // Synchronous read reflects hydrated cache even after clearing localStorage.
+        installStorage({});
+        expect(getAthleteCoachProfile()).toEqual(hydrated);
+
+        // And the row is now durably persisted inside SQLite.
+        const dbRow = await db.getFirstAsync<{ phase_and_goal: string; enabled: number }>(
+          'SELECT phase_and_goal, enabled FROM athlete_coach_profile WHERE id = ?',
+          ['default'],
+        );
+        expect(dbRow).toEqual({ phase_and_goal: 'Hypertrophy block', enabled: 1 });
+      } finally {
+        raw.close();
+      }
+    });
+
+    it('persists coach profile in SQLite snapshot and survives export/restore round-trip on a clean device', async () => {
+      installStorage({});
+      const source = await createRawAndAdapter();
+      let exportedBytes: Uint8Array;
+      const expected: AthleteCoachProfile = {
+        enabled: true,
+        phaseAndGoal: 'Strength peak 4-day split',
+        injuryStatus: 'Protect lower back',
+        blacklistExercises: 'Heavy Conventional Deadlift',
+        whitelistExercises: 'Belt Squat, Chest-Supported Row',
+        rpeDeloadRules: 'Deload if 2x RPE >= 9',
+      };
+      try {
+        await saveAthleteCoachProfileAsync(source.db, expected);
+        exportedBytes = source.raw.export();
+      } finally {
+        source.raw.close();
+      }
+
+      // Simulate restoring that snapshot onto a brand new device with empty localStorage and empty cache.
+      installStorage({});
+      invalidateAthleteCoachProfileCache();
+      expect(getAthleteCoachProfile()).toEqual(DEFAULT_ATHLETE_COACH_PROFILE);
+
+      const restored = await createRawAndAdapter(exportedBytes);
+      try {
+        const hydrated = await hydrateAthleteCoachProfile(restored.db);
+        expect(hydrated).toEqual(expected);
+        expect(getAthleteCoachProfile()).toEqual(expected);
+      } finally {
+        restored.raw.close();
+      }
+    });
+
+    it('isolates cached coach profiles across user switches', async () => {
+      installStorage({});
+      const { raw, db } = await createRawAndAdapter();
+      try {
+        useAuthStore.getState().setAuthSession({ userId: 'user-a', email: 'a@example.com', role: 'member' });
+        await saveAthleteCoachProfileAsync(db, {
+          ...DEFAULT_ATHLETE_COACH_PROFILE,
+          enabled: true,
+          phaseAndGoal: 'User A secret goal',
+        });
+        expect(getAthleteCoachProfile().phaseAndGoal).toBe('User A secret goal');
+
+        // Switching to User B invalidates scope match immediately — User A cache never leaks.
+        useAuthStore.getState().setAuthSession({ userId: 'user-b', email: 'b@example.com', role: 'member' });
+        expect(getAthleteCoachProfile()).toEqual(DEFAULT_ATHLETE_COACH_PROFILE);
+      } finally {
+        raw.close();
+      }
     });
   });
 });

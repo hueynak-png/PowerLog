@@ -1,4 +1,4 @@
-import { createSnapshotUploadPayload } from './snapshotBackupService';
+import { createSnapshotUploadPayload } from './localBackupService';
 import {
   resetDeltaSyncBaseline,
   syncDeltaWithCloud,
@@ -14,10 +14,8 @@ import {
   uploadSnapshot,
   type UploadSnapshotOptions,
 } from './syncService';
-import {
-  getRegisteredActiveDatabase,
-  subscribeToDatabasePersisted,
-} from '@/src/db/persistenceEvents';
+import { getActiveDatabase } from '@/src/db/database';
+import { subscribeToDatabasePersisted } from '@/src/db/persistenceEvents';
 import type { PowerLogDatabase } from '@/src/db/types';
 import { getActiveUserId } from '@/src/lib/storageNamespace';
 
@@ -204,7 +202,7 @@ const trySyncDeltasBestEffort = async (
   // Never run two cycles against the same persisted baseline at once.
   while (deltaSyncInFlight) await deltaSyncInFlight;
   if (isAutoSyncSuspended()) return null;
-  const db = getRegisteredActiveDatabase();
+  const db = getActiveDatabase();
   if (!db || !isSameUser(capturedUserId) || isOffline()) return null;
   const run = syncDeltaWithCloud(db).catch(() => null);
   deltaSyncInFlight = run;
@@ -493,7 +491,7 @@ export const overwriteCloudWithLocal = async (): Promise<RemoteSnapshotMeta> => 
     // The forced snapshot is now the cloud truth. Re-baseline at the cloud head instead of clearing
     // the delta state: a cleared cursor (lastSeq 0) made the next delta sync replay every historical
     // remote op onto this device and resurrect rows the overwrite had just discarded.
-    await rebaselineDeltaSyncBestEffort(() => getRegisteredActiveDatabase());
+    await rebaselineDeltaSyncBestEffort(() => getActiveDatabase());
     return uploaded;
   } finally {
     suspensionDepth -= 1;

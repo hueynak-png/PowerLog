@@ -16,7 +16,7 @@ import {
 } from '@/src/repositories/programRepository';
 import {
   OWNER_PERSONAL_ATHLETE_COACH_PROFILE,
-  saveAthleteCoachProfile,
+  saveAthleteCoachProfileAsync,
 } from './athleteCoachContextService';
 import {
   saveImportedPlan,
@@ -533,7 +533,7 @@ export async function importPersonalConfigAndHistory(
   db: PowerLogDatabase,
 ): Promise<PersonalMigrationResult> {
   await ensureSpecialExercises(db);
-  saveAthleteCoachProfile({ ...OWNER_PERSONAL_ATHLETE_COACH_PROFILE });
+  await saveAthleteCoachProfileAsync(db, { ...OWNER_PERSONAL_ATHLETE_COACH_PROFILE });
 
   const today = formatLocalDate(new Date());
 

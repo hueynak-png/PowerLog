@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { Platform } from 'react-native';
 import initSqlJs from 'sql.js/dist/sql-asm.js';
 
-import { getDatabase } from '@/src/db/database';
-import { registerActiveDatabaseGetter } from '@/src/db/persistenceEvents';
+import { getActiveDatabase, getDatabase } from '@/src/db/database';
 import { createTables } from '@/src/db/schema';
 import type { PowerLogDatabase } from '@/src/db/types';
 import {
@@ -29,13 +28,19 @@ import {
   syncDeltaWithCloud,
   type RemoteDeltaOp,
 } from './deltaSyncService';
-import { createSnapshotUploadPayload } from './snapshotBackupService';
+import { createSnapshotUploadPayload } from './localBackupService';
 import * as syncService from './syncService';
 import { getWebClientId, markSnapshotRestored, updateCloudBackupStatus } from './syncService';
 
-jest.mock('@/src/db/database', () => ({ getDatabase: jest.fn() }));
-jest.mock('@/src/db/snapshot', () => ({}));
-jest.mock('./snapshotBackupService', () => ({ createSnapshotUploadPayload: jest.fn() }));
+jest.mock('@/src/db/database', () => ({
+  getActiveDatabase: jest.fn(() => null),
+  getDatabase: jest.fn(),
+}));
+jest.mock('@/src/db/snapshot', () => {
+  const actual = jest.requireActual('@/src/db/snapshot') as Record<string, unknown>;
+  return { ...actual };
+});
+jest.mock('./localBackupService', () => ({ createSnapshotUploadPayload: jest.fn() }));
 
 const createTestDb = async (): Promise<PowerLogDatabase> => {
   const SQL = await initSqlJs();
@@ -138,6 +143,7 @@ describe('deltaSyncService', () => {
       'set_form_analyses', 'bodyweight_entries', 'nutrition_entries', 'nutrition_presets',
       'nutrition_target_history',
       'maxes', 'rest_days', 'weekly_reviews', 'program_day_reschedules',
+      'athlete_coach_profile',
     ]);
     for (const table of DELTA_TRACKED_TABLES) {
       const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
@@ -891,7 +897,7 @@ describe('deltaSyncService', () => {
 
   it('forced cloud overwrite re-baselines at the cloud head instead of replaying historical remote ops', async () => {
     const db = await createTestDb();
-    registerActiveDatabaseGetter(() => db);
+    jest.mocked(getActiveDatabase).mockReturnValue(db);
     const meta = { id: 'forced', createdAt: '2026-12-28T12:00:00.000Z', sizeBytes: 1, sha256: 'c'.repeat(64), schemaVersion: 1 };
     jest.mocked(createSnapshotUploadPayload).mockResolvedValue({
       bytes: new Uint8Array([1]),
@@ -922,7 +928,7 @@ describe('deltaSyncService', () => {
       expect(next).toMatchObject({ pulledOps: 0, appliedRemoteOps: 0, pushedOps: 0 });
       expect(await db.getAllAsync('SELECT id FROM bodyweight_entries')).toEqual([]);
     } finally {
-      registerActiveDatabaseGetter(() => null);
+      jest.mocked(getActiveDatabase).mockReturnValue(null);
     }
   });
 });

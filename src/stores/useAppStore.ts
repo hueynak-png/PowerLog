@@ -1,20 +1,26 @@
 import { create } from 'zustand';
 
-import { getDatabase, initDatabase } from '@/src/db';
+import { getDatabase, initDatabase, type PowerLogDatabase } from '@/src/db';
+import { hydrateAthleteCoachProfile } from '@/src/services/athleteCoachContextService';
 
 import { useSettingsStore } from './useSettingsStore';
 
 interface AppState {
+  db: PowerLogDatabase | null;
   isInitialized: boolean;
   isInitializing: boolean;
   error: string | null;
   initialize: () => Promise<void>;
+  setDatabase: (db: PowerLogDatabase | null) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
+  db: null,
   isInitialized: false,
   isInitializing: false,
   error: null,
+
+  setDatabase: (db) => set({ db }),
 
   initialize: async () => {
     if (get().isInitialized || get().isInitializing) {
@@ -27,11 +33,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       await initDatabase();
 
       const db = await getDatabase();
-      await useSettingsStore.getState().loadSettings(db);
+      await Promise.all([
+        useSettingsStore.getState().loadSettings(db),
+        hydrateAthleteCoachProfile(db),
+      ]);
 
-      set({ isInitialized: true, isInitializing: false, error: null });
+      set({ db, isInitialized: true, isInitializing: false, error: null });
     } catch (error) {
       set({
+        db: null,
         isInitialized: false,
         isInitializing: false,
         error: error instanceof Error ? error.message : 'Failed to initialize app.',

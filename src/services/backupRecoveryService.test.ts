@@ -1,26 +1,46 @@
 import { describe, expect, it, jest } from '@jest/globals';
-import { Platform } from 'react-native';
 
 jest.mock('sql.js', () => ({
   __esModule: true,
   default: require('sql.js/dist/sql-asm.js'),
 }));
-jest.mock('@/src/db/database', () => ({
-  createDatabaseSnapshotBackup: jest.fn(),
-  getDatabase: jest.fn(),
-  replaceDatabaseSnapshot: jest.fn(),
-}));
-jest.mock('@/src/db/snapshot', () => ({ validateDatabaseSnapshot: jest.fn() }));
-jest.mock('./snapshotBackupService', () => ({ createSnapshotUploadPayload: jest.fn() }));
+jest.mock('@/src/db/database', () => {
+  const actual = jest.requireActual('@/src/db/database.web') as Record<string, unknown>;
+  return {
+    ...actual,
+    createDatabaseSnapshotBackup: jest.fn(),
+    exportDatabaseSnapshot: jest.fn(),
+    getDatabase: jest.fn(),
+    replaceDatabaseSnapshot: jest.fn(),
+  };
+});
+jest.mock('@/src/db/snapshot', () => {
+  const actual = jest.requireActual('@/src/db/snapshot') as Record<string, unknown>;
+  return {
+    ...actual,
+    validateDatabaseSnapshot: jest.fn(),
+    validateLocalDatabaseSnapshot: jest.fn(async () => ({ schemaVersion: 22 })),
+  };
+});
 
 import initSqlJs from 'sql.js';
 
-import { createDatabaseSnapshotBackup, getDatabase, replaceDatabaseSnapshot } from '@/src/db/database';
+import {
+  createDatabaseSnapshotBackup,
+  exportDatabaseSnapshot,
+  getDatabase,
+  replaceDatabaseSnapshot,
+} from '@/src/db/database';
 import { createTables } from '@/src/db/schema';
 import { validateDatabaseSnapshot } from '@/src/db/snapshot';
 import type { PowerLogDatabase } from '@/src/db/types';
 
-import { getBackupMeta, getCurrentDbMeta, restoreFromBackup } from './backupRecoveryService';
+import {
+  countCompletedWorkouts,
+  getBackupMeta,
+  getCurrentDbMeta,
+  restoreFromBackup,
+} from './localBackupService';
 import {
   captureTableState,
   diffFingerprintsToOps,
@@ -79,6 +99,9 @@ const createSnapshot = async (
 ): Promise<Uint8Array> => {
   const SQL = await initSqlJs();
   const db = new SQL.Database();
+  db.exec('CREATE TABLE schema_version (version INTEGER NOT NULL)');
+  db.run('INSERT INTO schema_version (version) VALUES (?)', [22]);
+  db.exec('CREATE TABLE profile (id TEXT PRIMARY KEY)');
   db.exec('CREATE TABLE programs (id TEXT PRIMARY KEY)');
   db.exec('CREATE TABLE workout_sessions (id TEXT PRIMARY KEY)');
 
@@ -95,18 +118,11 @@ const createSnapshot = async (
 };
 
 describe('backup recovery metadata', () => {
-  const originalPlatformOS = Platform.OS;
-
   beforeAll(() => {
-    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
     Object.defineProperty(globalThis, 'indexedDB', {
       configurable: true,
       value: createIndexedDbMock(),
     });
-  });
-
-  afterAll(() => {
-    Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatformOS });
   });
 
   beforeEach(() => {
@@ -212,16 +228,21 @@ describe('backup recovery metadata', () => {
     it('re-baselines delta sync after restoring a local backup so the next sync pushes 0 ops', async () => {
       const live = await createLiveDb();
       await live.execAsync(`
+        CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (22);
         INSERT INTO maxes (id, lift_type, one_rm, source, date) VALUES ('max-current', 'squat', 180, 'manual', '2026-12-20');
         INSERT INTO rest_days (date, reason, created_at) VALUES ('2026-12-21', 'current', '2026-12-21T00:00:00.000Z');
       `);
       savePersistedDeltaState({ initialized: true, lastSeq: 30, fingerprints: (await captureTableState(live)).fingerprints });
       const staleState = loadPersistedDeltaState();
 
+      const currentBytes = await createSnapshot(2, 2);
       storedDatabases.set(backupKey, await createSnapshot(1, 1));
-      storedDatabases.set(CURRENT_DB_KEY, await createSnapshot(2, 2));
+      storedDatabases.set(CURRENT_DB_KEY, currentBytes);
       jest.mocked(getDatabase).mockResolvedValue(live);
-      jest.mocked(validateDatabaseSnapshot).mockResolvedValue({ schemaVersion: 21 });
+      jest.mocked(exportDatabaseSnapshot).mockResolvedValue(currentBytes);
+      jest.mocked(validateDatabaseSnapshot).mockResolvedValue({ schemaVersion: 22 });
       jest.mocked(createDatabaseSnapshotBackup).mockResolvedValue({ backupId: 'pre-restore', createdAt: 'now' });
       jest.mocked(replaceDatabaseSnapshot).mockImplementation(async () => {
         await live.execAsync(`
@@ -254,6 +275,16 @@ describe('backup recovery metadata', () => {
       const result = await syncDeltaWithCloud(live, { fetchImpl, clientId: 'desktop' });
       expect(result).toMatchObject({ pushedOps: 0, appliedRemoteOps: 0 });
       expect(pushes).toEqual([]);
+    });
+
+    it('counts completed workouts directly from the live open database without reloading IndexedDB', async () => {
+      const live = await createLiveDb();
+      await live.execAsync(`
+        INSERT INTO workout_sessions (id, date, started_at, ended_at) VALUES ('s1', '2026-12-20', '2026-12-20T10:00:00Z', '2026-12-20T11:00:00Z');
+        INSERT INTO workout_sessions (id, date, started_at, ended_at) VALUES ('s2', '2026-12-21', '2026-12-21T10:00:00Z', NULL);
+      `);
+      jest.mocked(getDatabase).mockResolvedValue(live);
+      await expect(countCompletedWorkouts()).resolves.toBe(1);
     });
   });
 });

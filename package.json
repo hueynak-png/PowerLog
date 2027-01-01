@@ -4,7 +4,6 @@
   "version": "2.2.0",
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.5.0",
-    "@react-native-async-storage/async-storage": "1.23.1",
     "expo": "~52.0.0",
     "expo-asset": "~11.0.5",
     "expo-blur": "~14.0.3",

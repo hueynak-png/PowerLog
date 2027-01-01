@@ -1,6 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
-
 import {
   ONBOARDING_STEPS,
   ONBOARDING_STEP_KEYS,
@@ -19,18 +16,8 @@ interface StorageLike {
 }
 
 let webStorageData: Record<string, string> = {};
-let asyncStorageData: Record<string, string> = {};
 let createdWindow = false;
 let originalLocalStorageDescriptor: PropertyDescriptor | undefined;
-const originalPlatformOS = Platform.OS;
-
-const setPlatformOS = (os: 'web' | 'ios' | 'android'): void => {
-  Object.defineProperty(Platform, 'OS', {
-    configurable: true,
-    writable: true,
-    value: os,
-  });
-};
 
 const installLocalStorageStub = (): void => {
   webStorageData = {};
@@ -94,20 +81,8 @@ const restoreLocalStorageStub = (): void => {
 describe('useOnboardingStore', () => {
   beforeEach(() => {
     installLocalStorageStub();
-    asyncStorageData = {};
-
-    (AsyncStorage.getItem as jest.Mock).mockImplementation(async (key: string) =>
-      Object.prototype.hasOwnProperty.call(asyncStorageData, key) ? asyncStorageData[key] : null
-    );
-    (AsyncStorage.setItem as jest.Mock).mockImplementation(async (key: string, value: string) => {
-      asyncStorageData[key] = String(value);
-    });
-    (AsyncStorage.removeItem as jest.Mock).mockImplementation(async (key: string) => {
-      delete asyncStorageData[key];
-    });
     jest.clearAllMocks();
 
-    setPlatformOS('web');
     useAuthStore.getState().clearAuthSession();
     useOnboardingStore.setState({
       isHydrated: false,
@@ -120,7 +95,6 @@ describe('useOnboardingStore', () => {
   });
 
   afterEach(() => {
-    setPlatformOS(originalPlatformOS as 'web' | 'ios' | 'android');
     restoreLocalStorageStub();
   });
 
@@ -247,28 +221,22 @@ describe('useOnboardingStore', () => {
     expect(useOnboardingStore.getState().hasCompleted).toBe(true);
   });
 
-  it('supports native AsyncStorage persistence with scoped key', async () => {
-    setPlatformOS('ios');
+  it('supports scoped localStorage persistence across cold starts for distinct users', async () => {
     useAuthStore.getState().setAuthSession({
-      userId: 'native-user',
-      email: 'native@example.com',
+      userId: 'scoped-user',
+      email: 'scoped@example.com',
       role: 'member',
     });
 
     await useOnboardingStore.getState().hydrateAndAutoShow();
-    expect(AsyncStorage.getItem).toHaveBeenCalledWith(`${ONBOARDING_STORAGE_KEY}:native-user`);
     expect(useOnboardingStore.getState().isVisible).toBe(true);
 
     await useOnboardingStore.getState().completeOnboarding();
-    expect(AsyncStorage.setItem).toHaveBeenCalledWith(
-      `${ONBOARDING_STORAGE_KEY}:native-user`,
-      'done'
-    );
-    expect(asyncStorageData[`${ONBOARDING_STORAGE_KEY}:native-user`]).toBe('done');
+    expect(webStorageData[`${ONBOARDING_STORAGE_KEY}:scoped-user`]).toBe('done');
     expect(useOnboardingStore.getState().hasCompleted).toBe(true);
     expect(useOnboardingStore.getState().isVisible).toBe(false);
 
-    // Simulate fresh cold start for the same native user
+    // Simulate fresh cold start for the same user
     useOnboardingStore.setState({
       isHydrated: false,
       hasCompleted: false,
@@ -482,12 +450,11 @@ describe('useOnboardingStore', () => {
     expect(webStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`]).toBe('done');
   });
 
-  it('dismissForSession does not write to native AsyncStorage and preserves replay completion state', async () => {
-    setPlatformOS('ios');
-    const userId = 'native-quick-action';
+  it('dismissForSession does not persist completion and preserves replay completion state', async () => {
+    const userId = 'quick-action-replay';
     useAuthStore.getState().setAuthSession({
       userId,
-      email: 'native-qa@example.com',
+      email: 'qa-replay@example.com',
       role: 'member',
     });
 
@@ -495,8 +462,7 @@ describe('useOnboardingStore', () => {
     useOnboardingStore.getState().goToStep(2);
     useOnboardingStore.getState().dismissForSession();
 
-    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
-    expect(asyncStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`]).toBeUndefined();
+    expect(webStorageData[`${ONBOARDING_STORAGE_KEY}:${userId}`]).toBeUndefined();
     expect(useOnboardingStore.getState().isVisible).toBe(false);
     expect(useOnboardingStore.getState().hasCompleted).toBe(false);
     expect(useOnboardingStore.getState().currentStep).toBe(2);

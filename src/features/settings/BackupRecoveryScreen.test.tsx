@@ -52,11 +52,8 @@ jest.mock('@/src/hooks/useDatabase', () => ({
   useDatabase: () => ({}),
 }));
 
-jest.mock('@/src/services/snapshotBackupService', () => ({
+jest.mock('@/src/services/localBackupService', () => ({
   formatSnapshotSize: (sizeBytes: number) => `${sizeBytes} bytes`,
-}));
-
-jest.mock('@/src/services/backupRecoveryService', () => ({
   getBackupMeta: jest.fn(),
   getCurrentDbMeta: jest.fn(),
   listBackupKeys: jest.fn(),
@@ -72,7 +69,7 @@ import {
   getBackupMeta,
   getCurrentDbMeta,
   listBackupKeys,
-} from '@/src/services/backupRecoveryService';
+} from '@/src/services/localBackupService';
 
 import { BackupRecoveryScreen } from './BackupRecoveryScreen';
 

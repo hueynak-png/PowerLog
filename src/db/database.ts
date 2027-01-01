@@ -4,6 +4,11 @@
 export {
   createDatabaseSnapshotBackup,
   exportDatabaseSnapshot,
+  getActiveDatabase,
   getDatabase,
+  getLocalBackupKeyPrefix,
+  listLocalBackupKeys,
+  loadSqlJs,
+  readIndexedDbSnapshot,
   replaceDatabaseSnapshot,
 } from './database.web';

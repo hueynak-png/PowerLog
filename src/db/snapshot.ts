@@ -1,16 +1,57 @@
+import type { Database } from 'sql.js';
+
 import {
   createDatabaseSnapshotBackup,
   exportDatabaseSnapshot,
   getDatabase,
+  loadSqlJs,
   replaceDatabaseSnapshot,
 } from './database';
-import initSqlJs, { type Database } from 'sql.js';
-
+import { CURRENT_SCHEMA_VERSION } from './migrations';
 import type { PowerLogDatabase } from './types';
 
 const REQUIRED_SNAPSHOT_TABLES = new Set(['schema_version', 'profile', 'workout_sessions']);
 
 export interface SnapshotValidationResult {
+  schemaVersion: number;
+}
+
+export type LocalReplacementRunner = <T>(replace: () => Promise<T>) => Promise<T>;
+
+export interface RestoreSnapshotOptions {
+  supportedSchemaVersion?: number;
+  /**
+   * Wraps the local replacement window. Defaults to `runLocalDatabaseReplacement`
+   * from `autoSyncService` so automatic sync is quiesced before replacement and
+   * delta sync is re-baselined immediately afterwards.
+   */
+  runReplacement?: LocalReplacementRunner;
+  /**
+   * Optional callback executed inside the replacement window immediately after
+   * post-replacement validation succeeds (e.g., `markSnapshotRestored`).
+   */
+  onValidated?: (validation: SnapshotValidationResult) => void | Promise<void>;
+  /**
+   * Optional post-restore client runtime reset (`true` or `{ reloadWeb?: boolean }`).
+   * Runs after `runReplacement` completes successfully.
+   */
+  resetRuntime?: boolean | { reloadWeb?: boolean };
+  /**
+   * When true, permits restoring into an environment where no existing database
+   * snapshot can be exported yet (e.g., recovery from an empty/corrupt current DB).
+   */
+  allowMissingOriginal?: boolean;
+  /** Dependency overrides for isolated unit tests. */
+  exportLocalSnapshot?: () => Promise<Uint8Array>;
+  createPreRestoreBackup?: (snapshot?: Uint8Array) => Promise<{ backupId: string; createdAt: string }>;
+  replaceLocalSnapshot?: (bytes: Uint8Array) => Promise<void>;
+  validateDatabaseSnapshot?: (bytes: Uint8Array, supportedSchemaVersion: number) => Promise<SnapshotValidationResult>;
+  validateLocalDatabaseSnapshot?: (supportedSchemaVersion: number) => Promise<SnapshotValidationResult>;
+}
+
+export interface RestoreSnapshotResult {
+  backupId: string;
+  createdAt: string;
   schemaVersion: number;
 }
 
@@ -24,8 +65,9 @@ export const sha256Hex = async (bytes: Uint8Array): Promise<string> =>
 
 export const exportLocalSnapshot = async (): Promise<Uint8Array> => exportDatabaseSnapshot();
 
-export const createPreRestoreBackup = async (snapshot?: Uint8Array): Promise<{ backupId: string; createdAt: string }> =>
-  createDatabaseSnapshotBackup(snapshot);
+export const createPreRestoreBackup = async (
+  snapshot?: Uint8Array,
+): Promise<{ backupId: string; createdAt: string }> => createDatabaseSnapshotBackup(snapshot);
 
 export const replaceLocalSnapshot = async (bytes: Uint8Array): Promise<void> => {
   await replaceDatabaseSnapshot(bytes);
@@ -62,11 +104,7 @@ export const validateDatabaseSnapshot = async (
   let snapshotDb: Database | null = null;
 
   try {
-    const SQL = await initSqlJs(
-      typeof window !== 'undefined' && !(typeof process !== 'undefined' && process.env?.JEST_WORKER_ID)
-        ? { locateFile: () => '/sql-wasm.wasm' }
-        : undefined,
-    );
+    const SQL = await loadSqlJs();
     snapshotDb = new SQL.Database(bytes);
     snapshotDb.exec('SELECT 1');
 
@@ -114,6 +152,85 @@ export const validateLocalDatabaseSnapshot = async (
   return { schemaVersion };
 };
 
+const defaultRunReplacement: LocalReplacementRunner = async (replace) => {
+  const { runLocalDatabaseReplacement } =
+    require('@/src/services/autoSyncService') as typeof import('@/src/services/autoSyncService');
+  return runLocalDatabaseReplacement(replace, getDatabase);
+};
+
+/**
+ * Single canonical snapshot restore pipeline shared by cloud snapshot restore,
+ * local `.sqlite` file import, and local IndexedDB backup recovery:
+ *   1. Validate incoming bytes in memory (zero IndexedDB mutation on failure).
+ *   2. Quiesce automatic sync & await in-flight uploads/delta cycles.
+ *   3. Capture original bytes & create a user-visible pre-restore backup.
+ *   4. Atomically replace local DB & validate the live database post-restore.
+ *   5. On any failure, roll back to original bytes & re-validate.
+ *   6. Re-baseline delta sync at the current cloud head (inside `runReplacement`).
+ *   7. Optionally reset client runtime stores/caches (`resetRuntime`).
+ */
+export const restoreSnapshotBytes = async (
+  bytes: Uint8Array,
+  options: RestoreSnapshotOptions = {},
+): Promise<RestoreSnapshotResult> => {
+  const supportedSchemaVersion = options.supportedSchemaVersion ?? CURRENT_SCHEMA_VERSION;
+  const validateIncoming = options.validateDatabaseSnapshot ?? validateDatabaseSnapshot;
+  const exportOriginal = options.exportLocalSnapshot ?? exportLocalSnapshot;
+  const createBackup = options.createPreRestoreBackup ?? createPreRestoreBackup;
+  const replaceLocal = options.replaceLocalSnapshot ?? replaceLocalSnapshot;
+  const validateLocal = options.validateLocalDatabaseSnapshot ?? validateLocalDatabaseSnapshot;
+  const runReplacement = options.runReplacement ?? defaultRunReplacement;
+
+  // Step 1: validate before touching IndexedDB, backups, or sync state.
+  await validateIncoming(bytes, supportedSchemaVersion);
+
+  const restored = await runReplacement(async () => {
+    let originalBytes: Uint8Array | null = null;
+    try {
+      originalBytes = await exportOriginal();
+    } catch (exportError) {
+      if (!options.allowMissingOriginal) throw exportError;
+    }
+
+    const backup =
+      originalBytes !== null
+        ? await createBackup(originalBytes)
+        : { backupId: 'none', createdAt: new Date().toISOString() };
+
+    try {
+      await replaceLocal(bytes);
+      const localValidation = await validateLocal(supportedSchemaVersion);
+      await options.onValidated?.(localValidation ?? { schemaVersion: supportedSchemaVersion });
+      return {
+        backupId: backup.backupId,
+        createdAt: backup.createdAt,
+        schemaVersion: localValidation?.schemaVersion ?? supportedSchemaVersion,
+      };
+    } catch (restoreError) {
+      if (originalBytes) {
+        try {
+          await replaceLocal(originalBytes);
+          await validateLocal(supportedSchemaVersion);
+        } catch (rollbackError) {
+          throw new Error(
+            `恢复失败且本地回滚失败。Restore error: ${restoreError instanceof Error ? restoreError.message : 'unknown error'}. Rollback error: ${rollbackError instanceof Error ? rollbackError.message : 'unknown error'}.`,
+          );
+        }
+      }
+      throw restoreError;
+    }
+  });
+
+  if (options.resetRuntime) {
+    const { resetClientRuntimeAfterRestore } =
+      require('@/src/services/restoreRuntimeService') as typeof import('@/src/services/restoreRuntimeService');
+    const resetOptions = typeof options.resetRuntime === 'object' ? options.resetRuntime : undefined;
+    await resetClientRuntimeAfterRestore(resetOptions);
+  }
+
+  return restored;
+};
+
 const getCurrentSchemaVersion = async (): Promise<number> => {
   const db = await getDatabase();
   const row = await db.getFirstAsync<{ version: unknown }>(
@@ -130,7 +247,12 @@ const getCurrentSchemaVersion = async (): Promise<number> => {
   return schemaVersion;
 };
 
-export const getLocalSnapshotMeta = async (): Promise<{ sizeBytes: number; sha256: string; createdAt: string; schemaVersion: number }> => {
+export const getLocalSnapshotMeta = async (): Promise<{
+  sizeBytes: number;
+  sha256: string;
+  createdAt: string;
+  schemaVersion: number;
+}> => {
   const [bytes, schemaVersion] = await Promise.all([
     exportLocalSnapshot(),
     getCurrentSchemaVersion(),

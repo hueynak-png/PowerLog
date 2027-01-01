@@ -432,6 +432,7 @@ const MAX_DELTA_PAYLOAD_JSON_BYTES = 32 * 1024;
 
 export const ALLOWED_DELTA_TABLES = [
   'profile',
+  'athlete_coach_profile',
   'exercises',
   'workout_sessions',
   'workout_exercises',

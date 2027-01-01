@@ -2,14 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { Platform } from 'react-native';
 import initSqlJs from 'sql.js/dist/sql-asm.js';
 
-import { getDatabase } from '@/src/db/database';
-import { createTables } from '@/src/db/schema';
 import {
-  createPreRestoreBackup,
-  exportLocalSnapshot,
-  replaceLocalSnapshot,
-  validateDatabaseSnapshot,
-} from '@/src/db/snapshot';
+  createDatabaseSnapshotBackup,
+  exportDatabaseSnapshot,
+  getDatabase,
+  replaceDatabaseSnapshot,
+} from '@/src/db/database';
+import { createTables } from '@/src/db/schema';
 import type { PowerLogDatabase } from '@/src/db/types';
 
 import {
@@ -19,16 +18,19 @@ import {
   savePersistedDeltaState,
   syncDeltaWithCloud,
 } from './deltaSyncService';
-import { importBackupFile } from './localBackupFileService';
+import { importBackupFile } from './localBackupService';
 
-jest.mock('@/src/db/database', () => ({ getDatabase: jest.fn() }));
-jest.mock('@/src/db/snapshot', () => ({
-  createPreRestoreBackup: jest.fn(),
-  exportLocalSnapshot: jest.fn(),
-  replaceLocalSnapshot: jest.fn(),
-  validateDatabaseSnapshot: jest.fn(),
+jest.mock('@/src/db/database', () => ({
+  createDatabaseSnapshotBackup: jest.fn(),
+  exportDatabaseSnapshot: jest.fn(),
+  getActiveDatabase: jest.fn(() => null),
+  getDatabase: jest.fn(),
+  getLocalBackupKeyPrefix: jest.fn(() => 'powerlog-db-backup-'),
+  listLocalBackupKeys: jest.fn(async () => []),
+  loadSqlJs: jest.fn(() => require('sql.js/dist/sql-asm.js')()),
+  readIndexedDbSnapshot: jest.fn(async () => null),
+  replaceDatabaseSnapshot: jest.fn(),
 }));
-jest.mock('./snapshotBackupService', () => ({ createSnapshotUploadPayload: jest.fn() }));
 
 const createTestDb = async (): Promise<PowerLogDatabase> => {
   const SQL = await initSqlJs();
@@ -92,13 +94,27 @@ const createCloud = () => {
   return { fetchImpl, pushes };
 };
 
-const backupFile = { arrayBuffer: async () => new Uint8Array([9]).buffer } as unknown as File;
+const createValidSnapshotBytes = async (): Promise<Uint8Array> => {
+  const SQL = await initSqlJs();
+  const raw = new SQL.Database();
+  raw.exec(`
+    CREATE TABLE schema_version (version INTEGER NOT NULL);
+    INSERT INTO schema_version (version) VALUES (22);
+    CREATE TABLE profile (id TEXT PRIMARY KEY);
+    CREATE TABLE workout_sessions (id TEXT PRIMARY KEY);
+  `);
+  const bytes = raw.export();
+  raw.close();
+  return bytes;
+};
+
 const preRestoreBackup = { backupId: 'pre-restore', createdAt: '2026-12-28T12:00:00.000Z' };
 
 describe('local backup file import', () => {
   const storage = new Map<string, string>();
   const originalWindow = globalThis.window;
   let db: PowerLogDatabase;
+  let backupFile: File;
 
   beforeEach(async () => {
     storage.clear();
@@ -116,17 +132,21 @@ describe('local backup file import', () => {
 
     db = await createTestDb();
     await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+      DELETE FROM schema_version;
+      INSERT INTO schema_version (version) VALUES (22);
       INSERT INTO bodyweight_entries (id, date, bodyweight) VALUES ('bw-old-1', '2026-12-01', 82);
       INSERT INTO bodyweight_entries (id, date, bodyweight) VALUES ('bw-old-2', '2026-12-02', 81.5);
     `);
+    const validBytes = await createValidSnapshotBytes();
+    backupFile = { arrayBuffer: async () => validBytes.buffer.slice(validBytes.byteOffset, validBytes.byteOffset + validBytes.byteLength) } as unknown as File;
     // The device is fully synced with the cloud before the import.
     savePersistedDeltaState({ initialized: true, lastSeq: 20, fingerprints: (await captureTableState(db)).fingerprints });
 
     jest.mocked(getDatabase).mockResolvedValue(db);
-    jest.mocked(validateDatabaseSnapshot).mockResolvedValue({ schemaVersion: 21 });
-    jest.mocked(exportLocalSnapshot).mockResolvedValue(new Uint8Array([1]));
-    jest.mocked(createPreRestoreBackup).mockResolvedValue(preRestoreBackup);
-    jest.mocked(replaceLocalSnapshot).mockImplementation(async () => {
+    jest.mocked(exportDatabaseSnapshot).mockResolvedValue(new Uint8Array([1]));
+    jest.mocked(createDatabaseSnapshotBackup).mockResolvedValue(preRestoreBackup);
+    jest.mocked(replaceDatabaseSnapshot).mockImplementation(async () => {
       // The imported file holds a different data set than the device had.
       await db.execAsync(`
         DELETE FROM bodyweight_entries;
@@ -179,13 +199,13 @@ describe('local backup file import', () => {
   it('rolls back and leaves the delta baseline untouched when the replacement fails', async () => {
     const before = loadPersistedDeltaState();
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
-    jest.mocked(replaceLocalSnapshot)
+    jest.mocked(replaceDatabaseSnapshot)
       .mockRejectedValueOnce(new Error('IndexedDB write failed'))
       .mockResolvedValueOnce(undefined);
 
     await expect(importBackupFile(backupFile)).rejects.toThrow('IndexedDB write failed');
 
-    expect(replaceLocalSnapshot).toHaveBeenLastCalledWith(new Uint8Array([1]));
+    expect(replaceDatabaseSnapshot).toHaveBeenLastCalledWith(new Uint8Array([1]));
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(loadPersistedDeltaState()).toEqual(before);
   });

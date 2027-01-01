@@ -1,5 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
 import { create } from 'zustand';
 
 import { TOTAL_ONBOARDING_STEPS } from '@/src/lib/onboardingSteps';
@@ -42,43 +40,16 @@ const clampStep = (step: number): number => {
   return Math.min(TOTAL_ONBOARDING_STEPS - 1, Math.max(0, Math.trunc(step)));
 };
 
-async function readPersistedCompletion(scopeKey: string): Promise<boolean> {
-  try {
-    if (Platform.OS === 'web') {
-      return getScopedLocalStorageItem(ONBOARDING_STORAGE_KEY) === DONE_VALUE;
-    }
-    const stored = await AsyncStorage.getItem(scopeKey);
-    return stored === DONE_VALUE;
-  } catch {
-    return false;
-  }
-}
+const readPersistedCompletion = (): boolean =>
+  getScopedLocalStorageItem(ONBOARDING_STORAGE_KEY) === DONE_VALUE;
 
-async function persistCompletion(scopeKey: string): Promise<void> {
-  try {
-    if (Platform.OS === 'web') {
-      setScopedLocalStorageItem(ONBOARDING_STORAGE_KEY, DONE_VALUE);
-      return;
-    }
-    await AsyncStorage.setItem(scopeKey, DONE_VALUE);
-  } catch {
-    // Ignore storage failures (e.g. quota exceeded or private browsing).
-  }
-}
+const persistCompletion = (): void => {
+  setScopedLocalStorageItem(ONBOARDING_STORAGE_KEY, DONE_VALUE);
+};
 
-async function clearPersistedCompletion(scopeKey: string): Promise<void> {
-  try {
-    if (Platform.OS === 'web') {
-      removeScopedLocalStorageItem(ONBOARDING_STORAGE_KEY);
-      return;
-    }
-    await AsyncStorage.removeItem(scopeKey);
-  } catch {
-    // Ignore storage failures.
-  }
-}
-
-let inFlightHydration: { scope: string; promise: Promise<void> } | null = null;
+const clearPersistedCompletion = (): void => {
+  removeScopedLocalStorageItem(ONBOARDING_STORAGE_KEY);
+};
 
 export const useOnboardingStore = create<OnboardingState>((set, get) => ({
   isHydrated: false,
@@ -95,56 +66,36 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
       return;
     }
 
-    if (inFlightHydration && inFlightHydration.scope === scope) {
-      return inFlightHydration.promise;
+    const done = readPersistedCompletion();
+    const latest = get();
+    if (latest.isVisible && latest.mode === 'replay') {
+      set({
+        isHydrated: true,
+        hydratedScope: scope,
+        hasCompleted: done,
+        isVisible: true,
+        mode: 'replay',
+        currentStep: latest.currentStep,
+      });
+      return;
     }
 
-    const promise = (async () => {
-      const done = await readPersistedCompletion(scope);
-      // Ignore stale result if the active user changed while awaiting AsyncStorage.
-      if (scopedStorageKey(ONBOARDING_STORAGE_KEY) !== scope) {
-        return;
-      }
-
-      const latest = get();
-      if (latest.isVisible && latest.mode === 'replay') {
-        set({
-          isHydrated: true,
-          hydratedScope: scope,
-          hasCompleted: done,
-          isVisible: true,
-          mode: 'replay',
-          currentStep: latest.currentStep,
-        });
-        return;
-      }
-
-      if (done) {
-        set({
-          isHydrated: true,
-          hydratedScope: scope,
-          hasCompleted: true,
-          isVisible: false,
-        });
-      } else {
-        set({
-          isHydrated: true,
-          hydratedScope: scope,
-          hasCompleted: false,
-          isVisible: true,
-          mode: 'first-run',
-          currentStep: 0,
-        });
-      }
-    })();
-
-    inFlightHydration = { scope, promise };
-    try {
-      await promise;
-    } finally {
-      if (inFlightHydration?.promise === promise) {
-        inFlightHydration = null;
-      }
+    if (done) {
+      set({
+        isHydrated: true,
+        hydratedScope: scope,
+        hasCompleted: true,
+        isVisible: false,
+      });
+    } else {
+      set({
+        isHydrated: true,
+        hydratedScope: scope,
+        hasCompleted: false,
+        isVisible: true,
+        mode: 'first-run',
+        currentStep: 0,
+      });
     }
   },
 
@@ -183,7 +134,7 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
       isHydrated: true,
       hydratedScope: scope,
     });
-    await persistCompletion(scope);
+    persistCompletion();
   },
 
   dismissOnboarding: async () => {
@@ -196,7 +147,7 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
         isHydrated: true,
         hydratedScope: scope,
       });
-      await persistCompletion(scope);
+      persistCompletion();
       return;
     }
 
@@ -208,16 +159,14 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
   },
 
   resetOnboarding: async () => {
-    const scope = scopedStorageKey(ONBOARDING_STORAGE_KEY);
-    inFlightHydration = null;
     set({
       hasCompleted: false,
-      isHydrated: false,
       isVisible: false,
+      isHydrated: false,
       currentStep: 0,
       mode: 'first-run',
       hydratedScope: null,
     });
-    await clearPersistedCompletion(scope);
+    clearPersistedCompletion();
   },
 }));

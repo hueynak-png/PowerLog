@@ -28,9 +28,13 @@ import {
 } from '@/src/services/autoSyncService';
 import {
   countCompletedWorkouts,
+  createSnapshotUploadPayload,
+  exportBackupFile,
+  formatSnapshotSize,
   getCurrentDbMeta,
+  importBackupFile,
   type DatabaseSnapshotMeta,
-} from '@/src/services/backupRecoveryService';
+} from '@/src/services/localBackupService';
 import {
   buildBackupCsvContent,
   buildSheetsBackupPayload,
@@ -50,15 +54,10 @@ import {
   restoreCloudSnapshotById,
   restoreLatestCloudSnapshot,
 } from '@/src/services/cloudSnapshotRestoreService';
-import { exportBackupFile, importBackupFile } from '@/src/services/localBackupFileService';
 import {
   isWorkoutInProgressForRestore,
   resetClientRuntimeAfterRestore,
 } from '@/src/services/restoreRuntimeService';
-import {
-  createSnapshotUploadPayload,
-  formatSnapshotSize,
-} from '@/src/services/snapshotBackupService';
 import {
   getLocalSyncStatus,
   listCloudSnapshots,
