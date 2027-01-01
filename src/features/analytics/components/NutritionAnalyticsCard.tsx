@@ -17,9 +17,9 @@ import { formatLocalDate } from '@/src/lib/date';
 import { triggerHapticSelection } from '@/src/lib/haptics';
 import {
   computeNutritionAdherenceDetails,
-  resolveFullMacroTargets,
   summarizeNutritionPeriod,
 } from '@/src/lib/nutrition';
+import { resolveBaselineNutritionTargets } from '@/src/services/nutritionTargetsFacade';
 import { useThemeColors } from '@/src/theme/colors';
 import { radius } from '@/src/theme/radius';
 import { spacing } from '@/src/theme/spacing';
@@ -135,7 +135,11 @@ export function NutritionAnalyticsCard({
   const [metric, setMetric] = React.useState<NutritionMetric>('protein');
 
   const fullTargets = React.useMemo(
-    () => resolveFullMacroTargets(profile, latestBodyweightKg ?? null),
+    () =>
+      resolveBaselineNutritionTargets({
+        profile,
+        latestBodyweightKg: latestBodyweightKg ?? null,
+      }).fullTargets,
     [profile, latestBodyweightKg],
   );
 

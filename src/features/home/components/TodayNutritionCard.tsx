@@ -47,7 +47,7 @@ import {
   buildWeeklyTrainingNutritionContext,
   type WeeklyTrainingNutritionContext,
 } from '@/src/lib/nutritionContext';
-import { resolveDynamicNutritionPlan } from '@/src/lib/nutritionDynamicEngine';
+import { resolveNutritionTargetsForDate } from '@/src/services/nutritionTargetsFacade';
 import {
   triggerHapticSelection,
   triggerHapticSuccess,
@@ -76,7 +76,6 @@ import {
   parseAiTagsSafely,
   parseServingBaseUnit,
   quantityFromGramAmount,
-  resolveNutritionTargets,
   toggleStatusTag,
 } from '@/src/lib/nutrition';
 import type { NutritionStatusTagId } from '@/src/lib/nutrition';
@@ -478,18 +477,21 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
     };
   }, [dayTypeOverride, profile?.preferredTrainingDaysPerWeek, todayDate, weeklyTrainingContext]);
 
-  const dynamicPlan = useMemo(
+  const resolvedForToday = useMemo(
     () =>
-      resolveDynamicNutritionPlan({
+      resolveNutritionTargetsForDate({
         date: todayDate,
         profile,
         latestBodyweightKg,
         weeklyTrainingContext: effectiveWeeklyContext,
         weekNutritionEntries: insightEntries,
         todayActualCalories: totals.calories,
+        preferPersistedSnapshot: false,
       }),
     [effectiveWeeklyContext, insightEntries, latestBodyweightKg, profile, todayDate, totals.calories],
   );
+
+  const dynamicPlan = resolvedForToday.dynamicPlan;
 
   const dayTypeBadge = useMemo(
     () => getDayTypeBadgeMeta(dynamicPlan.dayType, dynamicPlan.cyclingMode, isZh),
@@ -498,11 +500,17 @@ export const TodayNutritionCard = React.memo(function TodayNutritionCard({
 
   const targets = useMemo(
     () => ({
-      ...resolveNutritionTargets(profile, latestBodyweightKg),
-      proteinTarget: dynamicPlan.effectiveTargets.protein,
-      calorieTarget: dynamicPlan.effectiveTargets.calories,
+      proteinTarget: resolvedForToday.proteinTarget,
+      calorieTarget: resolvedForToday.calorieTarget,
+      isAutoProtein: resolvedForToday.isAutoProtein,
+      isAutoCalories: resolvedForToday.isAutoCalories,
     }),
-    [dynamicPlan.effectiveTargets.calories, dynamicPlan.effectiveTargets.protein, latestBodyweightKg, profile],
+    [
+      resolvedForToday.calorieTarget,
+      resolvedForToday.isAutoCalories,
+      resolvedForToday.isAutoProtein,
+      resolvedForToday.proteinTarget,
+    ],
   );
 
   const proteinRatio =

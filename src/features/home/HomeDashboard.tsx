@@ -94,7 +94,7 @@ import { computeAdaptiveTdee, type AdaptiveTdeeResult } from '@/src/lib/adaptive
 import {
   loadWeeklyTrainingNutritionContext,
   type WeeklyTrainingNutritionContext,
-} from '@/src/lib/nutritionContext';
+} from '@/src/services/nutritionContextService';
 import { radius, spacing, typography } from '@/src/theme';
 import { useThemeColors } from '@/src/theme/colors';
 

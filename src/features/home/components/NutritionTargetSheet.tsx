@@ -14,17 +14,15 @@ import type {
 import {
   calculateProteinPerKg,
   DEFAULT_WEEKLY_WEIGHT_RATE_PCT,
-  resolveFullMacroTargets,
-  resolveNutritionTargets,
 } from '@/src/lib/nutrition';
 import type { WeeklyTrainingNutritionContext } from '@/src/lib/nutritionContext';
 import {
   buildMacroDayPlan,
-  computeDayTypeCalorieTargets,
   isAutoTrainingBoostEnabled,
   summarizeAutoBoostForWeek,
   type MacroDayPlan,
 } from '@/src/lib/nutritionDynamicEngine';
+import { resolveBaselineNutritionTargets } from '@/src/services/nutritionTargetsFacade';
 import {
   triggerHapticSelection,
   triggerHapticSuccess,
@@ -269,8 +267,11 @@ export function NutritionTargetSheet({
     const resolvedRollover: NutritionRolloverMode =
       profile?.nutritionRolloverMode ?? 'gentle_weekly';
 
-    const resolved = resolveNutritionTargets(profile, latestBodyweightKg, resolvedGoal);
-    const full = resolveFullMacroTargets(profile, latestBodyweightKg, resolvedGoal);
+    const { fullTargets: full } = resolveBaselineNutritionTargets({
+      profile,
+      latestBodyweightKg,
+      goal: resolvedGoal,
+    });
 
     const profileFat = profile?.fatTargetGrams;
     const profileCarb = profile?.carbTargetGrams;
@@ -292,8 +293,8 @@ export function NutritionTargetSheet({
         : snapBoostPct(profile?.trainingDayCalorieBoostPct),
     );
     setMode(hasCustomTargets ? 'custom' : 'auto');
-    setProteinValue(resolved.proteinTarget);
-    setCalorieValue(resolved.calorieTarget);
+    setProteinValue(full.proteinTarget);
+    setCalorieValue(full.calorieTarget);
     setFatMode(hasCustomFat ? 'custom' : 'auto');
     setFatValue(hasCustomFat ? Math.round(profileFat as number) : full.fatTargetGrams);
     setCarbMode(hasCustomCarb ? 'custom' : 'auto');
@@ -307,7 +308,11 @@ export function NutritionTargetSheet({
   /* Auto derivation for the current phase goal                             */
   /* ---------------------------------------------------------------------- */
 
-  const autoFull = resolveFullMacroTargets(null, latestBodyweightKg, goal);
+  const autoFull = resolveBaselineNutritionTargets({
+    profile: null,
+    latestBodyweightKg,
+    goal,
+  }).fullTargets;
 
   const goalOptions: ReadonlyArray<SegmentOption<NutritionGoal>> = GOAL_OPTIONS.map(
     (option) => ({
@@ -365,16 +370,38 @@ export function NutritionTargetSheet({
       ? Math.round(carbValue)
       : null;
 
-  const resolvedMacros = resolveFullMacroTargets(
-    {
+  const trainingDaysPerWeek = (() => {
+    const raw = profile?.preferredTrainingDaysPerWeek;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return 4;
+    return Math.min(7, Math.max(0, Math.round(raw)));
+  })();
+
+  const heavyDaysPerWeek = (() => {
+    if (cyclingMode !== 'intensity_tiered' || trainingDaysPerWeek === 0) return 0;
+    return Math.min(trainingDaysPerWeek, Math.max(1, Math.round(trainingDaysPerWeek / 2)));
+  })();
+
+  const previewBaseline = resolveBaselineNutritionTargets({
+    profile: {
       proteinTargetGrams: previewProtein,
       calorieTarget: previewCalories,
       fatTargetGrams: customFatGrams ?? undefined,
       carbTargetGrams: customCarbGrams ?? undefined,
+      nutritionGoal: goal,
+      nutritionCyclingMode: cyclingMode,
+      nutritionRolloverMode: rolloverMode,
+      trainingDayCalorieBoostPct: boostPct,
+      preferredTrainingDaysPerWeek: trainingDaysPerWeek,
     },
     latestBodyweightKg,
     goal,
-  );
+    trainingDaysPerWeek,
+    heavyDaysPerWeek,
+    weeklyTrainingContext,
+  });
+
+  const resolvedMacros = previewBaseline.fullTargets;
+  const dayCalorieTargets = previewBaseline.dayTypeCalories;
 
   const fatFloorGrams = resolvedMacros.fatFloorGrams;
   const customProteinPerKg = calculateProteinPerKg(previewProtein, bodyweight);
@@ -453,29 +480,6 @@ export function NutritionTargetSheet({
 
     return text;
   })();
-
-  const trainingDaysPerWeek = (() => {
-    const raw = profile?.preferredTrainingDaysPerWeek;
-    if (typeof raw !== 'number' || !Number.isFinite(raw)) return 4;
-    return Math.min(7, Math.max(0, Math.round(raw)));
-  })();
-
-  const heavyDaysPerWeek = (() => {
-    if (cyclingMode !== 'intensity_tiered' || trainingDaysPerWeek === 0) return 0;
-    return Math.min(trainingDaysPerWeek, Math.max(1, Math.round(trainingDaysPerWeek / 2)));
-  })();
-
-  const effectiveBoostPct = isAutoBoost
-    ? autoBoostSummary.weeklyAvgBoostPct
-    : boostPct;
-
-  const dayCalorieTargets = computeDayTypeCalorieTargets({
-    baseAvgCalories: previewCalories,
-    cyclingMode,
-    trainingDaysPerWeek,
-    heavyDaysPerWeek,
-    boostPct: effectiveBoostPct,
-  });
 
   const mapDayType = (dayType: NutritionDayType): NutritionDayType => {
     if (cyclingMode === 'flat') return 'rest';

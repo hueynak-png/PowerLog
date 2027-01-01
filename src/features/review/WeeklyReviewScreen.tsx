@@ -48,9 +48,9 @@ import type {
   Profile,
   WeeklyReview,
 } from '@/src/domain/types';
-import { getStatusTagLabel, resolveFullMacroTargets } from '@/src/lib/nutrition';
-import { computeDayTypeCalorieTargets } from '@/src/lib/nutritionDynamicEngine';
+import { getStatusTagLabel } from '@/src/lib/nutrition';
 import { computeAdaptiveTdee, type AdaptiveTdeeResult } from '@/src/lib/adaptiveTdee';
+import { resolveBaselineNutritionTargets } from '@/src/services/nutritionTargetsFacade';
 import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import { WeeklyNutritionSummaryCard } from '@/src/features/review/components/WeeklyNutritionSummaryCard';
 import { NutritionCalibrationCard } from '@/src/features/review/components/NutritionCalibrationCard';
@@ -451,19 +451,16 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       const bodyweightEntries = bw.map((e) => ({ date: e.date, bodyweight: e.bodyweight }));
 
       const fallbackBodyweight = bodyweightEntries[bodyweightEntries.length - 1]?.bodyweight ?? null;
-      const fullTargets = resolveFullMacroTargets(
-        profile,
-        latestBodyweightKg ?? fallbackBodyweight,
-      );
-      const cyclingMode = profile?.nutritionCyclingMode ?? 'training_rest';
-      const rolloverMode = profile?.nutritionRolloverMode ?? 'gentle_weekly';
-
       const trainingDaysPerWeek = Math.min(7, periodTrainingDates.size);
-      const dayTypeCalorieTargets = computeDayTypeCalorieTargets({
-        baseAvgCalories: fullTargets.calorieTarget,
+      const {
+        fullTargets,
         cyclingMode,
+        rolloverMode,
+        dayTypeCalories: dayTypeCalorieTargets,
+      } = resolveBaselineNutritionTargets({
+        profile,
+        latestBodyweightKg: latestBodyweightKg ?? fallbackBodyweight,
         trainingDaysPerWeek,
-        boostPct: profile?.trainingDayCalorieBoostPct ?? null,
       });
 
       const adaptiveTdeeSummary = adaptiveTdee
@@ -740,7 +737,10 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const showPlanCalibrationCard = Boolean(activeCycle && (planProposal || latestPlanAdjustment));
 
   const currentCalibrationTargets = useMemo(() => {
-    const full = resolveFullMacroTargets(profile, latestBodyweightKg);
+    const { fullTargets: full } = resolveBaselineNutritionTargets({
+      profile,
+      latestBodyweightKg,
+    });
     return {
       calorieTarget: full.calorieTarget,
       proteinTarget: full.proteinTarget,

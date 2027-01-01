@@ -1,21 +1,10 @@
+import { preserveStructureRecalculateLoads } from './strategies/preserveStructureRecalculateLoads';
 import type { ProgramInstantiationStrategy } from './types';
 
-const strategies = new Map<string, ProgramInstantiationStrategy>();
-
-export const registerStrategy = (strategy: ProgramInstantiationStrategy): void => {
-  strategies.set(strategy.key, strategy);
-};
-
-export const resolveStrategy = (templateKey: string): ProgramInstantiationStrategy | null => {
-  for (const strategy of strategies.values()) {
-    if (strategy.supportedTemplateKeys.includes(templateKey)) {
-      return strategy;
-    }
-  }
-  for (const strategy of strategies.values()) {
-    if (strategy.supportedTemplateKeys.includes('*')) {
-      return strategy;
-    }
-  }
-  return null;
-};
+/**
+ * Direct strategy resolver for program instantiation.
+ * PowerLog uses a single canonical instantiation strategy (`preserveStructureRecalculateLoads`),
+ * eliminating import-time `Map` registration indirection.
+ */
+export const resolveStrategy = (_templateKey?: string): ProgramInstantiationStrategy =>
+  preserveStructureRecalculateLoads;

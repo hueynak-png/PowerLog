@@ -16,15 +16,12 @@ import {
   updatePlannedSetRpe,
 } from '@/src/repositories/programRepository';
 import type { InstantiationOptions, UserState } from './types';
-import { resolveStrategy, registerStrategy } from './registry';
-import { preserveStructureRecalculateLoads } from './strategies/preserveStructureRecalculateLoads';
+import { resolveStrategy } from './registry';
 import { sanitizeAndApplyAdjustments, buildAdjustmentSummary } from './fatigueAdjustment';
 import type { SetAdjustmentContext } from './fatigueAdjustment';
 import { requestFatigueAdjustment } from '@/src/services/aiService';
 
-registerStrategy(preserveStructureRecalculateLoads);
-
-export { registerStrategy, resolveStrategy } from './registry';
+export { resolveStrategy } from './registry';
 export type { InstantiationOptions, InstantiationResult, UserMaxes, UserState } from './types';
 
 type FatigueSignals = NonNullable<UserState['fatigueSignals']>;
@@ -173,17 +170,7 @@ export const instantiateAndActivate = async (
   }
   console.log(`[instantiate] Template has ${templateWeeks.length} weeks`);
 
-  const strategy =
-    (template.templateKey ? resolveStrategy(template.templateKey) : null) ??
-    resolveStrategy(template.id);
-
-  if (!strategy) {
-    throw new Error(
-      `No instantiation strategy for template "${template.name}". ` +
-      `Expected ID "${template.id}" to resolve to a registered strategy.`,
-    );
-  }
-
+  const strategy = resolveStrategy(template.templateKey ?? template.id);
   const result = await strategy.instantiate(db, options);
 
   // --- Stage 1: persist the plan skeleton (program → weeks → days → planned exercises → planned sets) ---

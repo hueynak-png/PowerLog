@@ -8,10 +8,10 @@ import { formatLocalDate, parseLocalDate } from '@/src/lib/date';
 import {
   buildWeeklyTrainingNutritionContext,
   classifyTrainingDay,
-  loadWeeklyTrainingNutritionContext,
   type ClassifyTrainingDayInput,
   type WeeklyTrainingNutritionContext,
 } from '@/src/lib/nutritionContext';
+import { loadWeeklyTrainingNutritionContext } from '@/src/services/nutritionContextService';
 import type { PowerLogDatabase } from '@/src/db/types';
 import {
   buildMacroDayPlan,

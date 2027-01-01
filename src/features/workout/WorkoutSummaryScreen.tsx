@@ -38,8 +38,11 @@ import { triggerHapticSuccess } from '@/src/lib/haptics';
 import {
   calculateFoodTotals,
   getStatusTagLabel,
-  resolveFullMacroTargets,
 } from '@/src/lib/nutrition';
+import {
+  getNutritionTargetsForDate,
+  resolveNutritionTargetsForDate,
+} from '@/src/services/nutritionTargetsFacade';
 import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
 import {
   getCurrentCycle,
@@ -431,20 +434,22 @@ export function WorkoutSummaryScreen() {
 
         if (hasNutritionRecord) {
           const bodyweightKg = extractBodyweightKg(latestBodyweight);
-          const fallbackTargets = resolveFullMacroTargets(profile, bodyweightKg);
-          const fatFloorGrams = fallbackTargets.fatFloorGrams;
           const todayEntry = byDate.get(endDate) ?? null;
+          const todayResolved = await getNutritionTargetsForDate(db, endDate, {
+            profile,
+            latestBodyweightKg: bodyweightKg,
+            weekNutritionEntries: dayEntries,
+            entryForDate: todayEntry,
+            preferPersistedSnapshot: true,
+          });
+          const fatFloorGrams = todayResolved.fatFloorGrams;
 
           const payload: RecentNutrition = {
-            todayDayType: todayEntry?.dayTypeOverride ?? 'training',
-            todayCalorieTarget:
-              todayEntry?.resolvedCalorieTarget ?? fallbackTargets.calorieTarget,
-            todayProteinTarget:
-              todayEntry?.resolvedProteinTarget ?? fallbackTargets.proteinTarget,
-            todayCarbTarget:
-              todayEntry?.resolvedCarbTarget ?? fallbackTargets.carbTargetGrams,
-            todayFatTarget:
-              todayEntry?.resolvedFatTarget ?? fallbackTargets.fatTargetGrams,
+            todayDayType: todayEntry?.dayTypeOverride ?? todayResolved.dayType,
+            todayCalorieTarget: todayResolved.calorieTarget,
+            todayProteinTarget: todayResolved.proteinTarget,
+            todayCarbTarget: todayResolved.carbTargetGrams,
+            todayFatTarget: todayResolved.fatTargetGrams,
             todayFatFloor: fatFloorGrams,
           };
 
@@ -465,8 +470,15 @@ export function WorkoutSummaryScreen() {
             const macros = resolveEntryMacros(entry);
 
             if (!entry.isPartialLog && macros.calories > 0) {
-              const baselineCalories =
-                entry.resolvedCalorieTarget ?? fallbackTargets.calorieTarget;
+              const entryResolved = resolveNutritionTargetsForDate({
+                date: entry.date,
+                profile,
+                latestBodyweightKg: bodyweightKg,
+                weekNutritionEntries: dayEntries,
+                entryForDate: entry,
+                preferPersistedSnapshot: true,
+              });
+              const baselineCalories = entryResolved.calorieTarget;
               deltaSum += macros.calories - baselineCalories;
               deltaDays += 1;
             }
