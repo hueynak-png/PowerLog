@@ -73,12 +73,14 @@ html.powerlog-standalone #root {
 }
 @media (prefers-color-scheme: dark) {
   html:not(.powerlog-light),
-  html:not(.powerlog-light) body {
+  html:not(.powerlog-light) body,
+  html:not(.powerlog-light) #root {
     background-color: #090B10;
   }
 }
 html.powerlog-dark,
-html.powerlog-dark body {
+html.powerlog-dark body,
+html.powerlog-dark #root {
   background-color: #090B10;
 }
 @keyframes ironbaseTabEnter {
@@ -162,6 +164,7 @@ const initialColorSchemeScript = `
     document.documentElement.classList.toggle('powerlog-dark', isDark);
     document.documentElement.classList.toggle('powerlog-light', saved === 'light');
     document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    document.documentElement.style.backgroundColor = isDark ? '#090B10' : '#F4F5F8';
     var isStandalone = Boolean(
       (window.navigator && window.navigator.standalone === true) ||
       (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
@@ -180,6 +183,7 @@ if (colorSchemeQuery) {
     document.documentElement.classList.toggle('powerlog-dark', isDark);
     document.documentElement.classList.toggle('powerlog-light', saved === 'light');
     document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    document.documentElement.style.backgroundColor = isDark ? '#090B10' : '#F4F5F8';
     var isStandalone = Boolean(
       (window.navigator && window.navigator.standalone === true) ||
       (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)

@@ -337,6 +337,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   const theme = useThemeColors();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isContextLoading, setIsContextLoading] = useState(true);
   const [streamChars, setStreamChars] = useState(0);
   const [review, setReview] = useState<NormalizedWeeklyReview | null>(null);
   const [period, setPeriod] = useState<{ start: string; end: string } | null>(null);
@@ -381,7 +382,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
     () => computePeriodDays(activePeriod.start, activePeriod.end),
     [activePeriod.start, activePeriod.end],
   );
-  const showEmptyState = !showHistory && !review && !isLoading;
+  const showEmptyState = !showHistory && !review && !isLoading && !isContextLoading;
 
   // Reset the "just applied" flash whenever the displayed review changes.
   useEffect(() => {
@@ -444,6 +445,7 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
   useEffect(() => {
     if (!db) return;
     let mounted = true;
+    setIsContextLoading(true);
 
     const anchorDate = activePeriod.end;
     const tdeeWindowDays = 28;
@@ -576,6 +578,9 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
       })
       .catch(() => {
         // Nutrition summary is best-effort; never block review history loading
+      })
+      .finally(() => {
+        if (mounted) setIsContextLoading(false);
       });
     return () => { mounted = false; };
   }, [db, activePeriod.start, activePeriod.end, periodDays]);
@@ -1218,98 +1223,113 @@ export function WeeklyReviewScreen({ initialPeriod }: Props) {
                   <Text style={styles.decisionEyebrow} numberOfLines={1}>
                     {isZh ? '本周综合决策' : 'Unified Weekly Decision'}
                   </Text>
-                  <View
-                    testID="weekly-decision-cause-badge"
-                    style={[
-                      styles.decisionCauseBadge,
-                      {
-                        backgroundColor: decisionBadge.bg,
-                        borderColor: decisionBadge.border,
-                      },
-                    ]}
-                  >
-                    <Text
+                  {!isContextLoading ? (
+                    <View
+                      testID="weekly-decision-cause-badge"
                       style={[
-                        styles.decisionCauseText,
-                        { color: decisionBadge.fg },
+                        styles.decisionCauseBadge,
+                        {
+                          backgroundColor: decisionBadge.bg,
+                          borderColor: decisionBadge.border,
+                        },
                       ]}
-                      numberOfLines={1}
                     >
-                      {decisionBadge.label}
-                    </Text>
-                  </View>
-                </View>
-
-                <Text
-                  testID="weekly-decision-headline"
-                  style={styles.decisionHeadline}
-                >
-                  {weeklyDecision.headline}
-                </Text>
-                <Text style={styles.decisionRationale}>
-                  {weeklyDecision.rationale}
-                </Text>
-
-                <View style={styles.decisionMetricsStrip}>
-                  <View style={styles.decisionMetricCell}>
-                    <Text style={styles.decisionMetricLabel} numberOfLines={1}>
-                      {isZh ? '饮食达标' : 'Fueling'}
-                    </Text>
-                    <Text style={styles.decisionMetricValue} numberOfLines={1}>
-                      {weeklyDecision.nutritionAdherencePct !== null
-                        ? `${Math.round(weeklyDecision.nutritionAdherencePct)}%`
-                        : '—'}
-                    </Text>
-                  </View>
-                  <View style={styles.decisionMetricDivider} />
-                  <View style={styles.decisionMetricCell}>
-                    <Text style={styles.decisionMetricLabel} numberOfLines={1}>
-                      {isZh ? '肌群恢复' : 'Readiness'}
-                    </Text>
-                    <Text style={styles.decisionMetricValue} numberOfLines={1}>
-                      {weeklyDecision.avgMuscleReadinessPct !== null
-                        ? `${Math.round(weeklyDecision.avgMuscleReadinessPct)}%`
-                        : '—'}
-                    </Text>
-                  </View>
-                  <View style={styles.decisionMetricDivider} />
-                  <View style={styles.decisionMetricCell}>
-                    <Text style={styles.decisionMetricLabel} numberOfLines={1}>
-                      {isZh ? '完成训练' : 'Sessions'}
-                    </Text>
-                    <Text style={styles.decisionMetricValue} numberOfLines={1}>
-                      {`${weeklyDecision.signalsSummary.completedSessions}`}
-                    </Text>
-                  </View>
-                </View>
-
-                {weeklyDecision.recommendedActions.length > 0 ? (
-                  <View style={styles.decisionActionsList}>
-                    {weeklyDecision.recommendedActions.map((action, idx) => (
-                      <View
-                        key={`${action.kind}-${idx}`}
+                      <Text
                         style={[
-                          styles.decisionActionRow,
-                          idx > 0 && styles.decisionActionDivider,
+                          styles.decisionCauseText,
+                          { color: decisionBadge.fg },
                         ]}
+                        numberOfLines={1}
                       >
-                        <View style={styles.decisionActionTop}>
-                          <View style={styles.decisionActionKindBadge}>
-                            <Text style={styles.decisionActionKindText}>
-                              {formatActionKindLabel(action.kind, isZh)}
-                            </Text>
-                          </View>
-                          <Text style={styles.decisionActionTitle}>
-                            {action.title}
-                          </Text>
-                        </View>
-                        <Text style={styles.decisionActionDetail}>
-                          {action.detail}
+                        {decisionBadge.label}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                {isContextLoading ? (
+                  <View style={styles.decisionLoadingRow}>
+                    <ActivityIndicator size="small" color={theme.primary} />
+                    <Text style={styles.decisionLoadingText}>
+                      {isZh
+                        ? '正在读取本周训练与饮食数据...'
+                        : 'Loading weekly training & nutrition context...'}
+                    </Text>
+                  </View>
+                ) : (
+                  <>
+                    <Text
+                      testID="weekly-decision-headline"
+                      style={styles.decisionHeadline}
+                    >
+                      {weeklyDecision.headline}
+                    </Text>
+                    <Text style={styles.decisionRationale}>
+                      {weeklyDecision.rationale}
+                    </Text>
+
+                    <View style={styles.decisionMetricsStrip}>
+                      <View style={styles.decisionMetricCell}>
+                        <Text style={styles.decisionMetricLabel} numberOfLines={1}>
+                          {isZh ? '饮食达标' : 'Fueling'}
+                        </Text>
+                        <Text style={styles.decisionMetricValue} numberOfLines={1}>
+                          {weeklyDecision.nutritionAdherencePct !== null
+                            ? `${Math.round(weeklyDecision.nutritionAdherencePct)}%`
+                            : '—'}
                         </Text>
                       </View>
-                    ))}
-                  </View>
-                ) : null}
+                      <View style={styles.decisionMetricDivider} />
+                      <View style={styles.decisionMetricCell}>
+                        <Text style={styles.decisionMetricLabel} numberOfLines={1}>
+                          {isZh ? '肌群恢复' : 'Readiness'}
+                        </Text>
+                        <Text style={styles.decisionMetricValue} numberOfLines={1}>
+                          {weeklyDecision.avgMuscleReadinessPct !== null
+                            ? `${Math.round(weeklyDecision.avgMuscleReadinessPct)}%`
+                            : '—'}
+                        </Text>
+                      </View>
+                      <View style={styles.decisionMetricDivider} />
+                      <View style={styles.decisionMetricCell}>
+                        <Text style={styles.decisionMetricLabel} numberOfLines={1}>
+                          {isZh ? '完成训练' : 'Sessions'}
+                        </Text>
+                        <Text style={styles.decisionMetricValue} numberOfLines={1}>
+                          {`${weeklyDecision.signalsSummary.completedSessions}`}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {weeklyDecision.recommendedActions.length > 0 ? (
+                      <View style={styles.decisionActionsList}>
+                        {weeklyDecision.recommendedActions.map((action, idx) => (
+                          <View
+                            key={`${action.kind}-${idx}`}
+                            style={[
+                              styles.decisionActionRow,
+                              idx > 0 && styles.decisionActionDivider,
+                            ]}
+                          >
+                            <View style={styles.decisionActionTop}>
+                              <View style={styles.decisionActionKindBadge}>
+                                <Text style={styles.decisionActionKindText}>
+                                  {formatActionKindLabel(action.kind, isZh)}
+                                </Text>
+                              </View>
+                              <Text style={styles.decisionActionTitle}>
+                                {action.title}
+                              </Text>
+                            </View>
+                            <Text style={styles.decisionActionDetail}>
+                              {action.detail}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                  </>
+                )}
               </View>
             </Card>
 
@@ -1791,6 +1811,18 @@ function createStyles(theme: ReturnType<typeof useThemeColors>) {
       ...typography.caption,
       color: theme.textSecondary,
       fontWeight: '600',
+      flex: 1,
+      minWidth: 0,
+    },
+    decisionLoadingRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingVertical: spacing.xs,
+    },
+    decisionLoadingText: {
+      ...typography.footnote,
+      color: theme.textSecondary,
       flex: 1,
       minWidth: 0,
     },

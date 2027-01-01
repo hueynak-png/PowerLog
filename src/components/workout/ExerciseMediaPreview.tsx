@@ -49,9 +49,11 @@ export function ExerciseMediaThumb({
   const theme = useThemeColors();
   const media = useMedia(nameEn, liftFamily);
   const [imgError, setImgError] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
 
   useEffect(() => {
     setImgError(false);
+    setImgLoaded(false);
   }, [media?.posterUrl]);
 
   const canShowImage = Platform.OS === 'web' && !!media && !imgError;
@@ -68,33 +70,43 @@ export function ExerciseMediaThumb({
         },
       ]}
     >
+      {!canShowImage || !imgLoaded ? (
+        <Text
+          style={{
+            fontSize: Math.max(12, Math.round(size * 0.3)),
+            fontWeight: '700',
+            color: theme.textSecondary,
+          }}
+        >
+          {monogram(nameEn)}
+        </Text>
+      ) : null}
+
       {canShowImage
         ? React.createElement('img', {
             src: media?.posterUrl,
             alt: nameEn ?? 'exercise',
             loading: 'lazy',
             decoding: 'async',
-            onError: () => setImgError(true),
+            onLoad: () => setImgLoaded(true),
+            onError: () => {
+              setImgError(true);
+              setImgLoaded(false);
+            },
             style: {
+              position: 'absolute',
+              inset: 0,
               width: '100%',
               height: '100%',
               objectFit: 'cover',
               display: 'block',
+              opacity: imgLoaded ? 1 : 0,
+              transition: 'opacity 160ms ease',
             },
           })
-        : (
-          <Text
-            style={{
-              fontSize: Math.max(12, Math.round(size * 0.3)),
-              fontWeight: '700',
-              color: theme.textSecondary,
-            }}
-          >
-            {monogram(nameEn)}
-          </Text>
-        )}
+        : null}
 
-      {showPlayBadge && media && !imgError ? (
+      {showPlayBadge && media && !imgError && (Platform.OS !== 'web' || imgLoaded) ? (
         <View style={styles.playBadge}>
           <Svg width={10} height={10} viewBox="0 0 12 12">
             <Path d="M3.5 2.4 9.6 6 3.5 9.6V2.4Z" fill="#FFFFFF" />
@@ -214,6 +226,7 @@ export function ExerciseDemoModal({
 
 const styles = StyleSheet.create({
   thumbBox: {
+    position: 'relative',
     borderRadius: radius.md,
     borderWidth: 1,
     overflow: 'hidden',

@@ -1404,7 +1404,6 @@ export function CalendarScreen() {
                       : t('calendar.startWorkoutFor', { date: selectedDate })
                 }
                 onPress={() => void handleStartWorkout(selectedDate)}
-                disabled={!db}
                 fullWidth
               />
               {completedCount === 0 && !selectedRestDay && (

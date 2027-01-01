@@ -1487,7 +1487,10 @@ export function WorkoutRecordingScreen() {
           style={styles.scroll}
           contentContainerStyle={[
             styles.content,
-            { paddingHorizontal: horizontalPadding },
+            {
+              paddingHorizontal: horizontalPadding,
+              paddingBottom: spacing.xxxl + spacing.xxl + insets.bottom,
+            },
             isWideLayout && styles.centeredContainer,
           ]}
           keyboardShouldPersistTaps="handled"

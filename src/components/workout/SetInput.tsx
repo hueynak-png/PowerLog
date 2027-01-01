@@ -111,6 +111,16 @@ export function SetInput({
   const rpeDirtyRef = useRef(false);
   const prevCompletedRef = useRef(completed);
   const checkScale = useRef(new Animated.Value(1)).current;
+  const footerWrapRef = useRef<View>(null);
+
+  useEffect(() => {
+    if (!platesOpen || !isWeb) return;
+    const raf = requestAnimationFrame(() => {
+      const el = footerWrapRef.current as unknown as { scrollIntoView?: (opts: ScrollIntoViewOptions) => void } | null;
+      el?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [platesOpen, isWeb]);
 
   // Trigger crisp spring pop on completion toggle
   useEffect(() => {
@@ -781,7 +791,7 @@ export function SetInput({
       ) : null}
 
       {isSpotlight && spotlightFooter ? (
-        <View style={[styles.spotlightFooterWrap, webFooterStyle]}>{spotlightFooter}</View>
+        <View ref={footerWrapRef} style={[styles.spotlightFooterWrap, webFooterStyle]}>{spotlightFooter}</View>
       ) : null}
     </>
   );

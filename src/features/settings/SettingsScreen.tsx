@@ -206,7 +206,7 @@ export function SettingsScreen() {
               {
                 paddingHorizontal: isDesktop ? spacing.xxl : isTablet ? spacing.xl : spacing.lg,
                 paddingBottom:
-                  (isDesktop ? spacing.xxl : spacing.dockBottomInset + 24) + insets.bottom,
+                  (isDesktop ? spacing.xxl : spacing.dockBottomInset + spacing.xxl) + insets.bottom,
               },
             ]}
             onScroll={handleScroll}
