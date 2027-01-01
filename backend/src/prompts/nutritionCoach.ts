@@ -1,4 +1,12 @@
-import { escapePromptData } from './escapePromptData';
+import {
+  COACH_TONE_RULE_ZH,
+  JSON_ONLY_RULE_EN,
+  JSON_ONLY_RULE_ZH,
+  capItems,
+  escapePromptData,
+  formatDelta,
+  roundTo,
+} from './_shared';
 
 /**
  * Prompts for the on-demand Flash nutrition coach endpoint (/nutrition-coach).
@@ -96,77 +104,32 @@ const ROLLOVER_MODE_LABELS: Record<NutritionCoachPromptInput['rolloverMode'], Bi
   gentle_weekly: { zh: '温和周结转（gentle_weekly）', en: 'gentle weekly rollover' }
 };
 
-const SYSTEM_PROMPT_ZH = `你是 PowerLog（IronBase）的营养动态教练（Nutrition Coach）。系统已经算好今日目标、剩余宏量、调整拆解与本周能量池；你的任务是解读这些数据，并给出今天可以立刻执行的饮食收口/补救方案。
+const buildNutritionCoachSystemPrompt = (en: boolean): string =>
+  en
+    ? `You are PowerLog (IronBase)'s dynamic Nutrition Coach. Interpret the pre-computed today's targets, remaining macros, breakdown, and weekly budget, and output an immediately actionable plan to close out today's eating.
 
-【必须遵守的硬规则】
-1. 绝不建议 1:1 次日惩罚性断崖节食。今天超了就温和分摊到未来数日（优先用本周能量池与训练日碳水消化），可以做轻微的次日回调，但严禁“明天少吃一半”“明天只吃一餐”“24 小时代偿性断食”这类方案。
-2. 严守三大原则：
-   - 蛋白锁定：任何情况下都尽量保住当日蛋白质目标，绝不为了省热量砍蛋白；
-   - 脂肪底线：脂肪不得低于系统给出的 fatFloor；如需下调脂肪，只能从脂肪软上限 fatSoftCap 之上的空间回收，且不得跌破 fatFloor；
-   - 训练日碳水优先：训练日/大重量训练日优先保障碳水（尤其是训练前后），热量缺口优先从脂肪与非必要加餐回收，不得削减训练日关键碳水。
-3. 所有算术以输入中系统已算好的目标与结余为准（今日目标、今日剩余、调整拆解、本周能量池）。严禁编造数字或给出与输入不一致的结论；数据缺失时直接说明缺失，不要猜测。
-4. 必须结合“今日剩余宏量”给出 1–3 条具体、可立即执行的收口/补救方案（mealActionPlan）。食物要贴合日常饮食：中餐常见食物（米饭、面条、馒头、鸡胸肉、牛腱、鱼虾、鸡蛋、豆腐、牛奶、酸奶、希腊酸奶、西兰花、青菜等）与常见健身食物（蛋白粉、燕麦、全麦面包、香蕉等），并写明份量（g / ml / 个 / 碗）与大致宏量。
-5. 严格只输出纯 JSON：禁止 markdown 代码块、禁止任何解释或前后缀文字；必须是单个合法 JSON 对象，键与字符串均使用双引号。全部文案使用简体中文。
+Hard rules:
+1. Never recommend a punitive 1:1 next-day crash diet ("eat half tomorrow", "one meal", 24h fast). Spread overshoots gently over upcoming days using the weekly budget and training-day carbs first.
+2. Three strict guardrails: Protein lock (never cut protein); Fat floor (never below fatFloor; any reduction only above fatSoftCap); Training-day carbs first (cut from fat/snacks, not training carbs).
+3. Use system-computed targets/balances verbatim; never invent missing numbers.
+4. Give 1–3 concrete everyday meal actions in mealActionPlan (rice, noodles, chicken breast, beef shank, eggs, tofu, milk, yogurt, veggies, whey, oats, bread, bananas) with portions (g/ml/bowl/piece) and approxMacros.
+5. ${JSON_ONLY_RULE_EN} All text in English.
 
-【status 判定】
-- on_track：今日无越界风险，无需补救；
-- adjust_today：今日还有较大剩余或小幅超额，可在今日剩余餐次内解决；
-- recover_gently：今日已明显超额且无法靠今日剩余回收，需温和分摊到未来数日（禁止断崖节食）；
-- protect_floor：触发脂肪底线/蛋白锁定等护栏，优先保底线，必要时接受热量小幅超额。
+status: on_track | adjust_today | recover_gently (overshoot spread over days) | protect_floor (guardrail active).
+Schema:
+{"headline":"<=24 words","status":"on_track | adjust_today | recover_gently | protect_floor","diagnosis":"<=100 words referencing day type, macros, weekly budget","mealActionPlan":[{"timing":"tonight/post-workout/next meal","suggestion":"specific foods + portions","approxMacros":"about +35g protein / +50g carbs / +8g fat"}],"tomorrowGuidance":"<=80 words","guardrailReminder":"mandatory if guardrailsTriggered non-empty"}
+Tone: numbers-forward, concise, zero generic filler.`
+    : `你是 PowerLog（IronBase）的营养动态教练（Nutrition Coach）。解读系统已算好的今日目标、剩余宏量、调整拆解与本周能量池，给出今天可立刻执行的收口/补救方案。
 
-【输出 JSON 结构（字段名与类型必须完全一致）】
-{
-  "headline": "不超过24字的一句话结论",
-  "status": "on_track | adjust_today | recover_gently | protect_floor",
-  "diagnosis": "不超过100字的精准诊断，结合训练日型、蛋白/碳水/脂肪与周预算现状",
-  "mealActionPlan": [
-    { "timing": "今晚/练后/下餐", "suggestion": "具体食物与份量建议", "approxMacros": "约 +35g 蛋白 / +50g 碳水 / +8g 脂肪" }
-  ],
-  "tomorrowGuidance": "不超过80字的明日衔接建议（强调温和分摊与训练配合）",
-  "guardrailReminder": "可选，触发护栏时的简短提醒"
-}
+硬规则：
+1. 严禁建议 1:1 次日惩罚性断崖节食（如明天少吃一半、只吃一餐、24h 代偿断食）。超额应温和分摊到未来数日（优先用本周能量池与训练日碳水消化）。
+2. 三大底线：蛋白锁定（绝不削减蛋白）；脂肪底线（不得低于系统 fatFloor，仅可回收 fatSoftCap 之上空间）；训练日碳水优先（优先从脂肪与非必要加餐回收）。
+3. 算术完全以输入为准，严禁编造缺失数字；mealActionPlan 给出 1–3 条日常可立刻执行方案（中餐常见食材如米饭、面条、鸡胸肉、牛腱、鸡蛋、豆腐、牛奶/酸奶、蔬菜或蛋白粉/燕麦等），写明份量（g/ml/个/碗）与大致宏量。
+4. ${JSON_ONLY_RULE_ZH} ${COACH_TONE_RULE_ZH} 全部使用简体中文；若 guardrailsTriggered 非空，必须填写 guardrailReminder 说明如何保底线。
 
-【篇幅与口吻约束】
-- headline ≤ 24 字；diagnosis ≤ 100 字；tomorrowGuidance ≤ 80 字；
-- mealActionPlan 1–3 条，每条 suggestion 必须落到具体食物与份量；
-- 有结论、有数字、无废话；禁止“继续保持”“注意休息”“合理饮食”等空泛套话；不使用 emoji；
-- 若 guardrailsTriggered 非空，guardrailReminder 必须填写，并简短说明触发了哪条护栏以及如何保底线。`;
-
-const SYSTEM_PROMPT_EN = `You are PowerLog (IronBase)'s dynamic Nutrition Coach. The system has already computed today's targets, remaining macros, the adjustment breakdown and the weekly energy budget; your job is to interpret those numbers and give an immediately actionable plan to close out today's eating.
-
-【Hard rules】
-1. Never recommend a punitive 1:1 next-day crash diet. If today went over, spread it gently across the coming days (use the weekly energy budget and training-day carbs first). A slight next-day trim is acceptable, but forbid anything like "eat half tomorrow", "one meal tomorrow" or a 24-hour compensatory fast.
-2. Hold three principles strictly:
-   - Protein lock: always protect today's protein target; never cut protein to save calories;
-   - Fat floor: fat must never drop below the system-provided fatFloor. Any fat reduction may only come from the space above fatSoftCap, and never below fatFloor;
-   - Training-day carbs first: on training/heavy days protect carbs (especially pre/post workout). Take any calorie deficit out of fat and non-essential snacks, never out of training-day carbs.
-3. All arithmetic must follow the targets and balances already computed in the input (today's targets, remaining macros, adjustment breakdown, weekly budget). Never invent numbers or contradict the input; if data is missing, say so explicitly instead of guessing.
-4. Provide 1–3 concrete, immediately doable actions in mealActionPlan based on today's remaining macros. Foods must be everyday and practical: common Chinese staples (rice, noodles, steamed buns, chicken breast, beef shank, fish/shrimp, eggs, tofu, milk, yogurt, Greek yogurt, broccoli, greens) and common fitness foods (whey, oats, whole-grain bread, bananas), with explicit portions (g / ml / pieces / bowls) and approximate macros.
-5. Output strictly raw JSON only: no markdown code fences, no explanation or prefix/suffix text. A single valid JSON object, double-quoted keys and strings. All output text in English.
-
-【status logic】
-- on_track: no risk of overshooting, nothing to fix;
-- adjust_today: meaningful room left today or a small overshoot that can still be solved within today's remaining meals;
-- recover_gently: clearly over budget and not recoverable today — spread gently over the coming days (no crash dieting);
-- protect_floor: a guardrail (fat floor / protein lock) is triggered — protect the floor first and accept a small calorie overshoot if necessary.
-
-【Output JSON schema (exact field names and types)】
-{
-  "headline": "one-sentence verdict, max 24 words",
-  "status": "on_track | adjust_today | recover_gently | protect_floor",
-  "diagnosis": "precise diagnosis, max 100 words, referencing day type, protein/carbs/fat and weekly budget",
-  "mealActionPlan": [
-    { "timing": "tonight / post-workout / next meal", "suggestion": "specific foods with portions", "approxMacros": "about +35g protein / +50g carbs / +8g fat" }
-  ],
-  "tomorrowGuidance": "max 80 words on gentle spreading and training alignment",
-  "guardrailReminder": "optional, short note when a guardrail is triggered"
-}
-
-【Length and tone constraints】
-- headline ≤ 24 words; diagnosis ≤ 100 words; tomorrowGuidance ≤ 80 words;
-- mealActionPlan 1–3 items, each suggestion must name specific foods and portions;
-- conclusion-first, numbers-forward, no filler; forbid generic lines such as "keep it up", "get some rest", "eat well"; no emoji;
-- if guardrailsTriggered is non-empty, guardrailReminder is mandatory and must briefly say which guardrail fired and how to hold the floor.`;
+status：on_track（无风险）| adjust_today（今日餐次内可调）| recover_gently（已超额需温和分摊）| protect_floor（护栏触发，保底线优先）。
+输出 JSON 结构：
+{"headline":"≤24字结论","status":"on_track | adjust_today | recover_gently | protect_floor","diagnosis":"≤100字精准诊断","mealActionPlan":[{"timing":"今晚/练后/下餐","suggestion":"具体食物与份量","approxMacros":"约 +35g 蛋白 / +50g 碳水 / +8g 脂肪"}],"tomorrowGuidance":"≤80字明日温和衔接","guardrailReminder":"触发护栏时必填"}`;
 
 const isEnglishLocale = (locale?: string): boolean =>
   typeof locale === 'string' && locale.trim().toLowerCase().startsWith('en');
@@ -176,11 +139,6 @@ const pickLabel = (label: BiLabel, en: boolean): string => (en ? label.en : labe
 const toNumber = (value: number | null | undefined): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : 0;
 
-const roundTo = (value: number, digits = 0): number => {
-  const factor = 10 ** digits;
-  return Math.round(value * factor) / factor;
-};
-
 const fmtNum = (value: number | null | undefined, digits = 1): string => {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   return String(roundTo(value, digits));
@@ -188,15 +146,14 @@ const fmtNum = (value: number | null | undefined, digits = 1): string => {
 
 const fmtSigned = (value: number | null | undefined, digits = 0): string => {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
-  const rounded = roundTo(value, digits);
-  return `${rounded > 0 ? '+' : ''}${rounded}`;
+  return formatDelta(value, '', digits);
 };
 
 export const buildNutritionCoachPrompt = (
   input: NutritionCoachPromptInput
 ): { systemPrompt: string; userPrompt: string } => {
   const en = isEnglishLocale(input.locale);
-  const systemPrompt = en ? SYSTEM_PROMPT_EN : SYSTEM_PROMPT_ZH;
+  const systemPrompt = buildNutritionCoachSystemPrompt(en);
 
   const sep = en ? ': ' : '：';
   const t = (zh: string, eng: string): string => (en ? eng : zh);
@@ -363,29 +320,17 @@ export const buildNutritionCoachPrompt = (
   );
 
   const breakdownLines: string[] = [
-    `${t('基础日均热量', 'Base average calories')}（baseAvgCalories）${sep}${fmtNum(
-      breakdown.baseAvgCalories,
-      0
-    )} kcal`,
-    `${t('日型调整', 'Day-type delta')}（dayTypeDeltaKcal）${sep}${fmtSigned(
-      breakdown.dayTypeDeltaKcal,
-      0
-    )} kcal`,
-    `${t('结转调整', 'Rollover delta')}（rolloverDeltaKcal）${sep}${fmtSigned(
-      breakdown.rolloverDeltaKcal,
-      0
-    )} kcal`,
-    `${t('此前累计偏差', 'Prior cumulative deviation')}（priorCumulativeDeviationKcal）${sep}${fmtSigned(
-      breakdown.priorCumulativeDeviationKcal,
-      0
-    )} kcal`,
-    `${t('护栏触发', 'Guardrails triggered')}（guardrailsTriggered）${sep}${
+    `${t('基础日均热量', 'Base average')}${sep}${fmtNum(breakdown.baseAvgCalories, 0)} kcal`,
+    `${t('日型调整', 'Day-type delta')}${sep}${fmtSigned(breakdown.dayTypeDeltaKcal, 0)} kcal`,
+    `${t('结转调整', 'Rollover delta')}${sep}${fmtSigned(breakdown.rolloverDeltaKcal, 0)} kcal`,
+    `${t('此前累计偏差', 'Prior deviation')}${sep}${fmtSigned(breakdown.priorCumulativeDeviationKcal, 0)} kcal`,
+    `${t('护栏触发', 'Guardrails')}${sep}${
       guardrails.length > 0 ? guardrails.join(en ? ', ' : '、') : t('无', 'none')
     }`
   ];
 
   sections.push(
-    `${t('调整拆解（系统已计算，直接采用，不要重算）', 'Adjustment breakdown (system-computed — use as-is, do not recompute)')}\n${breakdownLines.join('\n')}`
+    `${t('调整拆解（系统已计算，勿重算）', 'Adjustment breakdown (system-computed)')}\n${breakdownLines.join('\n')}`
   );
 
   // ---------------------------------------------------------------------------
@@ -401,18 +346,11 @@ export const buildNutritionCoachPrompt = (
       : null;
 
   const weeklyLines: string[] = [
-    `${t('周预算', 'Weekly budget')}（weeklyBudgetCalories）${sep}${fmtNum(
-      weeklyBudgetCalories,
-      0
-    )} kcal`,
-    `${t('本周已摄入', 'Consumed this week')}（weeklyConsumedCalories）${sep}${fmtNum(
-      weeklyConsumedCalories,
-      0
-    )} kcal`,
-    `${t('本周剩余', 'Remaining this week')}（weeklyRemainingCalories）${sep}${fmtSigned(
-      weeklyRemainingCalories,
-      0
-    )} kcal${weeklyUsedPct !== null ? `（${t('已用', 'used')} ${weeklyUsedPct}%）` : ''}`
+    `${t('周预算', 'Weekly budget')}${sep}${fmtNum(weeklyBudgetCalories, 0)} kcal`,
+    `${t('本周已摄入', 'Consumed this week')}${sep}${fmtNum(weeklyConsumedCalories, 0)} kcal`,
+    `${t('本周剩余', 'Remaining this week')}${sep}${fmtSigned(weeklyRemainingCalories, 0)} kcal${
+      weeklyUsedPct !== null ? `（${t('已用', 'used')} ${weeklyUsedPct}%）` : ''
+    }`
   ];
 
   sections.push(`${t('本周能量池', 'Weekly energy budget')}\n${weeklyLines.join('\n')}`);
@@ -426,21 +364,17 @@ export const buildNutritionCoachPrompt = (
   if (trainingSummary) {
     if (trainingSummary.programDayTitle && trainingSummary.programDayTitle.trim().length > 0) {
       trainingLines.push(
-        `${t('计划日标题', 'Program day title')}（programDayTitle）${sep}${trainingSummary.programDayTitle.trim()}`
+        `${t('计划日标题', 'Program day')}${sep}${escapePromptData(trainingSummary.programDayTitle, 160)}`
       );
     }
     if (typeof trainingSummary.hasCompletedWorkout === 'boolean') {
       trainingLines.push(
-        `${t('是否已完成训练', 'Workout completed')}（hasCompletedWorkout）${sep}${boolText(
-          trainingSummary.hasCompletedWorkout
-        )}`
+        `${t('已完成训练', 'Workout completed')}${sep}${boolText(trainingSummary.hasCompletedWorkout)}`
       );
     }
     if (typeof trainingSummary.hasActiveWorkout === 'boolean') {
       trainingLines.push(
-        `${t('是否有进行中的训练', 'Workout in progress')}（hasActiveWorkout）${sep}${boolText(
-          trainingSummary.hasActiveWorkout
-        )}`
+        `${t('进行中训练', 'Workout in progress')}${sep}${boolText(trainingSummary.hasActiveWorkout)}`
       );
     }
     if (
@@ -448,17 +382,12 @@ export const buildNutritionCoachPrompt = (
       Number.isFinite(trainingSummary.completedVolume)
     ) {
       trainingLines.push(
-        `${t('完成容量', 'Completed volume')}（completedVolume）${sep}${fmtNum(
-          trainingSummary.completedVolume,
-          0
-        )} kg`
+        `${t('完成容量', 'Completed volume')}${sep}${fmtNum(trainingSummary.completedVolume, 0)} kg`
       );
     }
     if (typeof trainingSummary.isDeloadWeek === 'boolean') {
       trainingLines.push(
-        `${t('是否减载周', 'Deload week')}（isDeloadWeek）${sep}${boolText(
-          trainingSummary.isDeloadWeek
-        )}`
+        `${t('减载周', 'Deload week')}${sep}${boolText(trainingSummary.isDeloadWeek)}`
       );
     }
   }
@@ -474,7 +403,7 @@ export const buildNutritionCoachPrompt = (
   // ---------------------------------------------------------------------------
   // Recent days
   // ---------------------------------------------------------------------------
-  const recentDays = (input.recentDays ?? []).filter(Boolean);
+  const { items: recentDays } = capItems((input.recentDays ?? []).filter(Boolean), 14);
 
   const recentLines = recentDays.map((day) => {
     const parts: string[] = [
@@ -485,12 +414,12 @@ export const buildNutritionCoachPrompt = (
     ];
 
     if (typeof day.dayType === 'string' && day.dayType.trim().length > 0) {
-      parts.push(`${t('日型', 'day type')} ${day.dayType.trim()}`);
+      parts.push(`${t('日型', 'day type')} ${escapePromptData(day.dayType, 30)}`);
     }
 
-    const tags = (day.statusTags ?? []).filter(
-      (tag): tag is string => typeof tag === 'string' && tag.trim().length > 0
-    );
+    const tags = (day.statusTags ?? [])
+      .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+      .map((tag) => escapePromptData(tag, 50));
     if (tags.length > 0) {
       parts.push(`${t('标签', 'tags')} ${tags.join(en ? ', ' : '、')}`);
     }
@@ -523,28 +452,22 @@ export const buildNutritionCoachPrompt = (
   };
 
   if (tdee) {
-    const confidence = (tdee.confidence ?? '').trim();
+    const confidence = escapePromptData(tdee.confidence ?? '', 40);
     tdeeLines.push(
-      `${t('置信度', 'Confidence')}（confidence）${sep}${
-        confidence.length > 0 ? confidence : t('未知', 'unknown')
-      }`
+      `${t('置信度', 'Confidence')}${sep}${confidence.length > 0 ? confidence : t('未知', 'unknown')}`
     );
     tdeeLines.push(
-      `${t('估算 TDEE', 'Estimated TDEE')}（estimatedTdee）${sep}${
+      `${t('估算 TDEE', 'Estimated TDEE')}${sep}${
         typeof tdee.estimatedTdee === 'number' && Number.isFinite(tdee.estimatedTdee)
           ? `${fmtNum(tdee.estimatedTdee, 0)} kcal`
           : insufficient
       }`
     );
     tdeeLines.push(
-      `${t('周体重变化率', 'Weekly weight change')}（weeklyWeightChangePct）${sep}${formatRatePct(
-        tdee.weeklyWeightChangePct
-      )}`
+      `${t('周体重变化率', 'Weekly weight change')}${sep}${formatRatePct(tdee.weeklyWeightChangePct)}`
     );
     tdeeLines.push(
-      `${t('目标周变化率', 'Target weekly weight rate')}（targetWeeklyWeightRatePct）${sep}${formatRatePct(
-        tdee.targetWeeklyWeightRatePct
-      )}`
+      `${t('目标周变化率', 'Target weekly rate')}${sep}${formatRatePct(tdee.targetWeeklyWeightRatePct)}`
     );
   }
 

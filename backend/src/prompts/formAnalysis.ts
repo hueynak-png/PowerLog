@@ -1,5 +1,10 @@
 import type { ChatMessage, InlineImagePart } from '../services/gemini';
-import { escapeJsonForPromptTag, escapePromptData } from './escapePromptData';
+import {
+  escapeJsonForPromptTag,
+  escapePromptData,
+  JSON_ONLY_RULE_ZH,
+  localePreferenceLine,
+} from './_shared';
 
 export interface FormAnalysisPromptInput {
   exercise: {
@@ -45,30 +50,23 @@ const KEYFRAME_TAG_LABELS: Record<string, string> = {
   lockout: '锁定 lockout'
 };
 
-const sanitizeMetaText = (value: string): string =>
-  value.replace(/[<>]/g, '').replace(/[\r\n]+/g, ' ');
-
-/**
- * Prompt for analyzing a completed set (biomechanics + VBT metrics)
- * together with optional diagnostic keyframes (setup / bottom /
- * sticking_point / lockout) into structured FormAiFeedback JSON.
- * Provider: Google AI Studio (Gemini)
- */
 export const buildFormAnalysisPrompt = (
   input: FormAnalysisPromptInput
 ): ChatMessage[] => {
-  const { exercise, report } = input;
+  const { exercise } = input;
+  const report =
+    input.report.reps.length > 30
+      ? { ...input.report, reps: input.report.reps.slice(0, 30) }
+      : input.report;
   const locale = input.locale ?? 'zh';
 
-  const safeNameEn = sanitizeMetaText(exercise.nameEn);
-  const safeNameZh = sanitizeMetaText(exercise.nameZh);
+  const safeNameEn = escapePromptData(exercise.nameEn, 120).replace(/[\r\n]+/g, ' ');
+  const safeNameZh = escapePromptData(exercise.nameZh, 120).replace(/[\r\n]+/g, ' ');
 
-  const contextLines: string[] = [];
-
-  contextLines.push(`语言偏好：${locale === 'en' ? 'English' : '简体中文'}`);
-  contextLines.push(
-    `动作：${safeNameZh} / ${safeNameEn}（类别：${exercise.liftFamily}）`
-  );
+  const contextLines: string[] = [
+    localePreferenceLine(locale),
+    `动作：${safeNameZh} / ${safeNameEn}（类别：${exercise.liftFamily}）`,
+  ];
 
   if (exercise.weightKg !== undefined) {
     contextLines.push(`重量：${exercise.weightKg}kg`);
@@ -170,8 +168,8 @@ export const buildFormAnalysisPrompt = (
 7. 若关键帧缺失或部分指标为 null，只基于可用信息判断，并在 verdict 或 rationale 中明确说明限制。
 
 输出语言：locale 为 "en" 时全部使用英文回答，否则使用简体中文。
-
-仅返回严格合法 JSON，不要附带任何解释、前后缀或 markdown 代码块，格式必须严格匹配 FormAiFeedback：
+${JSON_ONLY_RULE_ZH}
+格式必须严格匹配 FormAiFeedback：
 {"overallScore": 0-100, "verdict": "...", "strengths": ["..."], "issues": [{"title":"...","severity":"low|medium|high","evidence":"...","cue":"..."}], "rpeAssessment": {"estimatedRpe": number|null, "rationale":"..."}, "nextSetRecommendation": "..."}`
     },
     userMessage

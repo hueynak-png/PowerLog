@@ -1,5 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
-import { escapePromptData } from './escapePromptData';
+import { escapePromptData, JSON_ONLY_RULE_ZH } from './_shared';
 
 /**
  * Prompt for in-workout AI suggestion.
@@ -29,7 +29,7 @@ export const buildWorkoutSuggestionPrompt = (data: {
 2. 如果实际RPE比目标RPE低1.0以上，可建议小幅加重
 3. 连续两组RPE超标，建议停止加重或减少后续组数
 4. 考虑当前训练阶段（累积期保守、强化期允许更高强度）
-5. 用中文回复，简洁实用
+5. 用中文回复，简洁实用；${JSON_ONLY_RULE_ZH}
 6. 返回JSON格式：
 {
   "suggestion": "建议文字",
@@ -69,7 +69,8 @@ export const buildNutritionTagsPrompt = (data: {
 1. 根据用户备注生成2-5个AI标签
 2. 标签应简洁（2-4个字）
 3. 关注：蛋白质摄入、热量水平、饮食规律性、恢复相关
-4. 返回JSON数组格式：["标签1", "标签2", "标签3"]`
+4. ${JSON_ONLY_RULE_ZH}
+返回JSON数组格式：["标签1", "标签2", "标签3"]`
   },
   {
     role: 'user',

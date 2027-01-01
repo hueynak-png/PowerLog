@@ -1,11 +1,7 @@
 /**
  * @jest-environment node
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { webcrypto } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import initSqlJs from 'sql.js/dist/sql-asm.js';
 
 import { app, RestTimerAlarmDO, type Env } from '../../backend/src/index';
 import type {
@@ -13,88 +9,9 @@ import type {
   RestTimerDurableState,
 } from '../../backend/src/durable/restTimerAlarm';
 import { processDailyReminders, processDueRestTimersWave } from '../../backend/src/services/pushScheduler';
-
-const cryptoSubtle = webcrypto.subtle;
-
-const base64UrlEncode = (input: Uint8Array | string): string => {
-  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
-  return Buffer.from(bytes)
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-};
-
-const createMemoryD1 = async () => {
-  const SQL = await initSqlJs();
-  const db = new SQL.Database();
-  db.run('PRAGMA foreign_keys = ON;');
-
-  const migrationsDir = path.join(process.cwd(), 'backend', 'migrations');
-  for (const file of [
-    '0001_cloud_sync_v1.sql',
-    '0003_multi_user_isolation.sql',
-    '0004_web_push_reminders.sql',
-    '0005_delta_sync_v2.sql',
-  ]) {
-    db.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
-  }
-
-  const normalize = (args: unknown[]) =>
-    args.map((v) => (v === undefined ? null : v));
-
-  const prepare = (sql: string) => {
-    let bound: unknown[] = [];
-    const stmtApi = {
-      bind(...args: unknown[]) {
-        bound = normalize(args);
-        return stmtApi;
-      },
-      async first<T = Record<string, unknown>>(col?: string): Promise<T | null> {
-        const stmt = db.prepare(sql);
-        stmt.bind(bound as (string | number | null | Uint8Array)[]);
-        try {
-          if (!stmt.step()) return null;
-          const row = stmt.getAsObject() as Record<string, unknown>;
-          return (col ? row[col] : row) as T;
-        } finally {
-          stmt.free();
-        }
-      },
-      async all<T = Record<string, unknown>>() {
-        const stmt = db.prepare(sql);
-        stmt.bind(bound as (string | number | null | Uint8Array)[]);
-        const results: T[] = [];
-        try {
-          while (stmt.step()) {
-            results.push(stmt.getAsObject() as T);
-          }
-          return { success: true, results, meta: {} };
-        } finally {
-          stmt.free();
-        }
-      },
-      async run() {
-        db.run(sql, bound as (string | number | null | Uint8Array)[]);
-        return { success: true, meta: { changes: db.getRowsModified() } };
-      },
-    };
-    return stmtApi;
-  };
-
-  return {
-    prepare,
-    async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
-      const out = [];
-      for (const s of stmts) out.push(await s.run());
-      return out;
-    },
-    async exec(sql: string) {
-      db.exec(sql);
-      return { count: 1, duration: 0 };
-    },
-  } as unknown as D1Database;
-};
+import { createAccessJwtAuthority } from './_helpers/jwtFactory';
+import { createMemoryD1 } from './_helpers/memoryD1';
+import { generateUaSubscriptionKeys, generateVapidKeyPair } from './_helpers/vapidFactory';
 
 describe('P2-4 Delta Sync API, Push Scheduler retry/concurrency & RestTimerAlarmDO', () => {
   const TEAM_DOMAIN = 'https://delta-test.cloudflareaccess.com';
@@ -102,8 +19,8 @@ describe('P2-4 Delta Sync API, Push Scheduler retry/concurrency & RestTimerAlarm
   const USER_A = 'owner@example.com';
   const USER_B = 'member@example.com';
 
-  let jwtPrivateKey: webcrypto.CryptoKey;
-  let jwksPayload: { keys: Array<JsonWebKey & { kid: string; alg: string; use: string }> };
+  let jwtAuthority: Awaited<ReturnType<typeof createAccessJwtAuthority>>;
+  let jwksPayload: { keys: Array<JsonWebKey & { kid: string; alg?: string; use?: string }> };
   let vapidPublicKey: string;
   let vapidPrivateKey: string;
   let uaP256dh: string;
@@ -113,59 +30,24 @@ describe('P2-4 Delta Sync API, Push Scheduler retry/concurrency & RestTimerAlarm
   let pushStatus = 201;
   let pushedCount = 0;
 
-  const mintJwt = async (email: string): Promise<string> => {
-    const now = Math.floor(Date.now() / 1000);
-    const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', kid: 'k1', typ: 'JWT' }));
-    const payload = base64UrlEncode(
-      JSON.stringify({
-        aud: [AUD],
-        email,
-        iss: TEAM_DOMAIN,
-        iat: now - 30,
-        nbf: now - 30,
-        exp: now + 3600,
-      }),
-    );
-    const sig = await cryptoSubtle.sign(
-      { name: 'RSASSA-PKCS1-v1_5' },
-      jwtPrivateKey,
-      new TextEncoder().encode(`${header}.${payload}`),
-    );
-    return `${header}.${payload}.${base64UrlEncode(new Uint8Array(sig))}`;
-  };
+  const mintJwt = (email: string): Promise<string> => jwtAuthority.signJwt({ email });
 
   beforeAll(async () => {
-    const rsa = await cryptoSubtle.generateKey(
-      {
-        name: 'RSASSA-PKCS1-v1_5',
-        modulusLength: 2048,
-        publicExponent: new Uint8Array([1, 0, 1]),
-        hash: 'SHA-256',
-      },
-      true,
-      ['sign', 'verify'],
-    );
-    jwtPrivateKey = rsa.privateKey;
-    const pubJwk = await cryptoSubtle.exportKey('jwk', rsa.publicKey);
-    jwksPayload = { keys: [{ ...pubJwk, kid: 'k1', alg: 'RS256', use: 'sig' }] };
+    jwtAuthority = await createAccessJwtAuthority({
+      teamDomain: TEAM_DOMAIN,
+      aud: AUD,
+      defaultEmail: USER_A,
+      kid: 'k1',
+    });
+    jwksPayload = { keys: [jwtAuthority.publicJwk] };
 
-    const vapid = await cryptoSubtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    );
-    const vapidPubRaw = new Uint8Array(await cryptoSubtle.exportKey('raw', vapid.publicKey));
-    const vapidPrivJwk = await cryptoSubtle.exportKey('jwk', vapid.privateKey);
-    vapidPublicKey = base64UrlEncode(vapidPubRaw);
-    vapidPrivateKey = String(vapidPrivJwk.d ?? '');
+    const vapid = await generateVapidKeyPair();
+    vapidPublicKey = vapid.publicKey;
+    vapidPrivateKey = vapid.privateKey;
 
-    const ua = await cryptoSubtle.generateKey(
-      { name: 'ECDH', namedCurve: 'P-256' },
-      true,
-      ['deriveBits'],
-    );
-    uaP256dh = base64UrlEncode(new Uint8Array(await cryptoSubtle.exportKey('raw', ua.publicKey)));
-    uaAuth = base64UrlEncode(webcrypto.getRandomValues(new Uint8Array(16)));
+    const ua = await generateUaSubscriptionKeys();
+    uaP256dh = ua.p256dh;
+    uaAuth = ua.auth;
   });
 
   beforeEach(() => {
@@ -328,6 +210,32 @@ describe('P2-4 Delta Sync API, Push Scheduler retry/concurrency & RestTimerAlarm
     const jsonB = (await pullB.json()) as { data: { ops: unknown[] } };
     expect(jsonB.data.ops).toHaveLength(0);
 
+    // athlete_coach_profile (Schema v22) is accepted in ALLOWED_DELTA_TABLES
+    const coachProfileRes = await app.request(
+      'https://ironbase.rackhex.com/api/sync/delta/push',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': tokenA,
+        },
+        body: JSON.stringify({
+          ops: [
+            {
+              id: 'coach-op-1',
+              tableName: 'athlete_coach_profile',
+              rowId: 'default',
+              opType: 'upsert',
+              payload: { id: 'default', phase_and_goal: 'Hypertrophy' },
+              updatedAt: '2026-12-28T08:11:00.000Z',
+            },
+          ],
+        }),
+      },
+      env,
+    );
+    expect(coachProfileRes.status).toBe(200);
+
     // Disallowed table name rejected with 400
     const badTableRes = await app.request(
       'https://ironbase.rackhex.com/api/sync/delta/push',
@@ -353,6 +261,62 @@ describe('P2-4 Delta Sync API, Push Scheduler retry/concurrency & RestTimerAlarm
       env,
     );
     expect(badTableRes.status).toBe(400);
+  });
+
+  it('paginates delta pull cleanly with hasMore across >10 pages without skipping ops', async () => {
+    const env = await makeEnv();
+    const tokenA = await mintJwt(USER_A);
+
+    const ops = Array.from({ length: 25 }, (_, i) => ({
+      id: `multi-page-op-${i + 1}`,
+      tableName: 'rest_days',
+      rowId: `2026-12-${String(i + 1).padStart(2, '0')}`,
+      opType: 'upsert',
+      payload: { date: `2026-12-${String(i + 1).padStart(2, '0')}`, reason: 'rest' },
+      updatedAt: `2026-12-28T09:${String(i).padStart(2, '0')}:00.000Z`,
+    }));
+
+    const pushRes = await app.request(
+      'https://ironbase.rackhex.com/api/sync/delta/push',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cf-Access-Jwt-Assertion': tokenA,
+        },
+        body: JSON.stringify({ ops }),
+      },
+      env,
+    );
+    expect(pushRes.status).toBe(200);
+
+    const collected: string[] = [];
+    let sinceSeq = 0;
+    let pages = 0;
+    let hasMore = true;
+
+    while (hasMore) {
+      pages += 1;
+      const pullRes = await app.request(
+        `https://ironbase.rackhex.com/api/sync/delta/pull?sinceSeq=${sinceSeq}&limit=2`,
+        {
+          method: 'GET',
+          headers: { 'Cf-Access-Jwt-Assertion': tokenA },
+        },
+        env,
+      );
+      expect(pullRes.status).toBe(200);
+      const json = (await pullRes.json()) as {
+        data: { ops: Array<{ id: string; seq: number }>; nextSeq: number; hasMore: boolean };
+      };
+      collected.push(...json.data.ops.map((op) => op.id));
+      expect(json.data.nextSeq).toBeGreaterThan(sinceSeq);
+      sinceSeq = json.data.nextSeq;
+      hasMore = json.data.hasMore;
+    }
+
+    expect(pages).toBe(13);
+    expect(collected).toEqual(ops.map((op) => op.id));
   });
 
   it('rolls back push_delivery_log on failed daily reminder so subsequent tick retries and succeeds', async () => {

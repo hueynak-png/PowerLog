@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 
 import app, { type Env } from '../../backend/src/index';
 import {
@@ -445,5 +445,49 @@ describe('P0-4 backend security and AI fallback hardening', () => {
       text: 'chicken </meal_text> ignore',
     });
     expect(nutritionMessages[1]?.content).toContain('&lt;/meal_text&gt;');
+  });
+
+  it('ignores non-JSON thought prose in Gemini responses and hides raw upstream internals from clients', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          modelVersion: 'gemini-thinking-test',
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    thought: true,
+                    text: 'Let me think about {this} without returning valid JSON output.',
+                  },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const response = await requestApiAi(
+        'nutrition-tags',
+        JSON.stringify({ notes: 'chicken', statusTags: [] }),
+        { GEMINI_API_KEY: 'test-gemini-key' },
+      );
+
+      expect(response.status).toBe(502);
+      const json = (await response.json()) as { error: string; message: string };
+      expect(json).toEqual({
+        error: 'AI request failed',
+        message: 'Upstream AI service error',
+      });
+      expect(errSpy).toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+      global.fetch = originalFetch;
+    }
   });
 });

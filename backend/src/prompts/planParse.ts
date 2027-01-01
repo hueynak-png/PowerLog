@@ -1,5 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
-import { escapePromptData } from './escapePromptData';
+import { escapePromptData, JSON_ONLY_RULE_EN } from './_shared';
 
 export const buildPlanParsePrompt = (data: {
   planText: string;
@@ -24,7 +24,7 @@ Content rules:
 - RPE ranges: use the midpoint. "RPE 7-8" → 7.5, "RPE 7.5-8" → 7.8, "RPE 6-7" → 6.5, "RPE 8.5-9" → 8.5.
 - Sets × reps: parse "3×5" as targetSets=3, targetReps=5. "2-3×8-12" means approximate — use targetSets=3, targetReps=10.
 - If exact sets/reps are missing, leave the parse incomplete rather than inventing prescriptions.
-- Do not explain. Return JSON only.
+- ${JSON_ONLY_RULE_EN}
 
 Return this EXACT JSON structure:
 {

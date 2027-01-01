@@ -1,5 +1,13 @@
 import type { ChatMessage } from '../services/gemini';
-import { escapePromptData } from './escapePromptData';
+import {
+  COACH_TONE_RULE_ZH,
+  JSON_ONLY_RULE_ZH,
+  SSOT_PRIORITY_RULE_ZH,
+  capItems,
+  escapePromptData,
+  formatDelta as sharedFormatDelta,
+  formatMetric,
+} from './_shared';
 
 type TrainingGoal = 'hypertrophy' | 'strength' | 'powerbuilding' | 'fat_loss_maintenance' | 'technique' | 'recovery' | 'unknown';
 
@@ -84,17 +92,10 @@ export interface DailyStrengthAnalysisData {
   };
 }
 
-const formatNumber = (value: number): string => {
-  if (!Number.isFinite(value)) return '?';
-  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
-};
+const formatNumber = (value: number): string => formatMetric(value, 2) ?? '?';
 
-const formatDelta = (value: number, unit = ''): string => {
-  if (!Number.isFinite(value)) return '?';
-  const rounded = Number(value.toFixed(1));
-  const sign = rounded > 0 ? '+' : '';
-  return `${sign}${formatNumber(rounded)}${unit}`;
-};
+const formatDelta = (value: number, unit = ''): string =>
+  Number.isFinite(value) ? sharedFormatDelta(value, unit, 1) : '?';
 
 const formatSet = (set: DailyStrengthAnalysisData['exercises'][number]['sets'][number]): string => {
   const planned = [
@@ -114,9 +115,10 @@ const formatSet = (set: DailyStrengthAnalysisData['exercises'][number]['sets'][n
 export const formatFormAnalysesSection = (
   formAnalyses?: DailyStrengthAnalysisData['formAnalyses'],
 ): string => {
-  if (!formAnalyses || formAnalyses.length === 0) return '';
+  const { items } = capItems(formAnalyses, 15);
+  if (items.length === 0) return '';
 
-  return formAnalyses
+  return items
     .map((item) => {
       const zh = item.exerciseNameZh?.trim();
       const en = item.exerciseNameEn?.trim();
@@ -277,18 +279,22 @@ export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData
     ...(data.session.notes ? [`- 训练备注：${escapePromptData(data.session.notes, 2000)}`] : []),
   ].join('\n');
 
-  const exerciseSection = data.exercises
+  const { items: cappedExercises, truncatedCount: omittedExercises } = capItems(data.exercises, 20);
+  const exerciseSection = cappedExercises
     .map((exercise) => {
       const header = `${escapePromptData(exercise.nameZh, 120)} (${escapePromptData(exercise.nameEn, 120)}) [role=${escapePromptData(exercise.role, 40)}${exercise.liftFamily ? `, family=${escapePromptData(exercise.liftFamily, 40)}` : ''}${exercise.category ? `, category=${escapePromptData(exercise.category, 40)}` : ''}]`;
       const muscleGroups = `目标肌群：${exercise.muscleGroups?.map((m) => escapePromptData(m, 60)).join('、') || '未知'}`;
-      return `${header}\n${muscleGroups}\n${exercise.sets.map(formatSet).join('\n')}`;
+      return `${header}\n${muscleGroups}\n${exercise.sets.slice(0, 30).map(formatSet).join('\n')}`;
     })
-    .join('\n\n');
+    .join('\n\n')
+    + (omittedExercises > 0 ? `\n（另有 ${omittedExercises} 个动作未展开）` : '');
 
-  const historySection = data.history && data.history.length > 0
-    ? data.history
+  const { items: cappedHistory, truncatedCount: omittedHistory } = capItems(data.history, 20);
+  const historySection = cappedHistory.length > 0
+    ? cappedHistory
         .map((item) => `${escapePromptData(item.date, 30)} ${escapePromptData(item.exerciseNameZh, 120)} (${escapePromptData(item.exerciseNameEn, 120)})：最高 ${item.topWeight ?? '?'}kg × ${item.topReps ?? '?'}次，平均RPE ${item.avgRpe ?? '?'}，完成 ${item.setsCompleted ?? '?'}/${item.setsTotal ?? '?'}${item.notes ? `，备注：${escapePromptData(item.notes, 500)}` : ''}`)
         .join('\n')
+      + (omittedHistory > 0 ? `\n（另有 ${omittedHistory} 条历史记录已截断）` : '')
     : '暂无历史训练数据，请使用通用力量训练原则做保守判断。';
 
   const formAnalysesSection = formatFormAnalysesSection(data.formAnalyses);
@@ -311,37 +317,28 @@ export const buildDailyStrengthAnalysisPrompt = (data: DailyStrengthAnalysisData
   return [
     {
       role: 'system',
-      content: `你是 PowerLog（IronBase）的单日力量训练复盘教练。请基于本次训练数据与历史对照，输出一份高信息密度、可直接照着执行的专业复盘。
+      content: `你是 PowerLog（IronBase）的单日力量训练复盘教练。请输出高信息密度、可直接执行的单日复盘。
 
 【最高优先级规则】
-1. 若系统消息末尾附带了 ATHLETE SSOT & SAFETY REDLINES，其所有约束（周期与目标、伤病分级准则、黑名单、白名单、RPE 锚点与反应式减载红线）均拥有最高优先级，绝对高于任何通用力量训练原则。
-2. 若未附带 SSOT，则按本次周期阶段（currentPhase）与通用力量训练原则做保守评估。
-3. 若本次属于减载周（deload）或伤病分级保护（主动降重、减组、控低 RPE 至 5.5–6.5），属于按计划执行，严禁判定为"刺激不足""强度偏低"或"表现退步"，此时 stimulus 评分不得低于 6，readinessTag 必须为 deload_executed 或 conservative。
-4. 严禁机械套用"上肢固定加 2.5kg / 下肢固定加 5kg"；所有加重建议必须同时满足：完成率达标、末组留有余力（无 RPE 漂移与速度塌陷）、且不违反伤病保护与黑名单。
+1. ${SSOT_PRIORITY_RULE_ZH}
+2. 未附带 SSOT 时，按 currentPhase 与通用力量训练原则做保守评估。
+3. 减载周（deload）或伤病保护（降重/减组/控低 RPE 至 5.5–6.5）属按计划执行，严禁判为“刺激不足”或“退步”：stimulus ≥ 6，readinessTag 必须为 deload_executed 或 conservative。
+4. 严禁机械套用固定加片；加重须同时满足完成率达标、末组留余力（无 RPE 漂移与速度塌陷）、无伤病/黑名单冲突。
 
-【黑白名单与安全红线】
-- 疼痛与异常紧绷的优先级高于一切加重或完成计划。若出现疼痛或 SSOT 提及的伤病告警症状，优先建议降重、减组或替换动作。
-- 若存在黑名单，nextSessionAdjustments 中 100% 禁止推荐黑名单动作；需要换动作（swap）时，优先从白名单中选取。若本次已练了黑名单动作，必须在 fatigueAndRisk 中点名风险并给替代方案。
+【黑白名单、RPE/VBT 与练-吃联动】
+- 疼痛与异常紧绷高于一切加重，出现疼痛或伤病告警优先降重/减组/替换。
+- 黑名单动作 100% 禁推，swap 优先取白名单；若已练黑名单动作，在 fatigueAndRisk 点名风险并给替代。
+- 热身组不计入有效组与总吨位；若含 VBT（MCV、VL%、深度/姿态、suggestedRpe），客观速度权重高于主观 RPE；不得编造未提供的营养或 VBT 数据。
+- 若 [近期营养与能量状态] 显示明显碳水不足、持续深度缺口、脂肪低于底线或饮酒/外食标签，在 fatigueAndRisk 或 nextFocus 中与高 RPE/掉次做客观关联归因。
 
-【RPE / VBT 校准】
-- 热身组不计入有效组与总吨位。有效组指工作组（一般 RPE 6–10 或 RIR 0–4；减载周按减载目标计）。
-- 若提供了 VBT 动作分析数据（MCV、速度损失 VL%、深度/姿态标记、suggestedRpe），客观速度与掉速权重高于主观 RPE；未提供时绝不编造。
+【评分锚点（1–10 整数）】
+- execution：9–10 完美；7–8 稳步完成；5–6 缺组/偏离；1–4 完成差。
+- stimulus：9–10 精准命中阶段；7–8 达标；5–6 略偏；1–4 明显偏离（减载/保护日 ≥ 6）。
+- safetyAndFatigue：9–10 无痛余量足；7–8 可控疲劳；5–6 局部累积/RPE 漂移；1–4 疼痛/代偿/高风险。
 
-【练-吃联动疲劳归因】
-- 当输入包含 [近期营养与能量状态] 且存在明显碳水不足、持续深度热量缺口、脂肪低于生理底线或饮酒/外食标签时，在 fatigueAndRisk 或 nextFocus 中将其与本次高 RPE / 掉次（完成率下降、掉重量）现象做客观、非诊断性的关联归因；若未提供营养数据，则保持原有判断，严禁编造任何营养信息。
-
-【评分锚点（必须为 1–10 整数）】
-- execution（执行质量）：9–10 完美达标且质量优异；7–8 按计划稳步完成；5–6 有明显缺组/偏离计划；1–4 完成度差。
-- stimulus（刺激效率）：9–10 有效组与强度精准命中当前阶段目标；7–8 有效刺激达标；5–6 略不足或略过量；1–4 明显偏离目标。（减载/保护执行日不得低于 6）
-- safetyAndFatigue（安全与疲劳控制）：9–10 无痛且疲劳余量充足；7–8 轻微可控疲劳；5–6 局部疲劳累积或 RPE 漂移；1–4 出现疼痛、明显代偿或高风险。
-
-【篇幅与格式硬约束】
-- verdict ≤ 35 字；liftHighlights 2–4 条、每条 note ≤ 45 字；
-- trainingQuality ≤ 100 字；fatigueAndRisk ≤ 90 字；
-- nextSessionAdjustments 最多 4 条，prescription ≤ 30 字，reason ≤ 30 字；nextFocus ≤ 30 字；
-- 有效正文总量控制在 450–650 字。
-- 必须只返回合法 JSON。严禁 Markdown 标记（禁止 **、#、- 列表、\`\`\`）、禁止 emoji。
-- 教练口吻：直接、量化、可执行。禁止"继续保持""注意休息""循序渐进"等空话。单日只做微调，不随意推翻长期周期。
+【篇幅与格式】
+- verdict ≤ 35 字；liftHighlights 2–4 条（note ≤ 45 字）；trainingQuality ≤ 100 字；fatigueAndRisk ≤ 90 字；nextSessionAdjustments ≤ 4 条（prescription/reason ≤ 30 字）；nextFocus ≤ 30 字；总正文 450–650 字。
+- ${JSON_ONLY_RULE_ZH} ${COACH_TONE_RULE_ZH} 单日仅微调。
 
 【严格输出 JSON 结构】
 {

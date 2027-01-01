@@ -1,7 +1,5 @@
 /** @jest-environment node */
 
-import fs from 'node:fs';
-import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { SqlJsStatic } from 'sql.js';
 
@@ -14,29 +12,19 @@ import {
   processDueRestTimersWave,
   type PushPreferencesRecord,
 } from '../../backend/src/services/pushScheduler';
-
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
+import { createAccessJwtAuthority } from './_helpers/jwtFactory';
+import {
+  createMemoryD1FromSqlJs,
+  createMockAssets,
+  getTestSqlJs,
+} from './_helpers/memoryD1';
+import { generateUaSubscriptionKeys, generateVapidKeyPair } from './_helpers/vapidFactory';
 
 const TEAM_DOMAIN = 'https://ironbase-team.cloudflareaccess.com';
 const AUD_TAG = 'test-aud-tag-1234567890abcdef';
 const ALLOWED_EMAIL = 'hueynak@gmail.com';
 const USER_B_EMAIL = 'alice@example.com';
 const KEY_ID = 'cf-access-key-1';
-
-const encoder = new TextEncoder();
-
-const toBase64Url = (bytes: Uint8Array): string =>
-  Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
-const fromBase64Url = (value: string): Uint8Array => {
-  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
-  return new Uint8Array(Buffer.from(padded, 'base64'));
-};
-
-const encodeJsonSegment = (value: unknown): string =>
-  toBase64Url(encoder.encode(JSON.stringify(value)));
 
 interface CapturedPushRequest {
   url: string;
@@ -65,155 +53,22 @@ interface PushTestSummary {
 }
 
 let sqlJs: SqlJsStatic;
-let migration0001Sql: string;
-let migration0003Sql: string;
-let migration0004Sql: string;
-let rsaKeyPair: CryptoKeyPair;
+let jwtAuthority: Awaited<ReturnType<typeof createAccessJwtAuthority>>;
 let publicJwk: JsonWebKey & { kid: string };
 let vapidPublicKey: string;
 let vapidPrivateKey: string;
 let uaP256dh: string;
 let uaAuth: string;
 
-const exportRawP256PublicKey = async (key: CryptoKey): Promise<Uint8Array> => {
-  const jwk = await crypto.subtle.exportKey('jwk', key);
-  if (!jwk.x || !jwk.y) throw new Error('Missing P-256 public key coordinates');
-  const x = fromBase64Url(jwk.x);
-  const y = fromBase64Url(jwk.y);
-  if (x.length !== 32 || y.length !== 32) throw new Error('Unexpected P-256 coordinate length');
-  const raw = new Uint8Array(65);
-  raw[0] = 0x04;
-  raw.set(x, 1);
-  raw.set(y, 33);
-  return raw;
-};
+const createMemoryD1 = (): D1Database =>
+  createMemoryD1FromSqlJs(sqlJs, [
+    '0001_cloud_sync_v1.sql',
+    '0003_multi_user_isolation.sql',
+    '0004_web_push_reminders.sql',
+  ]);
 
-const createMemoryD1 = (): D1Database => {
-  const db = new sqlJs.Database();
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(migration0001Sql);
-  db.exec(migration0003Sql);
-  db.exec(migration0004Sql);
-
-  const normalizeArgs = (args: unknown[]) =>
-    args.map((value) => (value === undefined ? null : value)) as (string | number | Uint8Array | null)[];
-
-  const makeStatement = (sql: string, boundArgs: unknown[] = []) => ({
-    bind(...args: unknown[]) {
-      return makeStatement(sql, args);
-    },
-    async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
-      const stmt = db.prepare(sql);
-      try {
-        stmt.bind(normalizeArgs(boundArgs));
-        if (!stmt.step()) return null;
-        const row = stmt.getAsObject() as Record<string, unknown>;
-        if (colName !== undefined) {
-          return (row[colName] as T) ?? null;
-        }
-        return row as T;
-      } finally {
-        stmt.free();
-      }
-    },
-    async all<T = Record<string, unknown>>() {
-      const stmt = db.prepare(sql);
-      const results: T[] = [];
-      try {
-        stmt.bind(normalizeArgs(boundArgs));
-        while (stmt.step()) {
-          results.push(stmt.getAsObject() as T);
-        }
-        return { results, success: true, meta: {} };
-      } finally {
-        stmt.free();
-      }
-    },
-    async run() {
-      db.run(sql, normalizeArgs(boundArgs));
-      return {
-        results: [],
-        success: true,
-        meta: {
-          changes: db.getRowsModified(),
-        },
-      };
-    },
-    async raw() {
-      const stmt = db.prepare(sql);
-      const rows: unknown[][] = [];
-      try {
-        stmt.bind(normalizeArgs(boundArgs));
-        while (stmt.step()) {
-          rows.push(stmt.get());
-        }
-        return rows;
-      } finally {
-        stmt.free();
-      }
-    },
-  });
-
-  return {
-    prepare(sql: string) {
-      return makeStatement(sql);
-    },
-    async batch(statements: D1PreparedStatement[]) {
-      const out = [];
-      for (const stmt of statements) {
-        out.push(await stmt.run());
-      }
-      return out;
-    },
-    async exec(sql: string) {
-      db.exec(sql);
-      return { count: 1, duration: 0 };
-    },
-    async dump() {
-      return new ArrayBuffer(0);
-    },
-  } as unknown as D1Database;
-};
-
-const signAccessJwt = async (payloadOverrides: Record<string, unknown> = {}): Promise<string> => {
-  const now = Math.floor(Date.now() / 1000);
-  const headerB64 = encodeJsonSegment({ alg: 'RS256', typ: 'JWT', kid: KEY_ID });
-  const payloadB64 = encodeJsonSegment({
-    iss: TEAM_DOMAIN,
-    aud: [AUD_TAG],
-    email: ALLOWED_EMAIL,
-    iat: now - 10,
-    exp: now + 3600,
-    ...payloadOverrides,
-  });
-
-  const signature = await crypto.subtle.sign(
-    { name: 'RSASSA-PKCS1-v1_5' },
-    rsaKeyPair.privateKey,
-    encoder.encode(`${headerB64}.${payloadB64}`),
-  );
-
-  return `${headerB64}.${payloadB64}.${toBase64Url(new Uint8Array(signature))}`;
-};
-
-const createMockAssets = (): Fetcher => ({
-  async fetch(input: RequestInfo | URL): Promise<Response> {
-    const url = typeof input === 'string' ? new URL(input) : input instanceof URL ? input : new URL(input.url);
-    if (url.pathname === '/' || url.pathname === '/index.html') {
-      return new Response('<!doctype html><html><body>IronBase SPA</body></html>', {
-        status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      });
-    }
-    if (url.pathname === '/_expo/static/app.js') {
-      return new Response('console.log("app");', {
-        status: 200,
-        headers: { 'Content-Type': 'application/javascript' },
-      });
-    }
-    return new Response('Not found', { status: 404 });
-  },
-});
+const signAccessJwt = (payloadOverrides: Record<string, unknown> = {}): Promise<string> =>
+  jwtAuthority.signJwt(payloadOverrides);
 
 const baseEnv = (extra: Partial<Env> = {}): Env =>
   ({
@@ -345,46 +200,22 @@ describe('push notifications API, D1 migration 0004, daily reminders & rest time
   };
 
   beforeAll(async () => {
-    sqlJs = await initSqlJs();
-    const migrationsDir = path.resolve(__dirname, '../../backend/migrations');
-    migration0001Sql = fs.readFileSync(path.join(migrationsDir, '0001_cloud_sync_v1.sql'), 'utf8');
-    migration0003Sql = fs.readFileSync(path.join(migrationsDir, '0003_multi_user_isolation.sql'), 'utf8');
-    migration0004Sql = fs.readFileSync(path.join(migrationsDir, '0004_web_push_reminders.sql'), 'utf8');
+    sqlJs = await getTestSqlJs();
+    jwtAuthority = await createAccessJwtAuthority({
+      teamDomain: TEAM_DOMAIN,
+      aud: AUD_TAG,
+      defaultEmail: ALLOWED_EMAIL,
+      kid: KEY_ID,
+    });
+    publicJwk = jwtAuthority.publicJwk;
 
-    rsaKeyPair = await crypto.subtle.generateKey(
-      {
-        name: 'RSASSA-PKCS1-v1_5',
-        modulusLength: 2048,
-        publicExponent: new Uint8Array([1, 0, 1]),
-        hash: 'SHA-256',
-      },
-      true,
-      ['sign', 'verify'],
-    );
-    const exported = await crypto.subtle.exportKey('jwk', rsaKeyPair.publicKey);
-    publicJwk = { ...exported, kid: KEY_ID };
+    const vapid = await generateVapidKeyPair();
+    vapidPublicKey = vapid.publicKey;
+    vapidPrivateKey = vapid.privateKey;
 
-    const vapidKeyPair = (await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    )) as CryptoKeyPair;
-    const vapidPublicRaw = await exportRawP256PublicKey(vapidKeyPair.publicKey);
-    const vapidPrivateJwk = await crypto.subtle.exportKey('jwk', vapidKeyPair.privateKey);
-    if (!vapidPrivateJwk.d) throw new Error('Missing VAPID private scalar');
-    vapidPublicKey = toBase64Url(vapidPublicRaw);
-    vapidPrivateKey = toBase64Url(fromBase64Url(vapidPrivateJwk.d));
-
-    const uaKeyPair = (await crypto.subtle.generateKey(
-      { name: 'ECDH', namedCurve: 'P-256' },
-      true,
-      ['deriveBits'],
-    )) as CryptoKeyPair;
-    const uaPublicRaw = await exportRawP256PublicKey(uaKeyPair.publicKey);
-    uaP256dh = toBase64Url(uaPublicRaw);
-    const authBytes = new Uint8Array(16);
-    crypto.getRandomValues(authBytes);
-    uaAuth = toBase64Url(authBytes);
+    const ua = await generateUaSubscriptionKeys();
+    uaP256dh = ua.p256dh;
+    uaAuth = ua.auth;
   });
 
   beforeEach(async () => {
@@ -1185,5 +1016,24 @@ describe('push notifications API, D1 migration 0004, daily reminders & rest time
     });
     expect(limitedTimer.status).toBe(429);
     expect(Number(limitedTimer.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  });
+
+  it('rejects non-allowlisted HTTPS push subscription endpoints at /api/push/subscriptions (SSRF protection)', async () => {
+    const pushEnv = vapidEnv();
+    for (const badEndpoint of [
+      'https://evil.example/push',
+      'https://127.0.0.1/push',
+      'https://fcm.googleapis.com.evil.com/send',
+      'https://fcm.googleapis.com:8443/fcm/send/abc',
+    ]) {
+      const res = await pushRequest(pushEnv, jwtA, '/api/push/subscriptions', {
+        method: 'POST',
+        body: JSON.stringify({
+          endpoint: badEndpoint,
+          keys: { p256dh: uaP256dh, auth: uaAuth },
+        }),
+      });
+      expect(res.status).toBe(400);
+    }
   });
 });

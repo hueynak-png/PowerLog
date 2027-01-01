@@ -42,7 +42,7 @@ export interface AIProvider {
 }
 
 export const DEFAULT_GEMINI_PRO_MODEL = 'gemini-helium';
-export const DEFAULT_GEMINI_FLASH_MODEL = 'gemini-helium';
+export const DEFAULT_GEMINI_FLASH_MODEL = 'gemini-4-hydrogen';
 const DEFAULT_GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export interface GeminiProviderConfig {
@@ -134,6 +134,23 @@ const buildGeminiRequestBody = (
   };
 };
 
+const extractValidJsonFromThought = (raw: string): string => {
+  const trimmed = raw.trim();
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start === -1 || end <= start) return '';
+  const candidate = trimmed.slice(start, end + 1);
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    if (parsed && typeof parsed === 'object') {
+      return candidate;
+    }
+  } catch {
+    // Ignore non-JSON reasoning prose in thought parts
+  }
+  return '';
+};
+
 const extractCandidateText = (data: GeminiGenerateContentResponse): string => {
   const parts = data.candidates?.[0]?.content?.parts ?? [];
   // Prefer non-thought output parts when Gemini reasoning models return thought segments.
@@ -145,13 +162,12 @@ const extractCandidateText = (data: GeminiGenerateContentResponse): string => {
       .trim();
   }
 
-  // Fallback to thought parts ONLY if they appear to contain a JSON object payload;
-  // avoids feeding raw reasoning prose to the JSON parser as if it were structured output.
+  // Fallback to thought parts ONLY if a complete, parseable JSON object can be extracted;
+  // prevents raw reasoning prose from reaching downstream JSON parsers.
   const fallbackText = parts
     .map((part) => (typeof part.text === 'string' ? part.text : ''))
-    .join('')
-    .trim();
-  return fallbackText.includes('{') ? fallbackText : '';
+    .join('');
+  return extractValidJsonFromThought(fallbackText);
 };
 
 const parseModelVersion = (id: string): number => {
@@ -520,7 +536,7 @@ export const createGeminiProvider = (
       }
 
       const finalContent =
-        outputText.trim() || (thoughtText.trim().includes('{') ? thoughtText.trim() : '');
+        outputText.trim() || extractValidJsonFromThought(thoughtText);
       if (!finalContent) {
         return {
           ok: false,

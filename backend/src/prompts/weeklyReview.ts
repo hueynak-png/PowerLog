@@ -1,5 +1,14 @@
 import type { ChatMessage } from '../services/gemini';
-import { escapePromptData } from './escapePromptData';
+import {
+  COACH_TONE_RULE_ZH,
+  JSON_ONLY_RULE_ZH,
+  SSOT_PRIORITY_RULE_ZH,
+  averageOf,
+  capItems,
+  escapePromptData,
+  formatMetric,
+  isFiniteNum as isNum,
+} from './_shared';
 
 type NutritionEntry = {
   date: string;
@@ -107,28 +116,6 @@ export type WeeklyReviewInput = {
   }>;
 };
 
-/**
- * Type guard for finite numeric values.
- */
-const isNum = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value);
-
-/**
- * Compute an average over the entries that actually carry a finite value for the picked field.
- */
-const averageOf = <T,>(
-  items: T[],
-  pick: (item: T) => number | undefined
-): { avg: number | null; count: number } => {
-  if (!items || items.length === 0) return { avg: null, count: 0 };
-  const values = items.map(pick).filter((v): v is number => isNum(v));
-  if (values.length === 0) return { avg: null, count: 0 };
-  return {
-    avg: values.reduce((sum, v) => sum + v, 0) / values.length,
-    count: values.length
-  };
-};
-
 const DAY_TYPE_LABEL: Record<string, string> = {
   rest: '休息日',
   training: '训练日',
@@ -193,7 +180,7 @@ const formatAdaptiveTdeeSection = (summary?: AdaptiveTdeeSummary): string => {
   }
   if (weightParts.length > 0) lines.push(`EWMA 体重速率：${weightParts.join(' | ')}`);
 
-  if (summary.reasonCode) lines.push(`算法判定代码：${summary.reasonCode}`);
+  if (summary.reasonCode) lines.push(`算法判定代码：${escapePromptData(summary.reasonCode, 60)}`);
 
   return lines.join('\n');
 };
@@ -251,8 +238,9 @@ const formatNutritionSection = (
       : `记录天数：${totalDays} 天`
   );
 
+  const { items: cappedEntries, truncatedCount: omittedEntries } = capItems(entries, 14);
   lines.push(
-    entries
+    cappedEntries
       .map((e) => {
         const parts: string[] = [];
         if (isNum(e.totalCalories)) parts.push(`热量 ${Math.round(e.totalCalories)}kcal`);
@@ -261,12 +249,15 @@ const formatNutritionSection = (
         if (isNum(e.totalFat)) parts.push(`脂肪 ${Math.round(e.totalFat)}g`);
         const detail = parts.length > 0 ? parts.join(' | ') : '无宏量营养数据';
         const tags =
-          e.statusTags && e.statusTags.length > 0 ? ` | 标签：${e.statusTags.join('、')}` : '';
+          e.statusTags && e.statusTags.length > 0
+            ? ` | 标签：${e.statusTags.map((t) => escapePromptData(String(t), 50)).join('、')}`
+            : '';
         const dayTypeLabel = e.dayType ? `（${DAY_TYPE_LABEL[e.dayType] ?? e.dayType}）` : '';
         const partialFlag = e.isPartialLog ? ' | 不完整记录' : '';
-        return `${e.date}${dayTypeLabel}：${detail}${tags}${partialFlag}`;
+        return `${escapePromptData(e.date, 30)}${dayTypeLabel}：${detail}${tags}${partialFlag}`;
       })
       .join('\n')
+    + (omittedEntries > 0 ? `\n（另有 ${omittedEntries} 天记录已计入汇总）` : '')
   );
 
   if (validEntries.length === 0) {
@@ -408,24 +399,11 @@ const formatNutritionSection = (
   return lines.join('\n');
 };
 
-/**
- * Round a nullable numeric metric to a fixed precision and render it as a string.
- * Returns null when the value is missing / not finite.
- */
-const formatMetric = (value: number | null | undefined, digits = 1): string | null => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  const factor = 10 ** digits;
-  return String(Math.round(value * factor) / factor);
-};
-
-/**
- * Format the weekly form-analysis / VBT trend section of the user prompt.
- * Returns an empty string when no summary rows are provided.
- */
 const formatFormAnalysisSection = (summary?: FormAnalysisSummaryRow[]): string => {
-  if (!summary || summary.length === 0) return '';
+  const { items } = capItems(summary, 10);
+  if (items.length === 0) return '';
 
-  return summary
+  return items
     .map((item) => {
       const metrics: string[] = [];
 
@@ -571,20 +549,23 @@ export const buildWeeklyReviewPrompt = (data: WeeklyReviewInput): ChatMessage[] 
   }
   if (headerParts.length > 0) sections.push(headerParts.join(' | '));
 
+  const { items: cappedSessions, truncatedCount: omittedSessions } = capItems(data.sessions, 14);
   const sessionsText =
-    data.sessions && data.sessions.length > 0
-      ? data.sessions
+    cappedSessions.length > 0
+      ? cappedSessions
           .map((s) => {
-            const head = `${s.date}：时长 ${Math.round(s.durationSeconds / 60)} 分钟 | 容量 ${Math.round(
+            const head = `${escapePromptData(s.date, 30)}：时长 ${Math.round(s.durationSeconds / 60)} 分钟 | 容量 ${Math.round(
               s.totalVolume
             )}kg | 完成率 ${Math.round(s.completionRate * 100)}%`;
+            const { items: cappedLifts } = capItems(s.mainLifts, 10);
             const lifts =
-              s.mainLifts && s.mainLifts.length > 0
-                ? s.mainLifts.map((l) => formatMainLiftLine(l)).join('\n')
+              cappedLifts.length > 0
+                ? cappedLifts.map((l) => formatMainLiftLine(l)).join('\n')
                 : '  - 本周该次训练无主项记录';
             return `${head}\n${lifts}`;
           })
           .join('\n\n')
+        + (omittedSessions > 0 ? `\n（另有 ${omittedSessions} 次训练未展开）` : '')
       : '本周无训练记录';
 
   sections.push(`本周训练记录：\n${sessionsText}`);
@@ -610,53 +591,32 @@ export const buildWeeklyReviewPrompt = (data: WeeklyReviewInput): ChatMessage[] 
   return [
     {
       role: 'system',
-      content: `你是 PowerLog（IronBase）的高级力量训练教练，负责每周训练复盘。请输出一份精悍、量化、可直接指导下一周训练的周报。
+      content: `你是 PowerLog（IronBase）的高级力量训练教练，负责每周训练复盘。请输出精悍、量化、可直接指导下一周训练的周报。
 
 【最高优先级规则】
-1. 若系统消息末尾附带了 ATHLETE SSOT & SAFETY REDLINES，其约束（阶段与体成分目标、伤病分级准则、黑/白名单、大肌群周有效组预算、RPE 锚点与反应式减载红线）拥有最高优先级，高于一切通用原则。
-2. 若未附带 SSOT，则依据传入的 currentPhase、weekNumber 与通用力量训练原则评估。
-3. 若本周本身为计划内减载周（deload），容量与强度下降属于预期执行，严禁判为"退步"或"训练不足"。
+1. ${SSOT_PRIORITY_RULE_ZH}
+2. 未附带 SSOT 时，依据 currentPhase、weekNumber 与通用力量训练原则评估。
+3. 计划内减载周（deload）容量与强度下降属预期执行，严禁判为"退步"或"训练不足"。
 
-【动态动作视角（告别 SBD-only）】
-- 严禁假设用户只练传统三大项。liftAnalysis 必须动态覆盖本周实际训练的所有主项与核心变式（例如比赛卧推、SSB 深蹲、直腿硬拉、负重引体、上斜哑铃推、过头推举等），3–6 条，lift 名称不得重复。
-- weekSummary 必须点明当前周期阶段与周次（若有传入），直给本周结论。
+【动态动作视角（非 SBD-only）】
+- liftAnalysis 必须动态覆盖本周实际训练的所有主项与核心变式（例如比赛卧推、SSB 深蹲、直腿硬拉、负重引体、上斜哑铃推、过头推举等），3–6 条且 lift 名称不得重复；weekSummary 点明当前周期阶段与周次。
 
 【容量预算 × 营养体成分联动】
-- volumeAndMuscleCheck 必须结合本周总容量趋势与各大肌群周有效组（若有 SSOT 预算如 8–14 组/周则逐项核对），判断是否超量或不足。
-- bodyCompAndNutrition 必须把体重趋势与蛋白/热量达标率联动分析，回答"当前营养供给是否匹配本周训练强度与体成分目标"；若本周缺少体重或营养记录，简明标注缺口并给出下周记录建议，不得编造数字。
-- 用户消息中的营养统计（日均热量/蛋白/碳水/脂肪、脂肪低于底线天数、训练日 vs 休息日均值、周总热量 vs 周预算偏差、高频状态标签、不完整记录天数）均为确定性计算结果，必须直接引用其数值，严禁自行改写或估算。
+- volumeAndMuscleCheck 结合总容量趋势与肌群周有效组核对预算（如 8–14 组/周）；bodyCompAndNutrition 联动体重趋势与蛋白/热量达标率（缺记录时直接标注，不得编造）。
+- 用户消息中的营养统计均为确定性计算结果，必须直接引用其数值，严禁改写或估算。
 
 【营养自适应校准（nutritionCalibration）】
-- 若用户消息提供了 nutritionTargets、营养均值或 [自适应 TDEE 与 EWMA 体重速率]，必须结合本周蛋白/脂肪/碳水达成情况与 EWMA 体重速率，判定是否需要校准并完整填写 nutritionCalibration（该字段与 deloadRecommendation 同级；不需要时 needed=false 且 reasoning 说明原因）。
-- 硬规则（不可违反）：
-  a) 单周 calorieTarget 的调整幅度严禁超过 ±150 kcal；
-  b) 严禁削减 proteinTarget（只能维持或提高）；fatTarget 严禁被压低于 fatFloor；
-  c) 若完整营养记录 < 4 天，或体重记录 < 3 天，或估算 TDEE 置信度为 low，属于覆盖率过低/样本不足：必须 needed=false、confidence="low"，且不得编造激进调整；
-  d) 训练日与休息日可采用 trainingDayCalorieBoostPct（建议 0.05–0.1）做微调，并写入 summaryDeltaText；
-  e) reasoning ≤ 90 字；summaryDeltaText 为单行量化摘要（周均热量、训练日/休息日、蛋白、脂肪底线）；
-  f) bodyCompAndNutrition 的结论必须与 nutritionCalibration 保持一致。
+- 若提供了 nutritionTargets、营养均值或 [自适应 TDEE 与 EWMA 体重速率]，必须判定是否需要校准并完整填写 nutritionCalibration（与 deloadRecommendation 同级；不需要时 needed=false）。
+- 硬规则：单周 calorieTarget 调整幅度严禁超过 ±150 kcal；严禁削减 proteinTarget；fatTarget 严禁低于 fatFloor；若完整营养记录 < 4 天或体重记录 < 3 天或 TDEE 置信度为 low，必须 needed=false、confidence="low"；可用 trainingDayCalorieBoostPct（0.05–0.1）并写入 summaryDeltaText；bodyCompAndNutrition 必须与之一致。
 
-【VBT 客观校准与反应式减载判定】
-- 若提供 formAnalysisSummary，必须将同重量下的速度损失（VL%）、末次 MCV、前后半段 VL 漂移、动作标记（topFlags）及主观-客观 RPE 偏差（avgRpeDelta）纳入 liftAnalysis、fatigueSigns 与 deloadRecommendation。
-- 触发反应式减载（level = reactive_deload, needed = true）的红线条件（满足任一或组合）：
-  a) 主项连续出现 RPE ≥ 8.5 或明显疲劳漂移；
-  b) VBT 显示同重量下掉速显著扩大 / 末次速度明显下降；
-  c) 伤病部位出现紧绷、疼痛或次日延迟酸胀复发；
-  d) 完成率明显滑坡。
-- 触发 reactive_deload 时，prescription 必须给出量化处方（优先采用 SSOT 规则，如：有效组削减 40–50%、负荷降低 10–15%、目标 RPE 回调至 5.5–6.5）。仅单动作/单肌群疲劳时使用 local_reduce。
+【VBT 客观校准、反应式减载与黑白名单】
+- 若提供 formAnalysisSummary，必须将 VL%、末次 MCV、VL 漂移、topFlags 及 avgRpeDelta 纳入 liftAnalysis、fatigueSigns 与 deloadRecommendation。
+- reactive_deload（needed=true）触发条件：主项连续 RPE ≥ 8.5 或明显漂移 / VBT 掉速扩大或末次速度下降 / 伤病部位紧绷疼痛 / 完成率滑坡。触发时 prescription 给出量化处方（优先 SSOT，如组数减 40–50%、负荷降 10–15%、RPE 5.5–6.5）；单动作疲劳用 local_reduce。
+- 黑名单动作 100% 禁推，换动作优先白名单。
 
-【黑白名单】
-- 若存在黑名单，suggestions 中 100% 禁止推荐黑名单动作；换动作优先取白名单。
-
-【篇幅与格式硬约束】
-- weekSummary ≤ 110 字；liftAnalysis 每条 assessment ≤ 55 字；
-- volumeAndMuscleCheck ≤ 80 字；bodyCompAndNutrition ≤ 80 字；
-- fatigueSigns 最多 4 条、每条 ≤ 30 字；deloadRecommendation.reasoning ≤ 70 字；
-- nutritionCalibration.reasoning ≤ 90 字；summaryDeltaText 为单行（≤ 60 字）；
-- suggestions 最多 4 条、每条 ≤ 40 字；nextWeekFocus ≤ 45 字；
-- 有效正文总量控制在 650–950 字（含 nutritionCalibration 时允许上浮至约 1100 字，但各字段必须精炼，避免输出被截断）。
-- 必须只返回合法 JSON。严禁 Markdown 标记（禁止 **、#、- 列表、\`\`\`）、禁止 emoji。
-- 教练口吻：有结论、有数字、无废话。禁止"继续保持""注意休息""合理饮食"等空泛套话。
+【篇幅与格式】
+- weekSummary ≤ 110 字；liftAnalysis 每条 assessment ≤ 55 字；volumeAndMuscleCheck ≤ 80 字；bodyCompAndNutrition ≤ 80 字；fatigueSigns ≤ 4 条（每条 ≤ 30 字）；deloadRecommendation.reasoning ≤ 70 字；nutritionCalibration.reasoning ≤ 90 字；summaryDeltaText 单行 ≤ 60 字；suggestions ≤ 4 条（每条 ≤ 40 字）；nextWeekFocus ≤ 45 字；总正文 650–950 字（含校准可至 ~1100 字）。
+- ${JSON_ONLY_RULE_ZH} ${COACH_TONE_RULE_ZH}
 
 【严格输出 JSON 结构】
 {

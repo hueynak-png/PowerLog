@@ -301,13 +301,6 @@ export const createAIHandler = <T = any>(config: AIHandlerConfig<T>) => {
             } else if (error instanceof SyntaxError) {
               errorCode = 'AI response invalid';
               message = 'Failed to parse structured AI response';
-            } else {
-              const rawMessage = error instanceof Error ? error.message : String(error);
-              const safeDetail = rawMessage
-                .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]')
-                .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-                .slice(0, 180);
-              if (safeDetail) message = `Upstream AI service error: ${safeDetail}`;
             }
 
             safeEnqueue(formatSse('error', { error: errorCode, message }));
@@ -353,16 +346,10 @@ export const createAIHandler = <T = any>(config: AIHandlerConfig<T>) => {
         return c.json({ error: 'AI response invalid', message: 'Failed to parse structured AI response' }, 502);
       }
 
-      const rawMessage = error instanceof Error ? error.message : String(error);
-      const safeDetail = rawMessage
-        .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]')
-        .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-        .slice(0, 180);
-
       return c.json(
         {
           error: 'AI request failed',
-          message: safeDetail ? `Upstream AI service error: ${safeDetail}` : 'Upstream AI service error',
+          message: 'Upstream AI service error',
         },
         502,
       );

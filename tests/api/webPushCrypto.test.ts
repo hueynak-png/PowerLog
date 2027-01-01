@@ -21,6 +21,10 @@ import type {
   WebPushNotificationPayload,
   WebPushSubscriptionRecord,
 } from '../../backend/src/lib/webPushCrypto';
+import {
+  generateUaSubscriptionKeys,
+  generateVapidKeyPair,
+} from './_helpers/vapidFactory';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -76,62 +80,7 @@ const hmacSha256 = async (
   return new Uint8Array(signature);
 };
 
-interface EcdhKeyPairMaterial {
-  privateKey: CryptoKey;
-  publicKeyRaw: Uint8Array;
-}
-
-const generateEcdhKeyPair = async (): Promise<EcdhKeyPairMaterial> => {
-  const keyPair = (await crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveBits'],
-  )) as CryptoKeyPair;
-
-  const publicKeyRaw = new Uint8Array(
-    await crypto.subtle.exportKey('raw', keyPair.publicKey),
-  );
-
-  return {
-    privateKey: keyPair.privateKey,
-    publicKeyRaw,
-  };
-};
-
-interface VapidKeyPairMaterial {
-  publicKey: string;
-  privateKey: string;
-  publicRaw: Uint8Array;
-  privateBytes: Uint8Array;
-  publicKeyObject: CryptoKey;
-}
-
-const generateVapidKeyPair = async (): Promise<VapidKeyPairMaterial> => {
-  const keyPair = (await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
-    ['sign', 'verify'],
-  )) as CryptoKeyPair;
-
-  const publicRaw = new Uint8Array(
-    await crypto.subtle.exportKey('raw', keyPair.publicKey),
-  );
-  const privateJwk = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
-
-  if (typeof privateJwk.d !== 'string') {
-    throw new Error('Generated EC private key is missing JWK d');
-  }
-
-  const privateBytes = base64UrlDecode(privateJwk.d);
-
-  return {
-    publicKey: base64UrlEncode(publicRaw),
-    privateKey: base64UrlEncode(privateBytes),
-    publicRaw,
-    privateBytes,
-    publicKeyObject: keyPair.publicKey,
-  };
-};
+const generateEcdhKeyPair = async () => generateUaSubscriptionKeys();
 
 const deriveEcdhSecret = async (
   privateKey: CryptoKey,
@@ -913,5 +862,38 @@ describe('sendWebPushNotification', () => {
 
     expect(result).toMatchObject({ ok: false, status: 302, gone: false });
     expect(result.error ?? '').toContain('redirect');
+  });
+
+  it('encrypts & decrypts near-limit (~3.85 KB) payloads with recordSize expansion and rejects >4 KB payloads', async () => {
+    const ua = await generateUaSubscriptionKeys();
+    const nearLimitText = 'A'.repeat(3750);
+
+    const encrypted = await encryptWebPushPayload(
+      nearLimitText,
+      ua.p256dh,
+      ua.auth,
+      { recordSize: 128 },
+    );
+
+    const parsed = parseEncryptedMessage(encrypted);
+    expect(parsed.recordSize).toBe(3750 + 1 + 16);
+    expect(encrypted.byteLength).toBe(86 + 3750 + 1 + 16);
+
+    const ecdhSecret = await deriveEcdhSecret(ua.privateKey, parsed.asPublic);
+    const keys = await deriveRfc8291Keys({
+      uaPublic: ua.publicKeyRaw,
+      asPublic: parsed.asPublic,
+      authSecret: base64UrlDecode(ua.auth),
+      salt: parsed.salt,
+      ecdhSecret,
+    });
+    const decrypted = await decryptAesGcm(parsed.ciphertext, keys.cek, keys.nonce);
+    expect(decrypted[decrypted.length - 1]).toBe(0x02);
+    expect(utf8Decode(decrypted.slice(0, -1))).toBe(nearLimitText);
+
+    // >4 KB payload is rejected cleanly before hitting Web Push limits
+    await expect(
+      encryptWebPushPayload('B'.repeat(4097), ua.p256dh, ua.auth),
+    ).rejects.toThrow('Web push payload too large');
   });
 });

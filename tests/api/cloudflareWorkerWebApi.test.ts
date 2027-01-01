@@ -1,16 +1,24 @@
 /** @jest-environment node */
 
-import fs from 'node:fs';
-import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { SqlJsStatic } from 'sql.js';
 
 import app, { type Env } from '../../backend/src/index';
-import { clearCloudflareAccessJwksCache } from '../../backend/src/lib/cloudflareAccess';
+import {
+  clearCloudflareAccessJwksCache,
+  verifyCloudflareAccessRequest,
+} from '../../backend/src/lib/cloudflareAccess';
 import { SESSION_COOKIE_NAME } from '../../backend/src/lib/webAuth';
-
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
+import {
+  createAccessJwtAuthority,
+  sha256Hex,
+} from './_helpers/jwtFactory';
+import {
+  createMemoryD1FromSqlJs,
+  createMemoryR2,
+  createMockAssets,
+  getTestSqlJs,
+} from './_helpers/memoryD1';
 
 const TEAM_DOMAIN = 'https://ironbase-team.cloudflareaccess.com';
 const AUD_TAG = 'test-aud-tag-1234567890abcdef';
@@ -19,207 +27,15 @@ const KEY_ID = 'cf-access-key-1';
 
 const encoder = new TextEncoder();
 
-const toBase64Url = (bytes: Uint8Array): string =>
-  Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
-const encodeJsonSegment = (value: unknown): string =>
-  toBase64Url(encoder.encode(JSON.stringify(value)));
-
-const sha256Hex = async (input: string | Uint8Array): Promise<string> => {
-  const bytes = typeof input === 'string' ? encoder.encode(input) : input;
-  const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
-};
-
 let sqlJs: SqlJsStatic;
-let migration0001Sql: string;
-let migration0003Sql: string;
-let rsaKeyPair: CryptoKeyPair;
+let jwtAuthority: Awaited<ReturnType<typeof createAccessJwtAuthority>>;
 let publicJwk: JsonWebKey & { kid: string };
 
-const createMemoryD1 = (): D1Database => {
-  const db = new sqlJs.Database();
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(migration0001Sql);
-  db.exec(migration0003Sql);
+const createMemoryD1 = (): D1Database =>
+  createMemoryD1FromSqlJs(sqlJs, ['0001_cloud_sync_v1.sql', '0003_multi_user_isolation.sql']);
 
-  const normalizeArgs = (args: unknown[]) =>
-    args.map((value) => (value === undefined ? null : value)) as (string | number | Uint8Array | null)[];
-
-  const makeStatement = (sql: string, boundArgs: unknown[] = []) => ({
-    bind(...args: unknown[]) {
-      return makeStatement(sql, args);
-    },
-    async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
-      const stmt = db.prepare(sql);
-      try {
-        stmt.bind(normalizeArgs(boundArgs));
-        if (!stmt.step()) return null;
-        const row = stmt.getAsObject() as Record<string, unknown>;
-        if (colName !== undefined) {
-          return (row[colName] as T) ?? null;
-        }
-        return row as T;
-      } finally {
-        stmt.free();
-      }
-    },
-    async all<T = Record<string, unknown>>() {
-      const stmt = db.prepare(sql);
-      const results: T[] = [];
-      try {
-        stmt.bind(normalizeArgs(boundArgs));
-        while (stmt.step()) {
-          results.push(stmt.getAsObject() as T);
-        }
-        return { results, success: true, meta: {} };
-      } finally {
-        stmt.free();
-      }
-    },
-    async run() {
-      db.run(sql, normalizeArgs(boundArgs));
-      return {
-        results: [],
-        success: true,
-        meta: {
-          changes: db.getRowsModified(),
-        },
-      };
-    },
-    async raw() {
-      const stmt = db.prepare(sql);
-      const rows: unknown[][] = [];
-      try {
-        stmt.bind(normalizeArgs(boundArgs));
-        while (stmt.step()) {
-          rows.push(stmt.get());
-        }
-        return rows;
-      } finally {
-        stmt.free();
-      }
-    },
-  });
-
-  return {
-    prepare(sql: string) {
-      return makeStatement(sql);
-    },
-    async batch(statements: D1PreparedStatement[]) {
-      db.exec('BEGIN;');
-      try {
-        const out = [];
-        for (const stmt of statements) {
-          out.push(await stmt.run());
-        }
-        db.exec('COMMIT;');
-        return out;
-      } catch (error) {
-        db.exec('ROLLBACK;');
-        throw error;
-      }
-    },
-    async exec(sql: string) {
-      db.exec(sql);
-      return { count: 1, duration: 0 };
-    },
-    async dump() {
-      return new ArrayBuffer(0);
-    },
-  } as unknown as D1Database;
-};
-
-const createMemoryR2 = () => {
-  const objects = new Map<string, Uint8Array>();
-
-  const bucket = {
-    async put(key: string, value: ReadableStream | ArrayBuffer | ArrayBufferView | string) {
-      let bytes: Uint8Array;
-      if (value instanceof Uint8Array) {
-        bytes = new Uint8Array(value);
-      } else if (ArrayBuffer.isView(value)) {
-        bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
-      } else if (value instanceof ArrayBuffer) {
-        bytes = new Uint8Array(value.slice(0));
-      } else if (typeof value === 'string') {
-        bytes = encoder.encode(value);
-      } else {
-        bytes = new Uint8Array(await new Response(value).arrayBuffer());
-      }
-      objects.set(key, bytes);
-      return { key, size: bytes.byteLength } as unknown as R2Object;
-    },
-    async get(key: string) {
-      const bytes = objects.get(key);
-      if (!bytes) return null;
-      return {
-        key,
-        size: bytes.byteLength,
-        body: new ReadableStream({
-          start(controller) {
-            controller.enqueue(bytes);
-            controller.close();
-          },
-        }),
-        async arrayBuffer() {
-          return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        },
-      } as unknown as R2ObjectBody;
-    },
-    async delete(key: string | string[]) {
-      if (Array.isArray(key)) {
-        for (const item of key) objects.delete(item);
-      } else {
-        objects.delete(key);
-      }
-    },
-  };
-
-  return { bucket: bucket as unknown as R2Bucket, objects };
-};
-
-const signAccessJwt = async (payloadOverrides: Record<string, unknown> = {}): Promise<string> => {
-  const now = Math.floor(Date.now() / 1000);
-  const headerB64 = encodeJsonSegment({ alg: 'RS256', typ: 'JWT', kid: KEY_ID });
-  const payloadB64 = encodeJsonSegment({
-    iss: TEAM_DOMAIN,
-    aud: [AUD_TAG],
-    email: ALLOWED_EMAIL,
-    iat: now - 10,
-    exp: now + 3600,
-    ...payloadOverrides,
-  });
-
-  const signature = await crypto.subtle.sign(
-    { name: 'RSASSA-PKCS1-v1_5' },
-    rsaKeyPair.privateKey,
-    encoder.encode(`${headerB64}.${payloadB64}`),
-  );
-
-  return `${headerB64}.${payloadB64}.${toBase64Url(new Uint8Array(signature))}`;
-};
-
-const createMockAssets = (): Fetcher => ({
-  async fetch(input: RequestInfo | URL): Promise<Response> {
-    const url = typeof input === 'string' ? new URL(input) : input instanceof URL ? input : new URL(input.url);
-    if (url.pathname === '/' || url.pathname === '/index.html') {
-      return new Response('<!doctype html><html><body>IronBase SPA</body></html>', {
-        status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      });
-    }
-    if (url.pathname === '/_expo/static/app.js') {
-      return new Response('console.log("app");', {
-        status: 200,
-        headers: { 'Content-Type': 'application/javascript' },
-      });
-    }
-    return new Response('Not found', { status: 404 });
-  },
-});
+const signAccessJwt = (payloadOverrides: Record<string, unknown> = {}): Promise<string> =>
+  jwtAuthority.signJwt(payloadOverrides);
 
 const baseEnv = (extra: Partial<Env> = {}): Env =>
   ({
@@ -264,23 +80,14 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
   const originalFetch = globalThis.fetch;
 
   beforeAll(async () => {
-    sqlJs = await initSqlJs();
-    const migrationsDir = path.resolve(__dirname, '../../backend/migrations');
-    migration0001Sql = fs.readFileSync(path.join(migrationsDir, '0001_cloud_sync_v1.sql'), 'utf8');
-    migration0003Sql = fs.readFileSync(path.join(migrationsDir, '0003_multi_user_isolation.sql'), 'utf8');
-
-    rsaKeyPair = await crypto.subtle.generateKey(
-      {
-        name: 'RSASSA-PKCS1-v1_5',
-        modulusLength: 2048,
-        publicExponent: new Uint8Array([1, 0, 1]),
-        hash: 'SHA-256',
-      },
-      true,
-      ['sign', 'verify'],
-    );
-    const exported = await crypto.subtle.exportKey('jwk', rsaKeyPair.publicKey);
-    publicJwk = { ...exported, kid: KEY_ID };
+    sqlJs = await getTestSqlJs();
+    jwtAuthority = await createAccessJwtAuthority({
+      teamDomain: TEAM_DOMAIN,
+      aud: AUD_TAG,
+      defaultEmail: ALLOWED_EMAIL,
+      kid: KEY_ID,
+    });
+    publicJwk = jwtAuthority.publicJwk;
   });
 
   beforeEach(() => {
@@ -1427,5 +1234,74 @@ describe('unified Cloudflare Worker with Cloudflare Access, Google AI Studio & S
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('handles concurrent uploadSnapshotForKey CAS races atomically without orphan manifests or R2 objects', async () => {
+    const db = createMemoryD1();
+    const { bucket, objects } = createMemoryR2();
+    const env = baseEnv({ SYNC_DB: db, SYNC_SNAPSHOTS: bucket });
+    const jwt = await signAccessJwt();
+
+    const baseBytes = encoder.encode('snap-base');
+    const baseSha = await sha256Hex(baseBytes);
+    const baseRes = await uploadSnapshotRequest(env, jwt, baseBytes, {
+      'X-PowerLog-Expected-Sha256': 'none',
+    });
+    expect(baseRes.status).toBe(201);
+
+    const raceA = encoder.encode('snap-race-a');
+    const raceB = encoder.encode('snap-race-b');
+    const [resA, resB] = await Promise.all([
+      uploadSnapshotRequest(env, jwt, raceA, { 'X-PowerLog-Expected-Sha256': baseSha }),
+      uploadSnapshotRequest(env, jwt, raceB, { 'X-PowerLog-Expected-Sha256': baseSha }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409]);
+
+    const manifestCount = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM snapshot_manifests')
+      .first<{ cnt: number }>();
+    expect(Number(manifestCount?.cnt)).toBe(2);
+    expect(objects.size).toBe(2);
+  });
+
+  it('caches JWKS within TTL and refreshes on rotated kid', async () => {
+    const env = baseEnv();
+    clearCloudflareAccessJwksCache();
+    let jwksFetchCount = 0;
+    let activeKeys = [jwtAuthority.publicJwk];
+
+    const fetchJwks = jest.fn(async () => {
+      jwksFetchCount += 1;
+      return activeKeys;
+    });
+
+    const tokenV1 = await signAccessJwt();
+    const req1 = new Request('https://ironbase.rackhex.com/api/auth/session', {
+      headers: { 'Cf-Access-Jwt-Assertion': tokenV1 },
+    });
+    const res1 = await verifyCloudflareAccessRequest(req1, env, { fetchJwks });
+    expect(res1).toEqual({ authenticated: true, email: ALLOWED_EMAIL });
+    expect(jwksFetchCount).toBe(1);
+
+    // Second request within TTL reuses cached JWKS (no additional fetch)
+    const req2 = new Request('https://ironbase.rackhex.com/api/auth/session', {
+      headers: { 'Cf-Access-Jwt-Assertion': tokenV1 },
+    });
+    const res2 = await verifyCloudflareAccessRequest(req2, env, { fetchJwks });
+    expect(res2).toEqual({ authenticated: true, email: ALLOWED_EMAIL });
+    expect(jwksFetchCount).toBe(1);
+
+    // Key rotation: unknown kid triggers force-refresh and succeeds with new key
+    const rotated = await jwtAuthority.rotateKey('cf-access-key-2');
+    activeKeys = [jwtAuthority.publicJwk, rotated.publicJwk];
+    const tokenV2 = await jwtAuthority.signJwt({}, rotated);
+    const req3 = new Request('https://ironbase.rackhex.com/api/auth/session', {
+      headers: { 'Cf-Access-Jwt-Assertion': tokenV2 },
+    });
+    const res3 = await verifyCloudflareAccessRequest(req3, env, { fetchJwks });
+    expect(res3).toEqual({ authenticated: true, email: ALLOWED_EMAIL });
+    expect(jwksFetchCount).toBe(2);
   });
 });

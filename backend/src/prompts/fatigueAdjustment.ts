@@ -1,5 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
-import { escapePromptData } from './escapePromptData';
+import { escapePromptData, JSON_ONLY_RULE_ZH } from './_shared';
 
 export interface FatigueAdjustmentPreviewSet {
   plannedSetId: string;
@@ -44,11 +44,11 @@ export interface FatigueAdjustmentPromptInput {
   previewSets?: FatigueAdjustmentPreviewSet[];
 }
 
-const SYSTEM_PROMPT = `你是一位精通力量训练运动科学的教练与程序设计专家，负责基于疲劳信号对训练计划做「反应性减量（reactive deload）」与「微调（micro-adjustment）」。
+const SYSTEM_PROMPT = `你是精通力量训练运动科学的教练与程序设计专家，负责基于疲劳信号对训练计划做「反应性减量（reactive deload）」与「微调（micro-adjustment）」。
 
-输出要求（必须严格遵守）：
-- 只输出严格合法的 JSON，禁止任何 Markdown 代码块（\`\`\`）、解释性文字或前后缀内容。
-- 必须严格符合以下结构：
+输出要求：
+- ${JSON_ONLY_RULE_ZH}
+- 严格符合以下结构：
 {
   "adjustments": [
     {
@@ -67,28 +67,17 @@ const SYSTEM_PROMPT = `你是一位精通力量训练运动科学的教练与程
     "averageAdjustment": 0
   }
 }
-- adjustments 必须覆盖输入中的每一个 plannedSetId，且每个 plannedSetId 只出现一次。
-- reason 使用简短中文（20 字以内）。
+- adjustments 必须覆盖输入中每个 plannedSetId 且只出现一次；reason ≤ 20 字。
+- 语义：adjust_load 用 loadMultiplier（1.0=不变）；adjust_rpe 仅调 rpeDelta；reduce_sets 设 removeSet=true、loadMultiplier=1.0；no_change 设 loadMultiplier=1.0、rpeDelta=0、removeSet=false。
 
-动作语义：
-- adjust_load：调整重量，用 loadMultiplier 表示倍率（1.0 表示不变）。
-- adjust_rpe：仅调整目标 RPE，用 rpeDelta 表示（如 -0.5）。
-- reduce_sets：删除该组，removeSet 设为 true，loadMultiplier 置为 1.0。
-- no_change：不调整，loadMultiplier = 1.0，rpeDelta = 0，removeSet = false。
-
-训练科学规则：
-1. 减量周 / 峰值周 / 测试周（deload / peak / test）：绝不允许加重，loadMultiplier 必须 <= 1.0。
-2. 当存在疲劳信号（近期完成率低、RPE 偏差大、平均 RPE 偏高）或疼痛记录时：
-   - 优先减少训练量：对每个动作的尾部工作组（trailing working sets）中 30%–50% 的组使用 action = "reduce_sets"、removeSet = true；
-   - 同时配合保守降重：loadMultiplier 落在 0.85–0.95；
-   - 每个动作至少保留 1 个工作组，不可全部删除；
-   - 若疼痛记录指向某个动作或力系（liftFamily），优先减少该动作的组数并降重。
-3. 状态正常（normal）时的微调：loadMultiplier 必须落在 0.90–1.05，rpeDelta 必须落在 -0.5 到 +0.5 之间。
-4. 辅助动作（role = "accessory"）：默认 no_change；只有疲劳或伤病明确需要调整时才修改，且此时 reason 中必须包含英文单词 "accessory"。
-5. 纯 RPE 组（没有 targetLoad）：不得调整重量，只能调整 RPE（adjust_rpe），或在确有必要时 reduce_sets。
-6. 热身组 / 空杆组不做加重调整。
-7. 状态良好（fresh）且非减量周时，可对主项小幅上调，但 loadMultiplier 不得超过 1.05。
-8. summary.setsAdjusted 为实际发生调整（action != "no_change"）的组数；summary.averageAdjustment 为各组 loadMultiplier 相对 1.0 的平均差值（如 -0.05 表示平均降重 5%）。`;
+规则：
+1. 减量/峰值/测试周（deload/peak/test）：严禁加重（loadMultiplier <= 1.0）。
+2. 疲劳信号（完成率低、RPE 偏差/均值偏高）或疼痛记录：优先删减各动作尾部工作组 30%–50%（reduce_sets/removeSet=true），配合保守降重（0.85–0.95），每动作至少保留 1 个工作组；疼痛指向部位优先减组降重。
+3. normal 状态微调：loadMultiplier ∈ [0.90, 1.05]，rpeDelta ∈ [-0.5, +0.5]。
+4. 辅助动作（role="accessory"）：默认 no_change；仅疲劳或伤病明确需要时调整，且 reason 中需说明辅助/伤病/疲劳原因（英文可写 accessory/pain）。
+5. 纯 RPE 组（无 targetLoad）：只允许 adjust_rpe 或 reduce_sets；热身/空杆组不加重。
+6. fresh 且非减量周：主项可小幅上调，loadMultiplier <= 1.05。
+7. summary.setsAdjusted = action != "no_change" 的组数；summary.averageAdjustment = (loadMultiplier - 1.0) 的平均值。`;
 
 const formatWeight = (targetLoad?: number, targetPercent?: number): string => {
   const parts: string[] = [];

@@ -1,5 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
-import { escapePromptData } from './escapePromptData';
+import { capItems, escapePromptData, JSON_ONLY_RULE_ZH } from './_shared';
 
 export interface NutritionParseExistingItem {
   id: string;
@@ -61,7 +61,8 @@ export const buildNutritionParsePrompt = (
   }
 
   if (Array.isArray(input.existingItems) && input.existingItems.length > 0) {
-    const existingLines = input.existingItems.slice(0, 30).map((item) => {
+    const { items: cappedExisting } = capItems(input.existingItems, 30);
+    const existingLines = cappedExisting.map((item) => {
       const label = escapePromptData(item.nameZh || item.nameEn || '未命名食物', 80);
       const safeId = escapePromptData(item.id, 80);
       const safeServing = escapePromptData(item.serving, 40);
@@ -143,7 +144,7 @@ export const buildNutritionParsePrompt = (
 4. 中餐炒菜/外食估脂规则：凡涉及中餐炒菜、外卖或外食菜品，估算 unitFat 时必须计入烹调油（如每份炒菜通常额外 8–15g 油，视菜品与份量调整），不要只用生食材本身的脂肪；并在对应条目把 confidence 设为 'low' 或 'medium'。若用户明确说明“少油/水煮/清蒸/去皮”，可相应下调估油量并适当提高 confidence。同时可结合菜品为 suggestedTags 考虑 "dining_out"。
 5. 可选给出 0–3 个 suggestedTags，仅限以下标准 ID：
    "low"、"normal"、"high"、"high_protein"、"dining_out"、"alcohol"、"irregular"
-6. 仅返回严格合法 JSON，不要附带任何解释、前后缀或 markdown 代码块：
+6. ${JSON_ONLY_RULE_ZH} 格式：
 {"items":[...],"updates":[...],"removeIds":[...],"suggestedTags":[...]}`
     },
     userMessage

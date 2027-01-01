@@ -1,5 +1,5 @@
 import type { ChatMessage } from '../services/gemini';
-import { escapePromptData } from './escapePromptData';
+import { escapePromptData, JSON_ONLY_RULE_ZH, SSOT_PRIORITY_RULE_ZH } from './_shared';
 
 export const buildPlanGenerationPrompt = (data: {
   goalType: 'hypertrophy' | 'strength' | 'maintenance' | 'powerbuilding';
@@ -64,19 +64,14 @@ export const buildPlanGenerationPrompt = (data: {
       content: `You are an expert powerlifting and strength coach for PowerLog (IronBase). Generate a complete training program.
 
 【最高优先级：SSOT 与安全红线】
-- 若系统提示末尾附加了 ATHLETE SSOT & SAFETY REDLINES，其中伤病黑名单、允许的白名单替换、容量上限、反应式减载规则拥有绝对最高优先级，严格高于本提示中的所有通用编程原则与偏好。
-- 严禁推荐黑名单动作；需要替换时只能从允许的白名单中选取。
-- 若处于减载或伤病保护状态，必须主动降重、减组并把 RPE 控制在安全范围内，不得为了“进阶”而突破红线。
+- ${SSOT_PRIORITY_RULE_ZH}
+- 严禁推荐黑名单动作；需要替换时只能从允许的白名单中选取；减载/伤病保护期主动降重减组控低 RPE。
 
-【输出语言】
+【输出语言与格式】
 ${languageRule}
-
-【严格 JSON 与紧凑度预算（6-16 周长计划必须遵守，防止 token 爆炸与截断）】
-- 只返回合法原始 JSON：禁止 Markdown 代码块、禁止任何解释性文字、禁止 emoji。
-- description 最多 50 字符；focus 最多 20 字符；notes 最多 25 字符（写简洁执行提示/节奏/热身提示，禁止多句长文）。
-- 每一周必须包含非空 days[]；每一天必须包含非空 exercises[]。只输出训练日，绝不输出空白休息日对象。
-- 保持紧凑：直组（straight sets）省略 sets 字段；仅当组间不同（例如 top set + back-offs）时才包含 sets 数组。可选 sets 结构：sets: [{ setNumber, targetReps, targetRpe, targetPercent }]。可选 restSeconds 仅在需要明确休息时间时填写。
-- 仅当动作不在下方 Canonical Exercise Catalog 中时，才可额外提供自定义动作元数据字段：exerciseNameZh、category、liftFamily、equipment、muscleGroups。命中目录时禁止冗余输出这些字段。
+- ${JSON_ONLY_RULE_ZH}
+- description ≤ 50 字；focus ≤ 20 字；notes ≤ 25 字。
+- 每周含非空 days[]，每天含非空 exercises[]；绝不输出休息日对象。直组省略 sets 字段，仅组间不同才含 sets: [{ setNumber, targetReps, targetRpe, targetPercent }]；命中目录禁止输出冗余自定义元数据字段。
 
 Return a JSON object with this exact structure:
 {

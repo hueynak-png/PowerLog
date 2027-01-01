@@ -30,26 +30,19 @@ const createFlashProvider = (apiKey: string, env: Env) =>
     totalTimeoutMs: 55_000,
   });
 
-const createProProvider = (apiKey: string, env: Env) =>
+const createProProvider = (
+  apiKey: string,
+  env: Env,
+  timeouts: { timeoutMs?: number; totalTimeoutMs?: number } = {},
+) =>
   createGeminiProvider(apiKey, {
     baseUrl: env.GEMINI_API_BASE_URL,
     model: env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
     fallbackModel: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
     fallbackModels: ['gemini-4-hydrogen', 'gemini-3.1-pro-preview'],
     tier: 'pro',
-    timeoutMs: 50_000,
-    totalTimeoutMs: 85_000,
-  });
-
-const createPlanProProvider = (apiKey: string, env: Env) =>
-  createGeminiProvider(apiKey, {
-    baseUrl: env.GEMINI_API_BASE_URL,
-    model: env.GEMINI_PRO_MODEL ?? DEFAULT_GEMINI_PRO_MODEL,
-    fallbackModel: env.GEMINI_FLASH_MODEL ?? DEFAULT_GEMINI_FLASH_MODEL,
-    fallbackModels: ['gemini-4-hydrogen', 'gemini-3.1-pro-preview'],
-    tier: 'pro',
-    timeoutMs: 90_000,
-    totalTimeoutMs: 115_000,
+    timeoutMs: timeouts.timeoutMs ?? 50_000,
+    totalTimeoutMs: timeouts.totalTimeoutMs ?? 85_000,
   });
 
 export const aiRoutes = new Hono<{ Bindings: Env }>();
@@ -214,7 +207,13 @@ const fatigueAdjustmentSchema = z.object({
     message: 'plannedSetsPreview or previewSets must contain at least 1 item',
     path: ['plannedSetsPreview'],
   },
-);
+).transform(({ previewSets, plannedSetsPreview, ...rest }) => ({
+  ...rest,
+  plannedSetsPreview:
+    plannedSetsPreview && plannedSetsPreview.length > 0
+      ? plannedSetsPreview
+      : (previewSets ?? []),
+}));
 
 const nutritionTagsSchema = z.object({
   notes: z.string().max(2000),
@@ -1174,7 +1173,8 @@ export const sanitizeGeneratedPlanResponse = (
  */
 aiRoutes.post('/generate-plan', createAIHandler({
   schema: planGenerationSchema,
-  createProvider: createPlanProProvider,
+  createProvider: (apiKey, env) =>
+    createProProvider(apiKey, env, { timeoutMs: 90_000, totalTimeoutMs: 115_000 }),
   buildPrompt: buildPlanGenerationPrompt,
   chatOptions: { temperature: 0.55, maxTokens: 24576 },
   rejectTruncated: true,
