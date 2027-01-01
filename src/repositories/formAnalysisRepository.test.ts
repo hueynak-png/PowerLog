@@ -29,7 +29,9 @@ import {
   deleteFormAnalysis,
   getFormAnalysesByDateRange,
   getFormAnalysesBySession,
+  getFormAnalysesForSession,
   getFormAnalysisBySetId,
+  getMatchedFormAnalysesForAnalytics,
   saveSetFormAnalysis,
   updateSetFormAnalysisAiFeedback,
 } from '@/src/repositories/formAnalysisRepository';
@@ -186,6 +188,9 @@ const toSaveInput = (record: SetFormAnalysisRecord): SaveFormAnalysisInput => ({
   flagSummary: record.flagSummary,
   reps: record.reps,
   aiFeedback: record.aiFeedback,
+  trackingMode: record.trackingMode,
+  avgConfidence: record.avgConfidence,
+  warnings: record.warnings,
 });
 
 describe('formAnalysisRepository migrations', () => {
@@ -198,7 +203,7 @@ describe('formAnalysisRepository migrations', () => {
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
     expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(22);
+    expect(CURRENT_SCHEMA_VERSION).toBe(23);
 
     const tableRow = await db.getFirstAsync<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'set_form_analyses'",
@@ -236,6 +241,9 @@ describe('formAnalysisRepository migrations', () => {
         'flag_summary_json',
         'reps_json',
         'ai_feedback_json',
+        'tracking_mode',
+        'avg_confidence',
+        'warnings_json',
       ]),
     );
   });
@@ -675,5 +683,87 @@ describe('formAnalysisRepository trend aggregation', () => {
     expect(byRangeDeadlift).toEqual(deadliftTrend);
     expect(byRangeSquat!.analyzedSets).toBe(3);
     expect(byRangeSquat!.totalReps).toBe(14);
+  });
+});
+
+describe('formAnalysisRepository v23 provenance & matched analytics queries', () => {
+  it('persists trackingMode, avgConfidence, warnings and exposes getFormAnalysesForSession & getMatchedFormAnalysesForAnalytics', async () => {
+    const db = await createFreshDatabase();
+
+    await db.runAsync(
+      `INSERT INTO exercises (id, name_en, name_zh, category, lift_family, role, muscle_groups, equipment, is_custom)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['ex-sq', 'Back Squat', '深蹲', 'barbell', 'squat', 'competition', '["quads"]', 'barbell', 0],
+    );
+    await db.runAsync(
+      `INSERT INTO workout_sessions (id, date, started_at, ai_summary_status)
+       VALUES (?, ?, ?, ?)`,
+      ['sess-v23', '2026-06-10', '2026-06-10T09:00:00.000Z', 'not_requested'],
+    );
+    await db.runAsync(
+      `INSERT INTO workout_exercises (id, workout_session_id, exercise_id, order_index)
+       VALUES (?, ?, ?, ?)`,
+      ['we-v23', 'sess-v23', 'ex-sq', 0],
+    );
+    await db.runAsync(
+      `INSERT INTO workout_sets (id, workout_exercise_id, set_number, actual_weight, actual_reps, actual_rpe, vbt_suggested_rpe, completed, is_warmup)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['set-v23-1', 'we-v23', 1, 140, 5, 7.5, 8.5, 1, 0],
+    );
+
+    const saved = await saveSetFormAnalysis(
+      db,
+      toSaveInput(
+        makeRecord({
+          workoutSetId: 'set-v23-1',
+          workoutSessionId: 'sess-v23',
+          exerciseId: 'ex-sq',
+          suggestedRpe: 8.5,
+          actualRpeAtSave: null,
+          trackingMode: 'barbell',
+          avgConfidence: 0.91,
+          warnings: ['slight_occlusion_rep_4'],
+        }),
+      ),
+    );
+
+    expect(saved.trackingMode).toBe('barbell');
+    expect(saved.avgConfidence).toBe(0.91);
+    expect(saved.warnings).toEqual(['slight_occlusion_rep_4']);
+
+    // Unmatched record (no athlete RPE) should not appear in matched analytics query.
+    await saveSetFormAnalysis(
+      db,
+      toSaveInput(
+        makeRecord({
+          workoutSetId: null,
+          workoutSessionId: 'sess-v23',
+          suggestedRpe: 8.0,
+          actualRpeAtSave: null,
+          trackingMode: 'pose',
+          avgConfidence: 0.8,
+          warnings: [],
+        }),
+      ),
+    );
+
+    const sessionRecords = await getFormAnalysesForSession(db, 'sess-v23');
+    expect(sessionRecords).toHaveLength(2);
+    expect(sessionRecords[0]).toMatchObject({
+      trackingMode: 'barbell',
+      avgConfidence: 0.91,
+      warnings: ['slight_occlusion_rep_4'],
+    });
+
+    const matched = await getMatchedFormAnalysesForAnalytics(db, 50);
+    expect(matched).toHaveLength(1);
+    expect(matched[0]).toMatchObject({
+      workoutSetId: 'set-v23-1',
+      suggestedRpe: 8.5,
+      actualRpeAtSave: 7.5, // hydrated from linked workout_sets.actual_rpe
+      trackingMode: 'barbell',
+      avgConfidence: 0.91,
+      warnings: ['slight_occlusion_rep_4'],
+    });
   });
 });

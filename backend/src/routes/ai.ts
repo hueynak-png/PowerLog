@@ -105,6 +105,9 @@ const dailyStrengthAnalysisSchema = z.object({
     actualRpeAtSave: z.number().nullable().optional(),
     depthPassRate: z.number().nullable().optional(),
     avgTorsoLeanDeg: z.number().nullable().optional(),
+    trackingMode: z.string().max(40).nullable().optional(),
+    avgConfidence: z.number().min(0).max(100).nullable().optional(),
+    warnings: z.array(z.string().max(120)).max(10).optional(),
     flagSummary: z.record(z.string().max(64), z.number()).refine(
       (obj) => Object.keys(obj).length <= 32,
       { message: 'flagSummary has too many entries' },
@@ -190,6 +193,27 @@ const fatigueAdjustmentSchema = z.object({
     avgRpe: z.number().optional(),
     painNotes: z.string().max(500).optional(),
   }).optional(),
+  liftTrends: z.array(z.object({
+    liftFamily: z.string().max(40),
+    currentE1rm: z.number().nonnegative().max(2000).optional(),
+    deltaPct: z.number().min(-100).max(500).optional(),
+    trend: z.enum(['up', 'flat', 'down', 'unknown']),
+  })).max(10).optional(),
+  muscleRecoverySummary: z.array(z.object({
+    muscleGroup: z.string().max(60),
+    readinessPct: z.number().min(0).max(100),
+    status: z.string().max(40),
+  })).max(20).optional(),
+  consecutiveFatigueWeeks: z.number().int().min(0).max(52).optional(),
+  deterministicOpsSummary: z.array(z.string().max(240)).max(30).optional(),
+  recentInterventionOutcomes: z.array(z.object({
+    appliedAt: z.string().max(40),
+    triggerType: z.string().max(60),
+    summary: z.string().max(240),
+    rpeDeviationBefore: z.number().nullable().optional(),
+    rpeDeviationAfter: z.number().nullable().optional(),
+    verdict: z.enum(['improved', 'unchanged', 'worsened', 'pending']).optional(),
+  })).max(10).optional(),
   plannedSetsPreview: z.array(fatigueAdjustmentPreviewSetSchema).max(120).optional(),
   previewSets: z.array(fatigueAdjustmentPreviewSetSchema).max(120).optional(),
   athleteContext: z.string().max(8000).optional(),
@@ -401,6 +425,25 @@ const weeklyReviewSchema = z.object({
   })).max(20).optional(),
   currentPhase: z.string().max(40).optional(),
   weekNumber: z.number().optional(),
+  unifiedWeeklyDecision: z.object({
+    primaryCause: z.enum([
+      'fatigue',
+      'fueling_deficit',
+      'recovery_mismatch',
+      'ready_to_progress',
+      'insufficient_data',
+    ]),
+    headline: z.string().max(240),
+    rationale: z.string().max(600),
+    nutritionAdherencePct: z.number().min(0).max(200).nullable().optional(),
+    avgMuscleReadinessPct: z.number().min(0).max(100).nullable().optional(),
+  }).optional(),
+  interventionOutcomes: z.array(z.object({
+    appliedAt: z.string().max(40),
+    triggerType: z.string().max(60),
+    summary: z.string().max(240),
+    verdict: z.enum(['improved', 'unchanged', 'worsened', 'pending']).optional(),
+  })).max(10).optional(),
   athleteContext: z.string().max(8000).optional(),
 });
 
@@ -901,6 +944,11 @@ const planGenerationSchema = z.object({
   currentBodyweight: z.number().positive().max(400).optional(),
   avoidExercises: z.array(z.string().max(120)).max(60).optional(),
   includeExercises: z.array(z.string().max(120)).max(60).optional(),
+  blacklistExercises: z.array(z.string().max(120)).max(30).optional(),
+  weeklyVolumeBounds: z.object({
+    min: z.number().int().min(1).max(200).optional(),
+    max: z.number().int().min(1).max(200).optional(),
+  }).optional(),
   athleteContext: z.string().max(8000).optional(),
   locale: z.enum(['zh-CN', 'en']).optional(),
 });
@@ -1159,11 +1207,74 @@ export const sanitizeGeneratedPlanResponse = (
   const typeRaw = typeof raw.type === 'string' ? raw.type.trim().toLowerCase() : '';
   const type = VALID_PROGRAM_TYPES.has(typeRaw) ? typeRaw : requestData.goalType;
 
+  // Deterministic Athlete Policy Preflight post-validation
+  const policyWarnings: string[] = [];
+  const blacklistRules = (requestData.blacklistExercises ?? [])
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const volumeBounds = requestData.weeklyVolumeBounds;
+
+  for (const wk of weeks) {
+    const wkNum = typeof wk.weekNumber === 'number' ? wk.weekNumber : 0;
+    const wkDays = Array.isArray(wk.days) ? (wk.days as Array<Record<string, unknown>>) : [];
+    let weeklyWorkingSets = 0;
+
+    for (const day of wkDays) {
+      const dayNum = typeof day.dayNumber === 'number' ? day.dayNumber : 0;
+      const dayExercises = Array.isArray(day.exercises)
+        ? (day.exercises as Array<Record<string, unknown>>)
+        : [];
+
+      for (const ex of dayExercises) {
+        const nameEn = typeof ex.exerciseNameEn === 'string' ? ex.exerciseNameEn : '';
+        const nameZh = typeof ex.exerciseNameZh === 'string' ? ex.exerciseNameZh : '';
+        const setsArr = Array.isArray(ex.sets) ? (ex.sets as NormalizedPlanSet[]) : null;
+        if (setsArr && setsArr.length > 0) {
+          weeklyWorkingSets += setsArr.filter(
+            (s) => !s.setLabel || !/warm[\s-]?up|热身/i.test(s.setLabel),
+          ).length;
+        } else if (typeof ex.targetSets === 'number' && Number.isFinite(ex.targetSets)) {
+          weeklyWorkingSets += ex.targetSets;
+        }
+
+        if (blacklistRules.length > 0) {
+          const nameEnLower = nameEn.toLowerCase();
+          const nameZhLower = nameZh.toLowerCase();
+          for (const rule of blacklistRules) {
+            const ruleLower = rule.toLowerCase();
+            if (
+              (nameEnLower && nameEnLower.includes(ruleLower)) ||
+              (nameZhLower && nameZhLower.includes(ruleLower))
+            ) {
+              policyWarnings.push(
+                `Blacklisted exercise "${nameEn || nameZh}" matched rule "${rule}" (Week ${wkNum}, Day ${dayNum})`,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    if (volumeBounds) {
+      if (volumeBounds.min != null && weeklyWorkingSets < volumeBounds.min) {
+        policyWarnings.push(
+          `Week ${wkNum} working sets (${weeklyWorkingSets}) below minimum bound (${volumeBounds.min})`,
+        );
+      }
+      if (volumeBounds.max != null && weeklyWorkingSets > volumeBounds.max) {
+        policyWarnings.push(
+          `Week ${wkNum} working sets (${weeklyWorkingSets}) exceed maximum bound (${volumeBounds.max})`,
+        );
+      }
+    }
+  }
+
   return {
     name: toTrimmedString(raw.name) || 'Training Plan',
     type,
     description: toTrimmedString(raw.description),
     weeks,
+    policyWarnings,
   };
 };
 

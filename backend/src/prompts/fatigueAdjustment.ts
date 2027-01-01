@@ -40,6 +40,28 @@ export interface FatigueAdjustmentPromptInput {
     avgRpe?: number;
     painNotes?: string;
   };
+  liftTrends?: Array<{
+    liftFamily: string;
+    currentE1rm?: number;
+    deltaPct?: number;
+    trend: 'up' | 'flat' | 'down' | 'unknown';
+  }>;
+  muscleRecoverySummary?: Array<{
+    muscleGroup: string;
+    readinessPct: number;
+    status: string;
+  }>;
+  consecutiveFatigueWeeks?: number;
+  deterministicOpsSummary?: string[];
+  recentInterventionOutcomes?: Array<{
+    appliedAt: string;
+    triggerType: string;
+    summary: string;
+    rpeDeviationBefore?: number | null;
+    rpeDeviationAfter?: number | null;
+    verdict?: 'improved' | 'unchanged' | 'worsened' | 'pending';
+  }>;
+  athleteContext?: string;
   plannedSetsPreview?: FatigueAdjustmentPreviewSet[];
   previewSets?: FatigueAdjustmentPreviewSet[];
 }
@@ -53,7 +75,7 @@ const SYSTEM_PROMPT = `你是精通力量训练运动科学的教练与程序设
   "adjustments": [
     {
       "plannedSetId": "string",
-      "action": "adjust_load | adjust_rpe | reduce_sets | no_change",
+      "action": "adjust_load | adjust_rpe | reduce_sets",
       "loadMultiplier": 0.95,
       "rpeDelta": -0.5,
       "removeSet": false,
@@ -67,17 +89,17 @@ const SYSTEM_PROMPT = `你是精通力量训练运动科学的教练与程序设
     "averageAdjustment": 0
   }
 }
-- adjustments 必须覆盖输入中每个 plannedSetId 且只出现一次；reason ≤ 20 字。
-- 语义：adjust_load 用 loadMultiplier（1.0=不变）；adjust_rpe 仅调 rpeDelta；reduce_sets 设 removeSet=true、loadMultiplier=1.0；no_change 设 loadMultiplier=1.0、rpeDelta=0、removeSet=false。
+- 仅输出你确实决定修改的 plannedSetId 补丁（每组最多出现一次）；无需修改的组严禁原样回显（不要输出 no_change 占位组，若无需任何调整可输出 adjustments: []）；reason ≤ 20 字。
+- 语义：adjust_load 用 loadMultiplier（1.0=不变）；adjust_rpe 仅调 rpeDelta；reduce_sets 设 removeSet=true、loadMultiplier=1.0。
 
 规则：
 1. 减量/峰值/测试周（deload/peak/test）：严禁加重（loadMultiplier <= 1.0）。
-2. 疲劳信号（完成率低、RPE 偏差/均值偏高）或疼痛记录：优先删减各动作尾部工作组 30%–50%（reduce_sets/removeSet=true），配合保守降重（0.85–0.95），每动作至少保留 1 个工作组；疼痛指向部位优先减组降重。
+2. 疲劳信号（完成率低、RPE 偏差/均值偏高、连续疲劳周数偏多）或疼痛记录：优先删减各动作尾部工作组 30%–50%（reduce_sets/removeSet=true），配合保守降重（0.85–0.95），每动作至少保留 1 个工作组；疼痛指向部位优先减组降重。
 3. normal 状态微调：loadMultiplier ∈ [0.90, 1.05]，rpeDelta ∈ [-0.5, +0.5]。
-4. 辅助动作（role="accessory"）：默认 no_change；仅疲劳或伤病明确需要时调整，且 reason 中需说明辅助/伤病/疲劳原因（英文可写 accessory/pain）。
+4. 辅助动作（role="accessory"）：默认保持不变（无需输出）；仅疲劳、肌群恢复偏低或伤病明确需要时才输出调整，且 reason 中需说明辅助/伤病/疲劳原因（英文可写 accessory/pain）。
 5. 纯 RPE 组（无 targetLoad）：只允许 adjust_rpe 或 reduce_sets；热身/空杆组不加重。
-6. fresh 且非减量周：主项可小幅上调，loadMultiplier <= 1.05。
-7. summary.setsAdjusted = action != "no_change" 的组数；summary.averageAdjustment = (loadMultiplier - 1.0) 的平均值。`;
+6. fresh 且非减量周：主项可小幅上调，loadMultiplier <= 1.05；参考历史干预追踪结果避免重复过激或无效调参。
+7. summary.setsAdjusted = 实际输出修改的组数；summary.averageAdjustment = (loadMultiplier - 1.0) 的平均值（无修改时为 0）。`;
 
 const formatWeight = (targetLoad?: number, targetPercent?: number): string => {
   const parts: string[] = [];
@@ -142,27 +164,78 @@ export const buildFatigueAdjustmentPrompt = (
   }
 
   const signals = input.fatigueSignals;
-  if (signals) {
+  if (signals || input.consecutiveFatigueWeeks != null) {
     const lines: string[] = [];
-    if (signals.recentCompletionRate != null) {
+    if (signals?.recentCompletionRate != null) {
       lines.push(`近期完成率: ${signals.recentCompletionRate}`);
     }
-    if (signals.recentRpeDeviation != null) {
+    if (signals?.recentRpeDeviation != null) {
       const dev = signals.recentRpeDeviation;
       lines.push(`近期RPE偏差: ${dev > 0 ? '+' : ''}${dev}`);
     }
-    if (signals.lastDeloadWeeksAgo != null) {
+    if (signals?.lastDeloadWeeksAgo != null) {
       lines.push(`距上次减量周数: ${signals.lastDeloadWeeksAgo}`);
     }
-    if (signals.avgRpe != null) {
+    if (signals?.avgRpe != null) {
       lines.push(`平均RPE: ${signals.avgRpe}`);
     }
-    if (signals.painNotes) {
+    if (input.consecutiveFatigueWeeks != null) {
+      lines.push(`连续高疲劳周数: ${input.consecutiveFatigueWeeks}`);
+    }
+    if (signals?.painNotes) {
       lines.push(`疼痛/不适记录: ${escapePromptData(signals.painNotes, 500)}`);
     }
     if (lines.length > 0) {
       sections.push(`[疲劳信号]\n${lines.join('\n')}`);
     }
+  }
+
+  if (input.liftTrends && input.liftTrends.length > 0) {
+    const trendLines = input.liftTrends.slice(0, 10).map((t) => {
+      const parts = [escapePromptData(t.liftFamily, 40), `趋势=${t.trend}`];
+      if (t.currentE1rm != null) parts.push(`e1RM=${t.currentE1rm}kg`);
+      if (t.deltaPct != null) parts.push(`变化=${t.deltaPct > 0 ? '+' : ''}${t.deltaPct}%`);
+      return `- ${parts.join(' | ')}`;
+    });
+    sections.push(`[主项力量趋势 (e1RM)]\n${trendLines.join('\n')}`);
+  }
+
+  if (input.muscleRecoverySummary && input.muscleRecoverySummary.length > 0) {
+    const recoveryLines = input.muscleRecoverySummary.slice(0, 20).map((m) =>
+      `- ${escapePromptData(m.muscleGroup, 60)}: ${Math.round(m.readinessPct)}% (${escapePromptData(m.status, 40)})`,
+    );
+    sections.push(`[肌群恢复度]\n${recoveryLines.join('\n')}`);
+  }
+
+  if (input.deterministicOpsSummary && input.deterministicOpsSummary.length > 0) {
+    const opLines = input.deterministicOpsSummary
+      .slice(0, 30)
+      .map((line) => `- ${escapePromptData(line, 240)}`);
+    sections.push(`[本地确定性规则基线方案]\n${opLines.join('\n')}`);
+  }
+
+  if (input.recentInterventionOutcomes && input.recentInterventionOutcomes.length > 0) {
+    const outcomeLines = input.recentInterventionOutcomes.slice(0, 10).map((item) => {
+      const parts = [
+        escapePromptData(item.appliedAt, 40),
+        escapePromptData(item.triggerType, 60),
+        escapePromptData(item.summary, 240),
+      ];
+      if (item.rpeDeviationBefore != null || item.rpeDeviationAfter != null) {
+        parts.push(
+          `RPE偏差 ${item.rpeDeviationBefore ?? '?'} -> ${item.rpeDeviationAfter ?? '?'}`,
+        );
+      }
+      if (item.verdict) {
+        parts.push(`效果=${item.verdict}`);
+      }
+      return `- ${parts.join(' | ')}`;
+    });
+    sections.push(`[近期调参干预效果追踪]\n${outcomeLines.join('\n')}`);
+  }
+
+  if (input.athleteContext) {
+    sections.push(`[运动员长期画像]\n${escapePromptData(input.athleteContext, 8000)}`);
   }
 
   const sets =
@@ -175,7 +248,7 @@ export const buildFatigueAdjustmentPrompt = (
   sections.push(`[待调整组] (共 ${sets.length} 组)\n${setLines.join('\n')}`);
 
   sections.push(
-    '请为上述每个 plannedSetId 输出对应 adjustment，并给出 summary。只输出 JSON，不要任何多余文字。',
+    '请仅针对需要修改的 plannedSetId 输出 adjustment 补丁（无需修改的组不要回显），并给出 summary。只输出 JSON，不要任何多余文字。',
   );
 
   return [

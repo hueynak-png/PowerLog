@@ -8,7 +8,16 @@ jest.mock('@/src/repositories', () => ({
 
 import type { PowerLogDatabase } from '@/src/db/types';
 import * as repositories from '@/src/repositories';
-import { saveImportedPlan, verifyImportedPlan, type ImportedPlanData } from './importedPlanService';
+import {
+  OWNER_PERSONAL_ATHLETE_COACH_PROFILE,
+} from './athleteCoachContextService';
+import {
+  evaluateImportedPlanPolicy,
+  saveImportedPlan,
+  saveImportedPlanWithPreflight,
+  verifyImportedPlan,
+  type ImportedPlanData,
+} from './importedPlanService';
 import { encodeImportedExerciseNotes, encodeImportedSetNotes } from './importedPlanMetadata';
 
 const plan: ImportedPlanData = {
@@ -74,5 +83,64 @@ describe('saveImportedPlan', () => {
     mocked.getPlannedSets.mockResolvedValue([{ id: 'set-1', setNumber: 1, targetReps: 3, notes: encodeImportedSetNotes(180, 'Set note') }, { id: 'set-2', setNumber: 2, targetReps: 3 }] as never);
 
     await expect(verifyImportedPlan(db, 'program-1', plan)).rejects.toThrow('计划未完整保存');
+  });
+
+  it('runs athlete policy preflight and blocks blacklisted plans only when strictAthletePolicy is enabled', async () => {
+    jest.clearAllMocks();
+    mocked.getAllExercises.mockResolvedValue([]);
+    mocked.insertCustomExercise.mockResolvedValue({
+      id: 'ex-deadlift',
+      nameEn: 'Conventional Deadlift',
+    } as never);
+    mocked.createProgram.mockResolvedValue({ id: 'program-2', name: 'Bad', type: 'strength', goal: 'strength', source: 'imported_text', durationWeeks: 1, includesDeload: false, createdAt: 'now' });
+    mocked.createProgramWeek.mockResolvedValue({ id: 'w1' } as never);
+    mocked.createProgramDay.mockResolvedValue({ id: 'd1' } as never);
+    mocked.createPlannedExercise.mockResolvedValue({ id: 'pe1' } as never);
+    mocked.createPlannedSets.mockResolvedValue([]);
+
+    const riskyPlan: ImportedPlanData = {
+      name: 'Risky Plan',
+      type: 'strength',
+      weeks: [
+        {
+          weekNumber: 1,
+          phase: 'accumulation',
+          days: [
+            {
+              dayNumber: 1,
+              title: 'Pull',
+              exercises: [
+                {
+                  exerciseNameEn: 'Conventional Deadlift',
+                  role: 'competition',
+                  targetSets: 3,
+                  targetReps: 5,
+                  sets: [{ setNumber: 1, targetReps: 5 }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const preview = await evaluateImportedPlanPolicy(db, riskyPlan, {
+      profile: { ...OWNER_PERSONAL_ATHLETE_COACH_PROFILE, enabled: true },
+    });
+    expect(preview.passed).toBe(false);
+    expect(preview.blacklistedMatches[0].exerciseNameEn).toBe('Conventional Deadlift');
+
+    await expect(
+      saveImportedPlan(db, riskyPlan, {
+        strictAthletePolicy: true,
+        policyOptions: { profile: { ...OWNER_PERSONAL_ATHLETE_COACH_PROFILE, enabled: true } },
+      }),
+    ).rejects.toThrow(/Conventional Deadlift|传统/);
+
+    const nonStrict = await saveImportedPlanWithPreflight(db, riskyPlan, {
+      policyOptions: { profile: { ...OWNER_PERSONAL_ATHLETE_COACH_PROFILE, enabled: true } },
+    });
+    expect(nonStrict.program.id).toBe('program-2');
+    expect(nonStrict.policyReport.passed).toBe(false);
   });
 });

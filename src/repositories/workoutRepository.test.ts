@@ -3,9 +3,15 @@ import type { Database as SqlJsDatabase, SqlJsStatic } from 'sql.js';
 import { createTables } from '@/src/db/schema';
 import type { PowerLogDatabase } from '@/src/db/types';
 import {
+  addWorkoutSet,
+  clearSessionAiSummary,
   getRecentExerciseHistory,
   getWorkoutExercises,
+  getWorkoutSession,
+  getWorkoutSets,
   updateWorkoutExerciseOrder,
+  updateWorkoutSession,
+  updateWorkoutSet,
 } from '@/src/repositories/workoutRepository';
 
 // sql.js ships an asm.js build without dedicated type declarations.
@@ -195,5 +201,62 @@ describe('updateWorkoutExerciseOrder', () => {
 
     expect(exercises.map((exercise) => exercise.id)).toEqual(['id3', 'id1', 'id2']);
     expect(exercises.map((exercise) => exercise.orderIndex)).toEqual([0, 1, 2]);
+  });
+});
+
+describe('vbtSuggestedRpe and clearSessionAiSummary (Schema v23)', () => {
+  it('persists and updates vbtSuggestedRpe independently from athlete actualRpe', async () => {
+    const db = await createTestDatabase();
+
+    await insertExercise(db, 'squat', 'Back Squat', '深蹲');
+    await insertSession(db, 'session-vbt', '2026-04-01', '2026-04-01T09:00:00');
+    await db.runAsync(
+      `INSERT INTO workout_exercises (id, workout_session_id, exercise_id, order_index)
+       VALUES (?, ?, ?, ?)`,
+      ['we-vbt', 'session-vbt', 'squat', 0],
+    );
+
+    const added = await addWorkoutSet(db, {
+      workoutExerciseId: 'we-vbt',
+      setNumber: 1,
+      actualWeight: 140,
+      actualReps: 5,
+      actualRpe: 7.5,
+      vbtSuggestedRpe: 8.5,
+      completed: true,
+      isWarmup: false,
+    });
+
+    let sets = await getWorkoutSets(db, 'we-vbt');
+    expect(sets[0]).toMatchObject({
+      id: added.id,
+      actualRpe: 7.5,
+      vbtSuggestedRpe: 8.5,
+    });
+
+    await updateWorkoutSet(db, added.id, { vbtSuggestedRpe: 9.0 });
+    sets = await getWorkoutSets(db, 'we-vbt');
+    expect(sets[0]?.actualRpe).toBe(7.5);
+    expect(sets[0]?.vbtSuggestedRpe).toBe(9.0);
+  });
+
+  it('clears stale session AI summary and resets status to not_requested', async () => {
+    const db = await createTestDatabase();
+
+    await insertSession(db, 'session-ai-stale', '2026-04-02', '2026-04-02T10:00:00');
+    await updateWorkoutSession(db, 'session-ai-stale', {
+      aiSummaryStatus: 'generated',
+      aiSummaryJson: JSON.stringify({ headline: 'Old summary before VBT link' }),
+    });
+
+    let session = await getWorkoutSession(db, 'session-ai-stale');
+    expect(session?.aiSummaryStatus).toBe('generated');
+    expect(session?.aiSummaryJson).toContain('Old summary');
+
+    await clearSessionAiSummary(db, 'session-ai-stale');
+
+    session = await getWorkoutSession(db, 'session-ai-stale');
+    expect(session?.aiSummaryStatus).toBe('not_requested');
+    expect(session?.aiSummaryJson).toBeUndefined();
   });
 });

@@ -26,6 +26,7 @@ import {
 } from '@/src/repositories/programRepository';
 import { flushAutoSync } from '@/src/services/autoSyncService';
 
+import { buildInterventionBaselineMetrics } from './interventionLedger';
 import { addDaysLocal } from './signalCollector';
 import type {
   ApplyPlanAdjustmentResult,
@@ -388,6 +389,8 @@ export const applyPlanAdjustmentProposal = async (
       await syncPlannedExerciseSummaryFromSets(db, exerciseId);
     }
 
+    const baselineMetrics = buildInterventionBaselineMetrics(proposal, opsToApply, now);
+
     return addPlanAdjustmentHistory(db, {
       programId: proposal.programId,
       cycleId: proposal.cycleId,
@@ -397,6 +400,7 @@ export const applyPlanAdjustmentProposal = async (
       summaryText: proposal.summaryZh || proposal.summaryEn,
       reasonCodesJson: JSON.stringify(proposal.reasonCodes),
       operationsJson: JSON.stringify(opsToApply),
+      baselineMetricsJson: JSON.stringify(baselineMetrics),
     });
   });
 

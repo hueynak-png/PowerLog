@@ -1,10 +1,12 @@
 import {
   isAIConfigured,
+  requestFatigueAdjustment,
   requestNutritionParse,
   requestPlanGeneration,
   requestPlanParse,
   requestWeeklyReview,
 } from './aiService';
+import * as athleteCoachContextService from './athleteCoachContextService';
 
 describe('AI service', () => {
   afterEach(() => {
@@ -155,5 +157,76 @@ describe('AI service', () => {
     );
     expect(progressUpdates).toEqual([{ chars: 15, model: 'gemini-helium' }]);
     expect(result.data.weekSummary).toBe('Solid week');
+  });
+
+  it('enriches generate-plan with blacklistExercises and forwards closed-loop fatigue-adjustment context', async () => {
+    jest.spyOn(athleteCoachContextService, 'getAthleteCoachProfile').mockReturnValue({
+      enabled: true,
+      phaseAndGoal: '10-16 sets per week',
+      injuryStatus: '',
+      blacklistExercises: 'Behind Neck Press, Smith Squat',
+      whitelistExercises: 'High Bar Squat',
+      rpeDeloadRules: '',
+    });
+
+    const fetchMock = jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { name: 'Plan', type: 'strength', description: '', weeks: [], policyWarnings: [] },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              adjustments: [],
+              summary: { overallReadiness: 'normal', mainReason: 'ok', setsAdjusted: 0, averageAdjustment: 0 },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    await requestPlanGeneration({
+      goalType: 'strength',
+      trainingDaysPerWeek: 3,
+      maxSessionDuration: 60,
+      durationWeeks: 4,
+      includesDeload: false,
+    });
+
+    const planReqBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body ?? '{}'));
+    expect(planReqBody.blacklistExercises).toEqual(['Behind Neck Press', 'Smith Squat']);
+    expect(planReqBody.avoidExercises).toEqual(['Behind Neck Press', 'Smith Squat']);
+
+    await requestFatigueAdjustment({
+      programId: 'prog-1',
+      strategy: 'targeted_load',
+      adjustmentWindow: { startDate: '2027-01-01', endDate: '2027-01-07', startWeek: 2, weeksToAdjust: 1 },
+      userMaxes: { squat: 180 },
+      consecutiveFatigueWeeks: 2,
+      liftTrends: [{ liftFamily: 'squat', currentE1rm: 185, deltaPct: 2.8, trend: 'up' }],
+      plannedSetsPreview: [
+        {
+          plannedSetId: 'ps-1',
+          weekNumber: 2,
+          dayNumber: 1,
+          scheduledDate: '2027-01-02',
+          exerciseName: 'Squat',
+          liftFamily: 'squat',
+          role: 'competition',
+          setLabel: 'working',
+        },
+      ],
+    });
+
+    const fatigueReqBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body ?? '{}'));
+    expect(fatigueReqBody.consecutiveFatigueWeeks).toBe(2);
+    expect(fatigueReqBody.liftTrends[0].liftFamily).toBe('squat');
   });
 });

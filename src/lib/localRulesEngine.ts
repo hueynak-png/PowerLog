@@ -6,6 +6,7 @@ import i18n from '@/src/i18n';
 export interface RuleEngineContext {
   currentPhase?: CyclePhase;
   hasPain?: boolean;
+  muscleReadinessPct?: number | null;
 }
 
 type RpeDataSet = WorkoutSet & {
@@ -18,6 +19,7 @@ const RPE_UNDERSHOOT_THRESHOLD = 1;
 const RPE_UNDERSHOOT_SINGLE_SET_THRESHOLD = 1.5;
 const RPE_UNDERSHOOT_AVERAGE_THRESHOLD = 1.5;
 const MAIN_LIFT_COMPLETION_THRESHOLD = 0.8;
+const LOW_MUSCLE_READINESS_THRESHOLD_PCT = 50;
 const BACKOFF_OR_DELOAD_PATTERN = /back-?off|deload|退阶|减载/;
 
 const hasRpeData = (set: WorkoutSet): set is RpeDataSet =>
@@ -196,6 +198,15 @@ export function checkMissedReps(sets: WorkoutSet[], exercise?: Exercise): RuleSu
   return null;
 }
 
+/**
+ * Generates strictly non-contradictory coaching suggestions for an exercise.
+ *
+ * Resolves ONE primary load-direction tier per exercise:
+ *   pain_alert > stop_adding (missed >= 2 reps / consecutive overshoot)
+ *   > reduce_weight (missed 1 rep / RPE overshoot) > increase_weight (gated by readiness & phase)
+ *
+ * Never emits both `increase_weight` and `reduce_weight`/`stop_adding` for the same exercise.
+ */
 export function generateSuggestions(
   sets: WorkoutSet[],
   exercise?: Exercise,
@@ -205,8 +216,18 @@ export function generateSuggestions(
   const english = isEnglishLocale();
   const exerciseName = getExerciseLabel(exercise) || 'Exercise';
 
+  const readinessPct =
+    typeof context?.muscleReadinessPct === 'number' && Number.isFinite(context.muscleReadinessPct)
+      ? Math.max(0, Math.min(100, Math.round(context.muscleReadinessPct)))
+      : null;
+  const lowMuscleReadiness =
+    readinessPct !== null && readinessPct < LOW_MUSCLE_READINESS_THRESHOLD_PCT;
+
+  // Tier 1: Pain / joint discomfort (highest safety priority)
+  let primaryLoadDirective: RuleSuggestion | null = null;
+
   if (context?.hasPain) {
-    suggestions.push({
+    primaryLoadDirective = {
       type: 'pain_alert',
       severity: 'alert',
       suggestedAdjustmentPercent: -10,
@@ -217,14 +238,15 @@ export function generateSuggestions(
             'Pain or joint discomfort is flagged. Stop adding load, reduce weight/sets, or switch to a pain-free alternative.',
         }),
       ),
-    });
+    };
   }
 
-  // RPE overshoot: at most one suggestion per exercise (consecutive overshoot alert takes precedence).
+  // Evaluate overshoot & missed-rep candidates
+  const missedReps = checkMissedReps(sets, exercise);
   const consecutiveOvershoot = checkConsecutiveOvershoot(sets, exercise);
-  if (consecutiveOvershoot) {
-    suggestions.push(consecutiveOvershoot);
-  } else {
+
+  let rpeReduceSuggestion: RuleSuggestion | null = null;
+  if (!consecutiveOvershoot) {
     const overshotSets = sets.filter((set): set is RpeDataSet => {
       if (!set.completed || set.isWarmup || !hasRpeData(set)) {
         return false;
@@ -236,10 +258,7 @@ export function generateSuggestions(
     if (overshotSets.length === 1) {
       const worstSet = overshotSets[0];
       if (worstSet) {
-        const overshoot = checkRpeOvershoot(worstSet, exercise);
-        if (overshoot) {
-          suggestions.push(overshoot);
-        }
+        rpeReduceSuggestion = checkRpeOvershoot(worstSet, exercise);
       }
     } else if (overshotSets.length > 1) {
       const deviations = overshotSets.map((set) => getRpeDeviation(set.plannedRpe, set.actualRpe));
@@ -247,7 +266,7 @@ export function generateSuggestions(
       const avgDeviation = deviations.reduce((sum, value) => sum + value, 0) / deviations.length;
       const count = overshotSets.length;
 
-      suggestions.push({
+      rpeReduceSuggestion = {
         type: 'reduce_weight',
         severity: 'warning',
         suggestedAdjustmentPercent: maxDeviation >= 1.5 ? -5 : -3.5,
@@ -262,12 +281,31 @@ export function generateSuggestions(
               : `${count} 组平均超出计划 RPE ${avgDeviation.toFixed(1)}，建议减重 2.5-5%。`,
           }),
         ),
-      });
+      };
     }
   }
 
-  // RPE undershoot: aggregate per exercise, never spam per set.
+  // Tier 2: Stop adding load (missed >= 2 reps OR consecutive RPE overshoot)
+  if (!primaryLoadDirective) {
+    if (missedReps?.type === 'stop_adding') {
+      primaryLoadDirective = missedReps;
+    } else if (consecutiveOvershoot) {
+      primaryLoadDirective = consecutiveOvershoot;
+    }
+  }
+
+  // Tier 3: Reduce load (missed 1 rep OR RPE overshoot)
+  if (!primaryLoadDirective) {
+    if (missedReps?.type === 'reduce_weight') {
+      primaryLoadDirective = missedReps;
+    } else if (rpeReduceSuggestion) {
+      primaryLoadDirective = rpeReduceSuggestion;
+    }
+  }
+
+  // Tier 4: Increase load (only when NO pain, NO stop, NO reduce, NOT deload, and main lift)
   const skipUndershoot =
+    primaryLoadDirective !== null ||
     context?.currentPhase === 'deload' ||
     context?.hasPain ||
     (exercise !== undefined && !isMainLift(exercise));
@@ -303,32 +341,46 @@ export function generateSuggestions(
       }
 
       if (shouldSuggestIncrease) {
-        const deviationText = avgDeviation.toFixed(1);
-        suggestions.push({
-          type: 'increase_weight',
-          severity: 'info',
-          suggestedAdjustmentPercent: 2.5,
-          message: withExercisePrefix(
-            exercise,
-            i18n.t('guidance.undershotRpeSummary', {
-              exercise: exerciseName,
-              count: lightCount,
-              deviation: deviationText,
-              defaultValue: english
-                ? `Overall RPE is ${deviationText} below plan (${lightCount} light ${lightCount === 1 ? 'set' : 'sets'}). Consider a small weight increase next time.`
-                : `整体低于计划 RPE ${deviationText}（${lightCount} 组偏轻），下次可考虑小幅加重。`,
-            }),
-          ),
-        });
+        if (lowMuscleReadiness) {
+          primaryLoadDirective = {
+            type: 'stop_adding',
+            severity: 'info',
+            suggestedAdjustmentPercent: 0,
+            message: withExercisePrefix(
+              exercise,
+              english
+                ? `Target muscle readiness is low (${readinessPct}%). Hold current weight instead of increasing load and prioritize recovery.`
+                : `目标肌群恢复度仅 ${readinessPct}%，暂不加重，保持当前重量并优先恢复。`,
+            ),
+          };
+        } else {
+          const deviationText = avgDeviation.toFixed(1);
+          primaryLoadDirective = {
+            type: 'increase_weight',
+            severity: 'info',
+            suggestedAdjustmentPercent: 2.5,
+            message: withExercisePrefix(
+              exercise,
+              i18n.t('guidance.undershotRpeSummary', {
+                exercise: exerciseName,
+                count: lightCount,
+                deviation: deviationText,
+                defaultValue: english
+                  ? `Overall RPE is ${deviationText} below plan (${lightCount} light ${lightCount === 1 ? 'set' : 'sets'}). Consider a small weight increase next time.`
+                  : `整体低于计划 RPE ${deviationText}（${lightCount} 组偏轻），下次可考虑小幅加重。`,
+              }),
+            ),
+          };
+        }
       }
     }
   }
 
-  const missedReps = checkMissedReps(sets, exercise);
-  if (missedReps) {
-    suggestions.push(missedReps);
+  if (primaryLoadDirective) {
+    suggestions.push(primaryLoadDirective);
   }
 
+  // Orthogonal completion-rate check (does not contradict load direction)
   if (exercise) {
     const mainLiftCompletion = checkMainLiftCompletion(sets, exercise);
     if (mainLiftCompletion) {

@@ -10,7 +10,7 @@ import type { MuscleRecoveryEntry, MuscleSetLogEntry } from '@/src/lib/muscleRec
 
 export type AdjustmentLiftFamily = 'squat' | 'bench' | 'deadlift' | 'accessory';
 export type BigThreeLift = 'squat' | 'bench' | 'deadlift';
-export type ReadinessLevel = 'green' | 'yellow' | 'red' | 'fresh';
+export type ReadinessLevel = 'green' | 'yellow' | 'red' | 'fresh' | 'unknown';
 export type NextWeekCalibrationMode = 'targeted_load' | 'volume_trim' | 'early_deload';
 
 export interface LiftFamilySignal {
@@ -57,6 +57,7 @@ export interface PlanAdjustmentSignals {
   currentPhase: CyclePhase;
   referenceDate: string;
   analyzedSessionCount: number;
+  hasSufficientData?: boolean;
   recentCompletionRate: number;
   overallAvgRpe: number | null;
   overallAvgRpeDeviation: number | null;
@@ -66,6 +67,7 @@ export interface PlanAdjustmentSignals {
   hasAnyPain: boolean;
   painNotes: string[];
   byLiftFamily: Record<AdjustmentLiftFamily, LiftFamilySignal>;
+  byAccessoryExerciseId?: Record<string, LiftFamilySignal>;
   macroByLift: Record<BigThreeLift, LiftFamilySignal>;
   muscleRecoveryByDate: Record<string, ProjectedMuscleFatigue>;
   macroRecommendations: MacroTmRecommendation[];
@@ -250,6 +252,7 @@ export interface CompletedSessionMetaInput {
 
 export interface CompletedSessionSetInput {
   sessionId: string;
+  exerciseId?: string | null;
   date: string;
   startedAt: string;
   weekNumber?: number | null;

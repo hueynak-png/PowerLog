@@ -10,6 +10,7 @@ import { formatLocalDate } from '@/src/lib/date';
 import { roundToPlateIncrement, STANDARD_BARBELL_INCREMENT } from '@/src/lib/e1rm';
 import { normalizeMajorMuscleGroup } from '@/src/lib/muscleRecovery';
 import type { FuturePlannedSetWithContext } from '@/src/repositories/programRepository';
+import type { FatigueAdjustmentRequest } from '@/src/services/aiTypes';
 import { isAIConfigured, requestFatigueAdjustment } from '@/src/services/aiService';
 import {
   sanitizeAndApplyAdjustments,
@@ -18,6 +19,7 @@ import {
 import { normalizePercent } from '@/src/services/programInstantiation/normalizePercent';
 import { getCurrentTrainingMaxes } from '@/src/services/programInstantiation/trainingMaxes';
 
+import { getRecentInterventionOutcomes } from './interventionLedger';
 import {
   addDaysLocal,
   analyzeFatigueSignals,
@@ -27,6 +29,7 @@ import type {
   AdjustmentLiftFamily,
   BigThreeLift,
   InsertDeloadWeekOperation,
+  LiftFamilySignal,
   NextWeekCalibrationMode,
   PlanAdjustmentOperation,
   PlanAdjustmentOptions,
@@ -166,6 +169,20 @@ interface EvaluatedLiftRule {
   reasonEn: string;
 }
 
+const createEmptyAccessorySignal = (): LiftFamilySignal => ({
+  liftFamily: 'accessory',
+  completedSetCount: 0,
+  avgRpe: null,
+  avgRpeDeviation: null,
+  missedRepSetCount: 0,
+  hasPain: false,
+  painNotes: [],
+  sessionCount: 0,
+  latestTopE1rm: null,
+  baselineE1rm: null,
+  e1rmTrendPct: null,
+});
+
 const evaluateMicrocycleRuleForExercise = (
   signals: PlanAdjustmentSignals,
   sampleItem: FuturePlannedSetWithContext,
@@ -173,7 +190,13 @@ const evaluateMicrocycleRuleForExercise = (
   allowMildNextWeekOvershoot: boolean,
 ): EvaluatedLiftRule => {
   const liftFamily = normalizeAdjustmentLiftFamily(sampleItem.liftFamily);
-  const familySignal = signals.byLiftFamily[liftFamily];
+  const familySignal =
+    liftFamily === 'accessory' &&
+    signals.byAccessoryExerciseId &&
+    Object.keys(signals.byAccessoryExerciseId).length > 0
+      ? (signals.byAccessoryExerciseId[sampleItem.exerciseId] ??
+        createEmptyAccessorySignal())
+      : signals.byLiftFamily[liftFamily];
   const isTaper = isTaperOrDeloadPhase(sampleItem.weekPhase);
 
   let factor = 1.0;
@@ -485,7 +508,10 @@ export const buildIntraWeekProposal = (
 
   const updateCount = operations.filter((op) => op.kind === 'update_set').length;
   const removeCount = operations.filter((op) => op.kind === 'remove_set').length;
-  const shouldPrompt = operations.length > 0 && signals.readinessLevel !== 'green';
+  const shouldPrompt =
+    operations.length > 0 &&
+    signals.readinessLevel !== 'green' &&
+    signals.readinessLevel !== 'unknown';
 
   const summaryZh =
     operations.length === 0
@@ -721,7 +747,10 @@ export const buildNextWeekProposal = (
 
   const updateCount = operations.filter((op) => op.kind === 'update_set').length;
   const removeCount = operations.filter((op) => op.kind === 'remove_set').length;
-  const shouldPrompt = operations.length > 0 && signals.readinessLevel !== 'green';
+  const shouldPrompt =
+    operations.length > 0 &&
+    signals.readinessLevel !== 'green' &&
+    signals.readinessLevel !== 'unknown';
 
   const modeTitleZh: Record<NextWeekCalibrationMode, string> = {
     targeted_load: `第 ${targetWeekNumber} 周定向负荷校准`,
@@ -1098,7 +1127,10 @@ export const enhanceProposalWithAi = async (
   }
 
   try {
-    const trainingMaxes = await getCurrentTrainingMaxes(db);
+    const [trainingMaxes, recentOutcomes] = await Promise.all([
+      getCurrentTrainingMaxes(db),
+      getRecentInterventionOutcomes(db, proposal.programId, 5),
+    ]);
     const dates = futureSets
       .map((s) => s.scheduledDate)
       .filter((d) => d.length > 0)
@@ -1107,7 +1139,56 @@ export const enhanceProposalWithAi = async (
     const endDate = dates[dates.length - 1] ?? startDate;
     const startWeek = futureSets[0]?.weekNumber ?? proposal.signals.currentWeek;
 
-    const aiResponse = await requestFatigueAdjustment({
+    const liftTrends = BIG_THREE_LIFTS.map((lift) => {
+      const sig = proposal.signals.byLiftFamily[lift];
+      const deltaPct = sig?.e1rmTrendPct ?? undefined;
+      const trend: 'up' | 'flat' | 'down' | 'unknown' =
+        typeof deltaPct === 'number'
+          ? deltaPct >= 2
+            ? 'up'
+            : deltaPct <= -2
+              ? 'down'
+              : 'flat'
+          : 'unknown';
+      return {
+        liftFamily: lift,
+        currentE1rm: sig?.latestTopE1rm ?? undefined,
+        deltaPct,
+        trend,
+      };
+    });
+
+    const recoveryDates = Object.keys(proposal.signals.muscleRecoveryByDate).sort();
+    const nearestProjection =
+      proposal.signals.muscleRecoveryByDate[startDate] ??
+      (recoveryDates.length > 0
+        ? proposal.signals.muscleRecoveryByDate[recoveryDates[0]]
+        : undefined);
+    const muscleRecoverySummary = nearestProjection
+      ? [...nearestProjection.entries]
+          .sort((a, b) => a.recoveryPct - b.recoveryPct)
+          .slice(0, 20)
+          .map((entry) => ({
+            muscleGroup: entry.muscleGroup,
+            readinessPct: entry.recoveryPct,
+            status: entry.status,
+          }))
+      : undefined;
+
+    const deterministicOpsSummary = proposal.operations.slice(0, 30).map((op) => {
+      if (op.kind === 'update_set') {
+        return `W${op.weekNumber}D${op.dayNumber} ${op.exerciseNameEn} Set ${op.setNumber}: ${op.before.targetLoad ?? 'RPE'} -> ${op.after.targetLoad ?? op.after.targetRpe ?? 'same'} (${op.reasonEn})`;
+      }
+      if (op.kind === 'remove_set') {
+        return `W${op.weekNumber}D${op.dayNumber} ${op.exerciseNameEn} Set ${op.setNumber}: remove (${op.reasonEn})`;
+      }
+      if (op.kind === 'update_week_phase') {
+        return `Week ${op.weekNumber}: phase ${op.beforePhase} -> ${op.afterPhase}`;
+      }
+      return op.reasonEn;
+    });
+
+    const enrichedPayload: FatigueAdjustmentRequest = {
       programId: proposal.programId,
       strategy: proposal.mode,
       adjustmentWindow: {
@@ -1131,6 +1212,24 @@ export const enhanceProposalWithAi = async (
             ? proposal.signals.painNotes.join('; ')
             : undefined,
       },
+      liftTrends,
+      ...(muscleRecoverySummary && muscleRecoverySummary.length > 0
+        ? { muscleRecoverySummary }
+        : {}),
+      consecutiveFatigueWeeks: proposal.signals.consecutiveHighFatigueWeeks,
+      ...(deterministicOpsSummary.length > 0 ? { deterministicOpsSummary } : {}),
+      ...(recentOutcomes.length > 0
+        ? {
+            recentInterventionOutcomes: recentOutcomes.map((item) => ({
+              appliedAt: item.appliedAt,
+              triggerType: item.triggerType,
+              summary: item.summary,
+              rpeDeviationBefore: item.rpeDeviationBefore,
+              rpeDeviationAfter: item.rpeDeviationAfter,
+              verdict: item.verdict,
+            })),
+          }
+        : {}),
       plannedSetsPreview: futureSets.map((item) => ({
         plannedSetId: item.set.id,
         weekNumber: item.weekNumber,
@@ -1147,7 +1246,9 @@ export const enhanceProposalWithAi = async (
         targetRpe: item.set.targetRpe,
         targetPercent: item.set.targetPercent,
       })),
-    });
+    };
+
+    const aiResponse = await requestFatigueAdjustment(enrichedPayload);
 
     const contextBySetId = new Map<string, SetAdjustmentContext>();
     const setItemById = new Map<string, FuturePlannedSetWithContext>();
@@ -1335,7 +1436,9 @@ export const enhanceProposalWithAi = async (
       mode: 'ai_enhanced',
       operations: mergedOps,
       shouldPrompt:
-        mergedOps.length > 0 && (proposal.readinessLevel !== 'green' || aiSetOps.length > 0),
+        mergedOps.length > 0 &&
+        ((proposal.readinessLevel !== 'green' && proposal.readinessLevel !== 'unknown') ||
+          aiSetOps.length > 0),
       usedAi: true,
       aiNoteZh: mainReason || '已结合 AI 疲劳分析并经本地安全护栏校验',
       aiNoteEn: mainReason || 'Enhanced with AI fatigue reasoning and sanitized by safety rules',

@@ -83,7 +83,7 @@ describe('runMigrations PRAGMA gate and v22 migration', () => {
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
     expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(22);
+    expect(CURRENT_SCHEMA_VERSION).toBe(23);
   });
 
   it('migrates legacy localStorage athlete-coach SSOT profile into SQLite during v21 -> v22 upgrade', async () => {
@@ -143,7 +143,91 @@ describe('runMigrations PRAGMA gate and v22 migration', () => {
     const versionRow = await db.getFirstAsync<{ version: number }>(
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
-    expect(versionRow?.version).toBe(22);
+    expect(versionRow?.version).toBe(23);
+  });
+
+  it('upgrades a v22 database to v23 adding VBT provenance and intervention ledger columns with zero subsequent PRAGMAs', async () => {
+    const { db, queries } = await createSqlJsTestDb();
+
+    // Simulate a legacy v22 database lacking all v23 columns.
+    await db.execAsync(`
+      CREATE TABLE schema_version (version INTEGER NOT NULL);
+      INSERT INTO schema_version (version) VALUES (22);
+      CREATE TABLE workout_sets (
+        id TEXT PRIMARY KEY,
+        workout_exercise_id TEXT NOT NULL,
+        set_number INTEGER NOT NULL,
+        completed INTEGER NOT NULL DEFAULT 0,
+        is_warmup INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE set_form_analyses (
+        id TEXT PRIMARY KEY NOT NULL,
+        workout_set_id TEXT,
+        workout_session_id TEXT,
+        exercise_id TEXT,
+        exercise_name_en TEXT NOT NULL DEFAULT '',
+        exercise_name_zh TEXT NOT NULL DEFAULT '',
+        lift_family TEXT NOT NULL DEFAULT 'generic',
+        analyzed_at TEXT NOT NULL,
+        analyzed_date TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'video',
+        rep_count INTEGER NOT NULL DEFAULT 0,
+        calibrated INTEGER NOT NULL DEFAULT 0,
+        suggested_rpe REAL,
+        flag_summary_json TEXT NOT NULL DEFAULT '{}',
+        reps_json TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE TABLE plan_adjustment_history (
+        id TEXT PRIMARY KEY NOT NULL,
+        program_id TEXT NOT NULL,
+        cycle_id TEXT,
+        scope TEXT NOT NULL,
+        trigger_source TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'targeted_load',
+        status TEXT NOT NULL DEFAULT 'applied',
+        summary_text TEXT NOT NULL,
+        reason_codes_json TEXT NOT NULL DEFAULT '[]',
+        operations_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        rolled_back_at TEXT
+      );
+      INSERT INTO workout_sets (id, workout_exercise_id, set_number, completed, is_warmup)
+      VALUES ('ws-v22', 'we-1', 1, 1, 0);
+    `);
+
+    await runMigrations(db);
+
+    const workoutSetCols = new Set(
+      (await db.getAllAsync<{ name: string }>('PRAGMA table_info(workout_sets)')).map((c) => c.name),
+    );
+    expect(workoutSetCols.has('vbt_suggested_rpe')).toBe(true);
+
+    const formCols = new Set(
+      (await db.getAllAsync<{ name: string }>('PRAGMA table_info(set_form_analyses)')).map((c) => c.name),
+    );
+    expect(formCols.has('tracking_mode')).toBe(true);
+    expect(formCols.has('avg_confidence')).toBe(true);
+    expect(formCols.has('warnings_json')).toBe(true);
+    expect(formCols.has('suggested_rpe')).toBe(true);
+
+    const adjustmentCols = new Set(
+      (await db.getAllAsync<{ name: string }>('PRAGMA table_info(plan_adjustment_history)')).map((c) => c.name),
+    );
+    expect(adjustmentCols.has('baseline_metrics_json')).toBe(true);
+    expect(adjustmentCols.has('outcome_metrics_json')).toBe(true);
+    expect(adjustmentCols.has('outcome_evaluated_at')).toBe(true);
+
+    // Existing rows are preserved.
+    const preserved = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM workout_sets WHERE id = ?',
+      ['ws-v22'],
+    );
+    expect(preserved?.id).toBe('ws-v22');
+
+    // Subsequent boot at v23 runs 0 PRAGMA table_info checks.
+    queries.length = 0;
+    await runMigrations(db);
+    expect(queries.filter((sql) => sql.startsWith('PRAGMA table_info('))).toEqual([]);
   });
 
   it('still adds missing columns when upgrading from an older schema version (< CURRENT_SCHEMA_VERSION)', async () => {

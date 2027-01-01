@@ -74,6 +74,9 @@ export interface DailyStrengthAnalysisData {
     depthPassRate?: number | null;
     avgTorsoLeanDeg?: number | null;
     flagSummary?: Record<string, number>;
+    trackingMode?: string | null;
+    avgConfidence?: number | null;
+    warnings?: string[];
   }>;
   recentNutrition?: {
     todayDayType?: string;
@@ -158,12 +161,32 @@ export const formatFormAnalysesSection = (
         parts.push(`前倾角${formatNumber(item.avgTorsoLeanDeg)}°`);
       }
 
+      if (item.trackingMode && item.trackingMode.trim().length > 0) {
+        parts.push(`模式 ${escapePromptData(item.trackingMode.trim(), 40)}`);
+      }
+
+      if (typeof item.avgConfidence === 'number' && Number.isFinite(item.avgConfidence)) {
+        const pct = item.avgConfidence <= 1 ? Math.round(item.avgConfidence * 100) : Math.round(item.avgConfidence);
+        parts.push(`置信度 ${pct}%`);
+      }
+
       if (item.flagSummary) {
         const flags = Object.entries(item.flagSummary)
           .filter(([, count]) => typeof count === 'number' && Number.isFinite(count) && count > 0)
           .map(([key, count]) => `${key}×${count}`);
         if (flags.length > 0) {
           parts.push(`flags ${flags.join(', ')}`);
+        }
+      }
+
+      if (Array.isArray(item.warnings) && item.warnings.length > 0) {
+        const warningText = item.warnings
+          .slice(0, 3)
+          .map((w) => escapePromptData(w, 80))
+          .filter(Boolean)
+          .join('; ');
+        if (warningText) {
+          parts.push(`提示 ${warningText}`);
         }
       }
 

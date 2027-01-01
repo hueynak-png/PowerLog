@@ -34,6 +34,9 @@ interface SetFormAnalysisRow {
   flag_summary_json: string | null;
   reps_json: string | null;
   ai_feedback_json: string | null;
+  tracking_mode?: string | null;
+  avg_confidence?: number | null;
+  warnings_json?: string | null;
 }
 
 export type SaveSetFormAnalysisInput = Omit<
@@ -68,6 +71,9 @@ const WRITE_COLUMNS = [
   'flag_summary_json',
   'reps_json',
   'ai_feedback_json',
+  'tracking_mode',
+  'avg_confidence',
+  'warnings_json',
 ] as const;
 
 const INSERT_SQL = `INSERT INTO set_form_analyses (id, ${WRITE_COLUMNS.join(', ')})
@@ -122,6 +128,14 @@ const parseAiFeedback = (raw: string | null | undefined): FormAiFeedback | null 
   return parsed as FormAiFeedback;
 };
 
+const parseWarnings = (raw: string | null | undefined): string[] => {
+  const parsed = safeParseJson(raw);
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  return parsed.filter((item): item is string => typeof item === 'string');
+};
+
 const toSetFormAnalysisRecord = (row: SetFormAnalysisRow): SetFormAnalysisRecord => ({
   id: row.id,
   workoutSetId: row.workout_set_id,
@@ -147,6 +161,11 @@ const toSetFormAnalysisRecord = (row: SetFormAnalysisRow): SetFormAnalysisRecord
   flagSummary: parseFlagSummary(row.flag_summary_json),
   reps: parseReps(row.reps_json),
   aiFeedback: parseAiFeedback(row.ai_feedback_json),
+  trackingMode: row.tracking_mode ?? null,
+  avgConfidence: typeof row.avg_confidence === 'number' && Number.isFinite(row.avg_confidence)
+    ? row.avg_confidence
+    : null,
+  warnings: parseWarnings(row.warnings_json),
 });
 
 const buildWriteParams = (record: SetFormAnalysisRecord): Array<string | number | null> => [
@@ -173,6 +192,11 @@ const buildWriteParams = (record: SetFormAnalysisRecord): Array<string | number 
   JSON.stringify(record.flagSummary ?? {}),
   JSON.stringify(record.reps ?? []),
   record.aiFeedback ? JSON.stringify(record.aiFeedback) : null,
+  record.trackingMode ?? null,
+  typeof record.avgConfidence === 'number' && Number.isFinite(record.avgConfidence)
+    ? record.avgConfidence
+    : null,
+  JSON.stringify(record.warnings ?? []),
 ];
 
 export const saveSetFormAnalysis = async (
@@ -191,6 +215,12 @@ export const saveSetFormAnalysis = async (
     id: existingRow?.id ?? generateId(),
     analyzedAt: input.analyzedAt ?? new Date().toISOString(),
     analyzedDate: input.analyzedDate ?? formatLocalDate(new Date()),
+    trackingMode: input.trackingMode ?? null,
+    avgConfidence:
+      typeof input.avgConfidence === 'number' && Number.isFinite(input.avgConfidence)
+        ? input.avgConfidence
+        : null,
+    warnings: Array.isArray(input.warnings) ? input.warnings : [],
   };
 
   const params = buildWriteParams(saved);
@@ -239,6 +269,47 @@ export const getFormAnalysesBySession = async (
   );
 
   return rows.map(toSetFormAnalysisRecord);
+};
+
+export const getFormAnalysesForSession = getFormAnalysesBySession;
+
+interface MatchedFormAnalysisRow extends SetFormAnalysisRow {
+  linked_actual_rpe?: number | null;
+  linked_vbt_suggested_rpe?: number | null;
+}
+
+/**
+ * Returns recent VBT form analyses paired with an independent athlete RPE
+ * (either from the linked `workout_sets.actual_rpe` or `actual_rpe_at_save`)
+ * for Personal RPE Calibration analytics.
+ */
+export const getMatchedFormAnalysesForAnalytics = async (
+  db: PowerLogDatabase,
+  limit = 50,
+): Promise<SetFormAnalysisRecord[]> => {
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const rows = await db.getAllAsync<MatchedFormAnalysisRow>(
+    `SELECT
+       sfa.*,
+       ws.actual_rpe AS linked_actual_rpe,
+       ws.vbt_suggested_rpe AS linked_vbt_suggested_rpe
+     FROM set_form_analyses sfa
+     LEFT JOIN workout_sets ws ON ws.id = sfa.workout_set_id
+     WHERE (sfa.suggested_rpe IS NOT NULL OR ws.vbt_suggested_rpe IS NOT NULL)
+       AND (ws.actual_rpe IS NOT NULL OR sfa.actual_rpe_at_save IS NOT NULL)
+     ORDER BY sfa.analyzed_at DESC
+     LIMIT ?`,
+    [safeLimit],
+  );
+
+  return rows.map((row) => {
+    const record = toSetFormAnalysisRecord(row);
+    return {
+      ...record,
+      suggestedRpe: record.suggestedRpe ?? row.linked_vbt_suggested_rpe ?? null,
+      actualRpeAtSave: row.linked_actual_rpe ?? record.actualRpeAtSave ?? null,
+    };
+  });
 };
 
 export const getFormAnalysesByDateRange = async (

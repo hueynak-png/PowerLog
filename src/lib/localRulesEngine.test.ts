@@ -370,4 +370,59 @@ describe('generateSuggestions', () => {
     expect(increaseWeight).toHaveLength(1);
     expectMessageIncludesExercise(increaseWeight[0], exercise);
   });
+
+  it('never emits contradictory increase_weight and reduce_weight/stop_adding for the same exercise', () => {
+    const exercise = buildExercise('competition');
+    // Set 1 overshot RPE strongly (+1.5), Sets 2-3 felt light (-1.5)
+    const mixedSets = [
+      buildSet({ id: '1', setNumber: 1, plannedRpe: 8, actualRpe: 9.5 }),
+      buildSet({ id: '2', setNumber: 2, plannedRpe: 8, actualRpe: 6.5 }),
+      buildSet({ id: '3', setNumber: 3, plannedRpe: 8, actualRpe: 6.5 }),
+    ];
+
+    const suggestions = generateSuggestions(mixedSets, exercise);
+    const loadTypes = suggestions
+      .map((s) => s.type)
+      .filter((t) => ['pain_alert', 'stop_adding', 'reduce_weight', 'increase_weight'].includes(t));
+
+    expect(loadTypes).toEqual(['reduce_weight']);
+    expect(suggestions.some((s) => s.type === 'increase_weight')).toBe(false);
+  });
+
+  it('collapses missed reps and RPE overshoot into a single highest-severity load directive', () => {
+    const exercise = buildExercise('competition');
+    const sets = [
+      buildSet({ id: '1', setNumber: 1, plannedReps: 5, actualReps: 3, plannedRpe: 8, actualRpe: 9.5 }),
+      buildSet({ id: '2', setNumber: 2, plannedReps: 5, actualReps: 4, plannedRpe: 8, actualRpe: 9.0 }),
+    ];
+
+    const suggestions = generateSuggestions(sets, exercise);
+    const loadDirectives = suggestions.filter((s) =>
+      ['pain_alert', 'stop_adding', 'reduce_weight', 'increase_weight'].includes(s.type),
+    );
+
+    expect(loadDirectives).toHaveLength(1);
+    expect(loadDirectives[0]).toMatchObject({ type: 'stop_adding', severity: 'alert' });
+  });
+
+  it('suppresses increase_weight and prefers conservative guidance when muscleReadinessPct < 50', () => {
+    const exercise = buildExercise('competition');
+    const lightSets = [
+      buildSet({ id: '1', setNumber: 1, plannedRpe: 8, actualRpe: 6.5 }),
+      buildSet({ id: '2', setNumber: 2, plannedRpe: 8, actualRpe: 6.5 }),
+    ];
+
+    const lowReadiness = generateSuggestions(lightSets, exercise, { muscleReadinessPct: 42 });
+    expect(lowReadiness.some((s) => s.type === 'increase_weight')).toBe(false);
+    expect(lowReadiness).toHaveLength(1);
+    expect(lowReadiness[0]).toMatchObject({
+      type: 'stop_adding',
+      severity: 'info',
+      suggestedAdjustmentPercent: 0,
+    });
+    expect(lowReadiness[0]?.message).toContain('42%');
+
+    const healthyReadiness = generateSuggestions(lightSets, exercise, { muscleReadinessPct: 78 });
+    expect(healthyReadiness.some((s) => s.type === 'increase_weight')).toBe(true);
+  });
 });

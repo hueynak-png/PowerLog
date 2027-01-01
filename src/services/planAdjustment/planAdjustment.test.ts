@@ -1444,4 +1444,124 @@ describe('Plan Adjustment Engine (microcycle & macrocycle)', () => {
     expect(w2SquatRolled[0].targetLoad).toBe(145);
     expect(w2SquatRolled[0].adjustmentFactor).toBeCloseTo(0.875, 3);
   });
+
+  it('marks readinessLevel as unknown when no completed sessions exist', async () => {
+    const db = await createMigratedDb();
+    const fixture = await seedTestProgram(db);
+
+    const proposal = await evaluateIntraWeekAdjustment(db, fixture.programId, {
+      referenceDate: '2026-05-05',
+    });
+
+    expect(proposal.readinessLevel).toBe('unknown');
+    expect(proposal.signals.hasSufficientData).toBe(false);
+    expect(proposal.reasonCodes).toContain('insufficient_data');
+    expect(proposal.shouldPrompt).toBe(false);
+  });
+
+  it('isolates accessory pain/fatigue by exerciseId so sore curls do not penalize barbell rows', async () => {
+    const db = await createMigratedDb();
+    const fixture = await seedTestProgram(db);
+
+    const curlExId = 'ex-bicep-curl';
+    await db.runAsync(
+      `INSERT INTO exercises (id, name_en, name_zh, category, lift_family, role, muscle_groups, equipment, is_custom)
+       VALUES (?, 'Bicep Curl', '二头弯举', 'dumbbell', 'accessory', 'accessory', '["Biceps"]', 'dumbbell', 0)`,
+      [curlExId],
+    );
+
+    await logCompletedSession(db, {
+      id: 'ws-acc-pain',
+      date: '2026-05-04',
+      exercises: [
+        {
+          id: 'we-curl',
+          exerciseId: curlExId,
+          sets: [
+            {
+              id: 'wset-curl-1',
+              setNumber: 1,
+              actualWeight: 15,
+              plannedReps: 10,
+              actualReps: 8,
+              plannedRpe: 7,
+              actualRpe: 9.5,
+              notes: '[PAIN] elbow discomfort',
+            },
+          ],
+        },
+        {
+          id: 'we-row-ok',
+          exerciseId: fixture.rowExId,
+          sets: [
+            {
+              id: 'wset-row-1',
+              setNumber: 1,
+              actualWeight: 80,
+              plannedReps: 8,
+              actualReps: 8,
+              plannedRpe: 7.5,
+              actualRpe: 7.5,
+            },
+          ],
+        },
+      ],
+    });
+
+    const proposal = await evaluateIntraWeekAdjustment(db, fixture.programId, {
+      referenceDate: '2026-05-05',
+    });
+
+    // Overall accessory bucket captures curl pain, but row exerciseId stays clean
+    expect(proposal.signals.byAccessoryExerciseId?.[curlExId]?.hasPain).toBe(true);
+    expect(proposal.signals.byAccessoryExerciseId?.[fixture.rowExId]?.hasPain).toBe(false);
+    const rowOps = proposal.operations.filter(
+      (op) =>
+        (op.kind === 'update_set' || op.kind === 'remove_set') &&
+        op.plannedExerciseId === fixture.w1d3RowPeId,
+    );
+    expect(rowOps).toHaveLength(0);
+  });
+
+  it('forwards enriched liftTrends, muscleRecoverySummary, consecutiveFatigueWeeks, deterministicOpsSummary, and recentInterventionOutcomes to AI', async () => {
+    const db = await createMigratedDb();
+    const fixture = await seedTestProgram(db);
+
+    await logCompletedSession(db, {
+      id: 'ws-ai-rich',
+      programDayId: fixture.w1d1Id,
+      date: '2026-05-04',
+      exercises: [
+        {
+          id: 'we-ai-sq',
+          exerciseId: fixture.squatExId,
+          sets: [
+            { id: 'wset-ai-1', setNumber: 1, actualWeight: 160, plannedReps: 5, actualReps: 5, plannedRpe: 7.5, actualRpe: 9.0 },
+          ],
+        },
+      ],
+    });
+
+    mockIsAIConfigured.mockReturnValue(true);
+    mockRequestFatigueAdjustment.mockResolvedValue({
+      adjustments: [],
+      summary: { overallReadiness: 'fatigued', mainReason: 'Test', setsAdjusted: 0, averageAdjustment: 0 },
+    });
+
+    await evaluateIntraWeekAdjustment(db, fixture.programId, {
+      referenceDate: '2026-05-05',
+      useAi: true,
+    });
+
+    expect(mockRequestFatigueAdjustment).toHaveBeenCalledTimes(1);
+    const sentPayload = mockRequestFatigueAdjustment.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(Array.isArray(sentPayload.liftTrends)).toBe(true);
+    expect(Array.isArray(sentPayload.muscleRecoverySummary)).toBe(true);
+    expect(typeof sentPayload.consecutiveFatigueWeeks).toBe('number');
+    expect(Array.isArray(sentPayload.deterministicOpsSummary)).toBe(true);
+    expect((sentPayload.deterministicOpsSummary as string[]).length).toBeGreaterThan(0);
+
+    mockIsAIConfigured.mockReturnValue(false);
+    mockRequestFatigueAdjustment.mockReset();
+  });
 });

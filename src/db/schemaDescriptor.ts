@@ -100,6 +100,7 @@ export const DELTA_TABLE_DESCRIPTORS = [
       'planned_rep_range',
       'planned_rpe',
       'actual_rpe',
+      'vbt_suggested_rpe',
       'planned_percent',
       'completed',
       'is_warmup',
@@ -134,6 +135,9 @@ export const DELTA_TABLE_DESCRIPTORS = [
       'flag_summary_json',
       'reps_json',
       'ai_feedback_json',
+      'tracking_mode',
+      'avg_confidence',
+      'warnings_json',
     ],
   },
   {
@@ -291,6 +295,18 @@ export const MIGRATION_TABLE_COLUMNS: Readonly<Record<string, readonly Migration
     { name: 'set_label', alterSql: 'ALTER TABLE workout_sets ADD COLUMN set_label TEXT' },
     { name: 'planned_rep_range', alterSql: 'ALTER TABLE workout_sets ADD COLUMN planned_rep_range TEXT' },
     { name: 'planned_percent', alterSql: 'ALTER TABLE workout_sets ADD COLUMN planned_percent REAL' },
+    { name: 'vbt_suggested_rpe', alterSql: 'ALTER TABLE workout_sets ADD COLUMN vbt_suggested_rpe REAL' },
+  ],
+  set_form_analyses: [
+    { name: 'suggested_rpe', alterSql: 'ALTER TABLE set_form_analyses ADD COLUMN suggested_rpe REAL' },
+    { name: 'tracking_mode', alterSql: 'ALTER TABLE set_form_analyses ADD COLUMN tracking_mode TEXT' },
+    { name: 'avg_confidence', alterSql: 'ALTER TABLE set_form_analyses ADD COLUMN avg_confidence REAL' },
+    { name: 'warnings_json', alterSql: 'ALTER TABLE set_form_analyses ADD COLUMN warnings_json TEXT' },
+  ],
+  plan_adjustment_history: [
+    { name: 'baseline_metrics_json', alterSql: 'ALTER TABLE plan_adjustment_history ADD COLUMN baseline_metrics_json TEXT' },
+    { name: 'outcome_metrics_json', alterSql: 'ALTER TABLE plan_adjustment_history ADD COLUMN outcome_metrics_json TEXT' },
+    { name: 'outcome_evaluated_at', alterSql: 'ALTER TABLE plan_adjustment_history ADD COLUMN outcome_evaluated_at TEXT' },
   ],
   programs: [
     { name: 'template_key', alterSql: 'ALTER TABLE programs ADD COLUMN template_key TEXT' },

@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS workout_sets (
   planned_rep_range TEXT,
   planned_rpe REAL,
   actual_rpe REAL,
+  vbt_suggested_rpe REAL,
   planned_percent REAL,
   completed INTEGER NOT NULL DEFAULT 0,
   is_warmup INTEGER NOT NULL DEFAULT 0,
@@ -275,7 +276,10 @@ CREATE TABLE IF NOT EXISTS program_day_reschedules (
       max_bar_drift_norm REAL,
       flag_summary_json TEXT NOT NULL DEFAULT '{}',
       reps_json TEXT NOT NULL DEFAULT '[]',
-      ai_feedback_json TEXT
+      ai_feedback_json TEXT,
+      tracking_mode TEXT,
+      avg_confidence REAL,
+      warnings_json TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_sfa_set ON set_form_analyses(workout_set_id);
@@ -296,6 +300,9 @@ CREATE TABLE IF NOT EXISTS program_day_reschedules (
       operations_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL,
       rolled_back_at TEXT,
+      baseline_metrics_json TEXT,
+      outcome_metrics_json TEXT,
+      outcome_evaluated_at TEXT,
       FOREIGN KEY (program_id) REFERENCES programs(id)
     );
 

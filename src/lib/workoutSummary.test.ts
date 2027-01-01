@@ -1,6 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
 
-import type { Exercise, WorkoutExercise, WorkoutSet } from '@/src/domain/types';
+import type {
+  Exercise,
+  SetFormAnalysisRecord,
+  WorkoutExercise,
+  WorkoutSet,
+} from '@/src/domain/types';
 import { calculateWorkoutSummary } from '@/src/lib/workoutSummary';
 
 const buildSet = (overrides: Partial<WorkoutSet>): WorkoutSet => ({
@@ -186,5 +191,54 @@ describe('workoutSummary', () => {
     expect(increaseSuggestions).toHaveLength(1);
     expect(increaseSuggestions[0]?.message).toMatch(/Squat|深蹲/);
     expect(summary.suggestions).toHaveLength(1);
+  });
+
+  it('incorporates linked form analyses into highlights and suppresses conflicting load increases', () => {
+    const exercises = [
+      {
+        workoutExercise: buildWorkoutExercise({ id: 'we-1', exerciseId: 'ex-sq' }),
+        exercise: buildExercise({ id: 'ex-sq', role: 'competition', nameEn: 'Squat', nameZh: '深蹲' }),
+        sets: [
+          buildSet({ id: 'sq-1', workoutExerciseId: 'we-1', setNumber: 1, plannedRpe: 8.5, actualRpe: 6.5 }),
+          buildSet({ id: 'sq-2', workoutExerciseId: 'we-1', setNumber: 2, plannedRpe: 8.5, actualRpe: 6.5 }),
+        ],
+      },
+    ];
+
+    const formAnalyses: SetFormAnalysisRecord[] = [
+      {
+        id: 'fa-1',
+        workoutSetId: 'sq-2',
+        workoutSessionId: 'ws-1',
+        exerciseId: 'ex-sq',
+        exerciseNameEn: 'Squat',
+        exerciseNameZh: '深蹲',
+        liftFamily: 'squat',
+        analyzedAt: '2026-05-04T10:30:00Z',
+        analyzedDate: '2026-05-04',
+        source: 'video',
+        weightKg: 140,
+        repCount: 5,
+        velocityLossPct: 32,
+        calibrated: true,
+        firstRepMcvMs: 0.62,
+        lastRepMcvMs: 0.42,
+        suggestedRpe: 8.5,
+        actualRpeAtSave: 6.5,
+        depthPassRate: 0.6,
+        avgTorsoLeanDeg: 44,
+        maxBarDriftNorm: 0.09,
+        flagSummary: { insufficient_depth: 2 },
+        reps: [],
+        aiFeedback: null,
+      },
+    ];
+
+    const summary = calculateWorkoutSummary(exercises, 1800, { formAnalyses });
+    expect(summary.formHighlights).toBeDefined();
+    expect(summary.formHighlights?.analyzedSetsCount).toBe(1);
+    expect(summary.formHighlights?.avgVelocityLossPct).toBe(32);
+    expect(summary.suggestions.some((s) => s.type === 'increase_weight')).toBe(false);
+    expect(summary.suggestions.some((s) => s.type === 'stop_adding')).toBe(true);
   });
 });

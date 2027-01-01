@@ -23,6 +23,12 @@ import {
   rollbackPlanAdjustment,
 } from './applier';
 import {
+  buildInterventionBaselineMetrics,
+  evaluateInterventionOutcome,
+  evaluatePendingInterventions,
+  getRecentInterventionOutcomes,
+} from './interventionLedger';
+import {
   buildInsertDeloadWeekProposal,
   buildIntraWeekProposal,
   buildMacroTmProposal,
@@ -274,13 +280,23 @@ export {
   analyzeFatigueSignals,
   applyPlanAdjustmentProposal,
   buildInsertDeloadWeekProposal,
+  buildInterventionBaselineMetrics,
   buildIntraWeekProposal,
   buildMacroTmProposal,
   buildNextWeekProposal,
   collectPlanAdjustmentSignals,
   enhanceProposalWithAi,
+  evaluateInterventionOutcome,
+  evaluatePendingInterventions,
+  getRecentInterventionOutcomes,
   normalizeAdjustmentLiftFamily,
   rollbackPlanAdjustment,
 };
 
+export type {
+  InterventionBaselineMetrics,
+  InterventionOutcomeMetrics,
+  InterventionVerdict,
+  RecentInterventionOutcomeSummary,
+} from './interventionLedger';
 export type * from './types';

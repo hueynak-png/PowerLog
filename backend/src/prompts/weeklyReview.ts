@@ -114,6 +114,24 @@ export type WeeklyReviewInput = {
     avgRpeDelta: number | null;
     topFlags: Array<{ flag: string; count: number }>;
   }>;
+  unifiedWeeklyDecision?: {
+    primaryCause:
+      | 'fatigue'
+      | 'fueling_deficit'
+      | 'recovery_mismatch'
+      | 'ready_to_progress'
+      | 'insufficient_data';
+    headline: string;
+    rationale: string;
+    nutritionAdherencePct?: number | null;
+    avgMuscleReadinessPct?: number | null;
+  };
+  interventionOutcomes?: Array<{
+    appliedAt: string;
+    triggerType: string;
+    summary: string;
+    verdict?: 'improved' | 'unchanged' | 'worsened' | 'pending';
+  }>;
 };
 
 const DAY_TYPE_LABEL: Record<string, string> = {
@@ -586,6 +604,31 @@ export const buildWeeklyReviewPrompt = (data: WeeklyReviewInput): ChatMessage[] 
 
   if (formAnalysisSection) {
     sections.push(`动作分析与速度趋势（VBT）：\n${formAnalysisSection}`);
+  }
+
+  if (data.unifiedWeeklyDecision) {
+    const d = data.unifiedWeeklyDecision;
+    const parts: string[] = [
+      `主因判定: ${escapePromptData(d.primaryCause, 40)}`,
+      `结论: ${escapePromptData(d.headline, 240)}`,
+      `依据: ${escapePromptData(d.rationale, 600)}`,
+    ];
+    if (isNum(d.nutritionAdherencePct)) {
+      parts.push(`营养达标率: ${Math.round(d.nutritionAdherencePct)}%`);
+    }
+    if (isNum(d.avgMuscleReadinessPct)) {
+      parts.push(`肌群平均恢复度: ${Math.round(d.avgMuscleReadinessPct)}%`);
+    }
+    sections.push(`[跨模块联合周决策（训练 × 恢复 × 营养）]\n${parts.join('\n')}`);
+  }
+
+  if (data.interventionOutcomes && data.interventionOutcomes.length > 0) {
+    const { items } = capItems(data.interventionOutcomes, 10);
+    const lines = items.map((item) => {
+      const verdictText = item.verdict ? ` | 效果=${item.verdict}` : '';
+      return `- ${escapePromptData(item.appliedAt, 40)} [${escapePromptData(item.triggerType, 60)}]: ${escapePromptData(item.summary, 240)}${verdictText}`;
+    });
+    sections.push(`[近期调参干预效果追踪]\n${lines.join('\n')}`);
   }
 
   return [

@@ -327,7 +327,7 @@ describe('nutritionRepository v15 -> v16 migration', () => {
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
     expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(22);
+    expect(CURRENT_SCHEMA_VERSION).toBe(23);
 
     const legacy = await getNutritionByDate(db, '2026-01-05');
     expect(legacy).not.toBeNull();
@@ -406,7 +406,7 @@ describe('nutritionRepository v19 -> v20 migration', () => {
       'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1',
     );
     expect(versionRow?.version).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(22);
+    expect(CURRENT_SCHEMA_VERSION).toBe(23);
 
     const entry = await getNutritionByDate(db, '2026-06-01');
     expect(entry).not.toBeNull();

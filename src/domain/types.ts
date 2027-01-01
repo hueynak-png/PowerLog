@@ -91,6 +91,7 @@ export interface WorkoutSet {
   plannedRepRange?: string;
   plannedRpe?: number;
   actualRpe?: number;
+  vbtSuggestedRpe?: number | null;
   plannedPercent?: number;
   completed: boolean;
   isWarmup: boolean;
@@ -377,6 +378,9 @@ export interface SetFormAnalysisRecord {
   flagSummary: Record<string, number>;
   reps: FormRepMetric[];
   aiFeedback: FormAiFeedback | null;
+  trackingMode?: string | null;
+  avgConfidence?: number | null;
+  warnings?: string[];
 }
 
 export interface PeriodicFormLiftTrend {
@@ -420,4 +424,7 @@ export interface PlanAdjustmentHistoryEntry {
   operationsJson: string;
   createdAt: string;
   rolledBackAt?: string;
+  baselineMetricsJson?: string | null;
+  outcomeMetricsJson?: string | null;
+  outcomeEvaluatedAt?: string | null;
 }

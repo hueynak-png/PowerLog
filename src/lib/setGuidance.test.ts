@@ -1,7 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
 
-import type { WorkoutSet } from '@/src/domain/types';
-import { getPhaseDefaultTargetRpe, getSetLoadGuidance } from '@/src/lib/setGuidance';
+import type { SetFormAnalysisRecord, WorkoutSet } from '@/src/domain/types';
+import {
+  buildSetPerformanceEvidence,
+  getPhaseDefaultTargetRpe,
+  getSetLoadGuidance,
+} from '@/src/lib/setGuidance';
 
 const buildSet = (overrides: Partial<WorkoutSet>): WorkoutSet => ({
   id: 'set-1',
@@ -207,6 +211,148 @@ describe('setGuidance', () => {
       expect(
         getSetLoadGuidance([buildSet({ plannedRpe: 8, actualRpe: 8.5 })]),
       ).toMatchObject({ action: 'hold', severity: 'info', adjustmentPercent: 0 });
+    });
+  });
+
+  describe('rep-deficit ordering and VBT / technique performance evidence', () => {
+    it('prioritizes missed reps on the latest set even when latest set omitted actualRpe after an earlier light set', () => {
+      const setsTwoMissed = [
+        buildSet({ id: '1', setNumber: 1, plannedReps: 5, actualReps: 5, plannedRpe: 8, actualRpe: 6.5 }),
+        buildSet({ id: '2', setNumber: 2, plannedReps: 5, actualReps: 3, actualRpe: undefined }),
+      ];
+      expect(getSetLoadGuidance(setsTwoMissed, { exerciseRole: 'competition' })).toMatchObject({
+        action: 'stop',
+        severity: 'alert',
+        adjustmentPercent: -7.5,
+      });
+
+      const setsOneMissed = [
+        buildSet({ id: '1', setNumber: 1, plannedReps: 5, actualReps: 5, plannedRpe: 8, actualRpe: 6.5 }),
+        buildSet({ id: '2', setNumber: 2, plannedReps: 5, actualReps: 4, actualRpe: undefined }),
+      ];
+      expect(getSetLoadGuidance(setsOneMissed, { exerciseRole: 'competition' })).toMatchObject({
+        action: 'reduce',
+        severity: 'warning',
+        adjustmentPercent: -5,
+      });
+    });
+
+    it('blocks aggressive load progression when velocity loss >= 25% even if athlete-reported RPE is low', () => {
+      const lightRpeSet = [buildSet({ plannedRpe: 8, actualRpe: 6.5 })];
+      const guidance = getSetLoadGuidance(lightRpeSet, {
+        exerciseRole: 'competition',
+        performanceEvidence: {
+          velocityLossPct: 26,
+          avgConfidence: 0.85,
+        },
+      });
+
+      expect(guidance).toMatchObject({
+        action: 'hold',
+        severity: 'info',
+        adjustmentPercent: 0,
+        evidenceReason: 'velocity_loss',
+      });
+    });
+
+    it('blocks load progression and surfaces a technique cue when forward_lean / insufficient_depth triggers', () => {
+      const lightRpeSet = [buildSet({ plannedRpe: 8, actualRpe: 6.5 })];
+
+      const forwardLean = getSetLoadGuidance(lightRpeSet, {
+        exerciseRole: 'competition',
+        performanceEvidence: {
+          velocityLossPct: 12,
+          avgConfidence: 0.88,
+          flags: ['forward_lean'],
+        },
+      });
+      expect(forwardLean).toMatchObject({
+        action: 'hold',
+        adjustmentPercent: 0,
+        evidenceReason: 'technique_flag',
+      });
+
+      const shallowDepth = getSetLoadGuidance(lightRpeSet, {
+        exerciseRole: 'competition',
+        performanceEvidence: {
+          depthPassed: false,
+          avgConfidence: 0.82,
+        },
+      });
+      expect(shallowDepth).toMatchObject({
+        action: 'hold',
+        adjustmentPercent: 0,
+        evidenceReason: 'technique_flag',
+      });
+    });
+
+    it('reduces load by -5% when severe velocity loss (>= 30%) or combined VL + technique breakdown occur', () => {
+      const normalSet = [buildSet({ plannedRpe: 8, actualRpe: 7.5 })];
+
+      expect(
+        getSetLoadGuidance(normalSet, {
+          performanceEvidence: { velocityLossPct: 32, avgConfidence: 0.9 },
+        }),
+      ).toMatchObject({
+        action: 'reduce',
+        severity: 'warning',
+        adjustmentPercent: -5,
+        evidenceReason: 'velocity_loss',
+      });
+
+      expect(
+        getSetLoadGuidance(normalSet, {
+          performanceEvidence: {
+            velocityLossPct: 26,
+            avgConfidence: 0.85,
+            flags: ['asymmetry'],
+          },
+        }),
+      ).toMatchObject({
+        action: 'reduce',
+        severity: 'warning',
+        adjustmentPercent: -5,
+        evidenceReason: 'velocity_and_technique',
+      });
+    });
+
+    it('ignores low-confidence VBT evidence (< 0.55) so noisy tracking does not override normal RPE guidance', () => {
+      const lightRpeSet = [buildSet({ plannedRpe: 8, actualRpe: 6.5 })];
+
+      expect(
+        getSetLoadGuidance(lightRpeSet, {
+          exerciseRole: 'competition',
+          performanceEvidence: {
+            velocityLossPct: 35,
+            flags: ['forward_lean', 'butt_wink'],
+            avgConfidence: 0.42,
+          },
+        }),
+      ).toMatchObject({
+        action: 'add',
+        adjustmentPercent: 3.5,
+      });
+    });
+
+    it('builds SetPerformanceEvidence cleanly from a SetFormAnalysisRecord', () => {
+      const record: Partial<SetFormAnalysisRecord> = {
+        velocityLossPct: 27,
+        firstRepMcvMs: 0.62,
+        lastRepMcvMs: 0.45,
+        depthPassRate: 0.6,
+        avgTorsoLeanDeg: 58,
+        avgConfidence: 0.84,
+        flagSummary: { shallow_depth: 2, good_morning: 1 },
+      };
+
+      const evidence = buildSetPerformanceEvidence(record);
+      expect(evidence).toMatchObject({
+        velocityLossPct: 27,
+        depthPassed: false,
+        forwardLeanSeverity: 'moderate',
+        avgConfidence: 0.84,
+      });
+      expect(evidence?.flags).toEqual(expect.arrayContaining(['shallow_depth', 'good_morning']));
     });
   });
 });

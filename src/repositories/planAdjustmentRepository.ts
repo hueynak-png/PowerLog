@@ -9,6 +9,16 @@ import type {
 } from '@/src/domain/types';
 import generateId from '@/src/lib/uuid';
 
+/**
+ * Extended plan-adjustment history record including Schema v23 intervention ledger fields.
+ * Compatible with `PlanAdjustmentHistoryEntry` both before and after Track 4A-1 updates `domain/types.ts`.
+ */
+export interface PlanAdjustmentHistoryRecord extends PlanAdjustmentHistoryEntry {
+  baselineMetricsJson?: string | null;
+  outcomeMetricsJson?: string | null;
+  outcomeEvaluatedAt?: string | null;
+}
+
 interface PlanAdjustmentHistoryRow {
   id: string;
   program_id: string;
@@ -22,6 +32,9 @@ interface PlanAdjustmentHistoryRow {
   operations_json: string | null;
   created_at: string;
   rolled_back_at: string | null;
+  baseline_metrics_json?: string | null;
+  outcome_metrics_json?: string | null;
+  outcome_evaluated_at?: string | null;
 }
 
 const PLAN_ADJUSTMENT_SCOPES: ReadonlySet<PlanAdjustmentScope> = new Set([
@@ -64,8 +77,31 @@ const isPlanAdjustmentMode = (value: unknown): value is PlanAdjustmentMode =>
 const isPlanAdjustmentStatus = (value: unknown): value is PlanAdjustmentStatus =>
   typeof value === 'string' && PLAN_ADJUSTMENT_STATUSES.has(value as PlanAdjustmentStatus);
 
-const toPlanAdjustmentHistoryEntry = (row: PlanAdjustmentHistoryRow): PlanAdjustmentHistoryEntry => {
-  const entry: PlanAdjustmentHistoryEntry = {
+const dbWithLedgerColumns = new WeakSet<object>();
+
+const hasLedgerColumns = async (db: SQLiteDatabase): Promise<boolean> => {
+  if (dbWithLedgerColumns.has(db)) {
+    return true;
+  }
+  try {
+    const cols = await db.getAllAsync<{ name: string }>(
+      'PRAGMA table_info(plan_adjustment_history)',
+    );
+    const hasBaseline = cols.some((c) => c.name === 'baseline_metrics_json');
+    if (hasBaseline) {
+      dbWithLedgerColumns.add(db);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
+
+const toPlanAdjustmentHistoryEntry = (
+  row: PlanAdjustmentHistoryRow,
+): PlanAdjustmentHistoryRecord => {
+  const entry: PlanAdjustmentHistoryRecord = {
     id: row.id,
     programId: row.program_id,
     scope: isPlanAdjustmentScope(row.scope) ? row.scope : 'intra_week',
@@ -88,41 +124,75 @@ const toPlanAdjustmentHistoryEntry = (row: PlanAdjustmentHistoryRow): PlanAdjust
     entry.rolledBackAt = row.rolled_back_at;
   }
 
+  if (row.baseline_metrics_json !== undefined) {
+    entry.baselineMetricsJson = row.baseline_metrics_json;
+  }
+  if (row.outcome_metrics_json !== undefined) {
+    entry.outcomeMetricsJson = row.outcome_metrics_json;
+  }
+  if (row.outcome_evaluated_at !== undefined) {
+    entry.outcomeEvaluatedAt = row.outcome_evaluated_at;
+  }
+
   return entry;
 };
 
 export const addPlanAdjustmentHistory = async (
   db: SQLiteDatabase,
-  entry: Omit<PlanAdjustmentHistoryEntry, 'id' | 'createdAt' | 'status'> & {
+  entry: Omit<PlanAdjustmentHistoryRecord, 'id' | 'createdAt' | 'status'> & {
     id?: string;
     createdAt?: string;
     status?: PlanAdjustmentStatus;
   },
-): Promise<PlanAdjustmentHistoryEntry> => {
-  const stored: PlanAdjustmentHistoryEntry = {
+): Promise<PlanAdjustmentHistoryRecord> => {
+  const stored: PlanAdjustmentHistoryRecord = {
     ...entry,
     id: entry.id ?? generateId(),
     status: entry.status ?? 'applied',
     createdAt: entry.createdAt ?? new Date().toISOString(),
   };
 
-  await db.runAsync(
-    'INSERT INTO plan_adjustment_history (id, program_id, cycle_id, scope, trigger_source, mode, status, summary_text, reason_codes_json, operations_json, created_at, rolled_back_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [
-      stored.id,
-      stored.programId,
-      stored.cycleId ?? null,
-      stored.scope,
-      stored.triggerSource,
-      stored.mode,
-      stored.status,
-      stored.summaryText,
-      stored.reasonCodesJson,
-      stored.operationsJson,
-      stored.createdAt,
-      stored.rolledBackAt ?? null,
-    ],
-  );
+  const supportsLedger = await hasLedgerColumns(db);
+  if (supportsLedger) {
+    await db.runAsync(
+      'INSERT INTO plan_adjustment_history (id, program_id, cycle_id, scope, trigger_source, mode, status, summary_text, reason_codes_json, operations_json, created_at, rolled_back_at, baseline_metrics_json, outcome_metrics_json, outcome_evaluated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        stored.id,
+        stored.programId,
+        stored.cycleId ?? null,
+        stored.scope,
+        stored.triggerSource,
+        stored.mode,
+        stored.status,
+        stored.summaryText,
+        stored.reasonCodesJson,
+        stored.operationsJson,
+        stored.createdAt,
+        stored.rolledBackAt ?? null,
+        stored.baselineMetricsJson ?? null,
+        stored.outcomeMetricsJson ?? null,
+        stored.outcomeEvaluatedAt ?? null,
+      ],
+    );
+  } else {
+    await db.runAsync(
+      'INSERT INTO plan_adjustment_history (id, program_id, cycle_id, scope, trigger_source, mode, status, summary_text, reason_codes_json, operations_json, created_at, rolled_back_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        stored.id,
+        stored.programId,
+        stored.cycleId ?? null,
+        stored.scope,
+        stored.triggerSource,
+        stored.mode,
+        stored.status,
+        stored.summaryText,
+        stored.reasonCodesJson,
+        stored.operationsJson,
+        stored.createdAt,
+        stored.rolledBackAt ?? null,
+      ],
+    );
+  }
 
   return stored;
 };
@@ -130,7 +200,7 @@ export const addPlanAdjustmentHistory = async (
 export const getPlanAdjustmentHistoryById = async (
   db: SQLiteDatabase,
   id: string,
-): Promise<PlanAdjustmentHistoryEntry | null> => {
+): Promise<PlanAdjustmentHistoryRecord | null> => {
   const row = await db.getFirstAsync<PlanAdjustmentHistoryRow>(
     'SELECT * FROM plan_adjustment_history WHERE id = ? LIMIT 1',
     [id],
@@ -143,7 +213,7 @@ export const getPlanAdjustmentHistoryForProgram = async (
   db: SQLiteDatabase,
   programId: string,
   limit = 15,
-): Promise<PlanAdjustmentHistoryEntry[]> => {
+): Promise<PlanAdjustmentHistoryRecord[]> => {
   const target = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
 
   if (target <= 0) {
@@ -162,7 +232,7 @@ export const getLatestAppliedPlanAdjustment = async (
   db: SQLiteDatabase,
   programId: string,
   scope?: PlanAdjustmentScope,
-): Promise<PlanAdjustmentHistoryEntry | null> => {
+): Promise<PlanAdjustmentHistoryRecord | null> => {
   const params: string[] = [programId];
   let query =
     "SELECT * FROM plan_adjustment_history WHERE program_id = ? AND status = 'applied'";
@@ -187,5 +257,21 @@ export const markPlanAdjustmentRolledBack = async (
   await db.runAsync(
     "UPDATE plan_adjustment_history SET status = 'rolled_back', rolled_back_at = ? WHERE id = ?",
     [rolledBackAt ?? new Date().toISOString(), id],
+  );
+};
+
+export const updatePlanAdjustmentOutcome = async (
+  db: SQLiteDatabase,
+  id: string,
+  outcomeMetricsJson: string,
+  outcomeEvaluatedAt: string,
+): Promise<void> => {
+  const supportsLedger = await hasLedgerColumns(db);
+  if (!supportsLedger) {
+    return;
+  }
+  await db.runAsync(
+    'UPDATE plan_adjustment_history SET outcome_metrics_json = ?, outcome_evaluated_at = ? WHERE id = ?',
+    [outcomeMetricsJson, outcomeEvaluatedAt, id],
   );
 };

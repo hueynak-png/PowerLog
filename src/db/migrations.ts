@@ -11,7 +11,7 @@ import { seedPrograms } from './seedPrograms';
 import { seedProgramSummaries } from './seedProgramSummaries';
 import type { PowerLogDatabase } from './types';
 
-export const CURRENT_SCHEMA_VERSION = 22;
+export const CURRENT_SCHEMA_VERSION = 23;
 
 const LEGACY_COACH_PROFILE_STORAGE_KEY = 'ironbase-athlete-coach-ssot';
 const DEFAULT_COACH_PROFILE_ROW_ID = 'default';
@@ -208,6 +208,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
   // v19→v20: adds nutrition target/cycling/rollover + resolved targets columns.
   // v20→v21: adds `plan_adjustment_history` table + backfills `base_target_load`.
   // v21→v22: adds `athlete_coach_profile` table and migrates legacy localStorage SSOT.
+  // v22→v23: adds VBT provenance columns (`set_form_analyses`, `workout_sets`) and
+  //          intervention outcome ledger columns (`plan_adjustment_history`).
 
   if (fromVersion < CURRENT_SCHEMA_VERSION) {
     await ensureTableColumns(db);

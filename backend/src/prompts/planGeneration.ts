@@ -23,6 +23,8 @@ export const buildPlanGenerationPrompt = (data: {
   currentBodyweight?: number;
   avoidExercises?: string[];
   includeExercises?: string[];
+  blacklistExercises?: string[];
+  weeklyVolumeBounds?: { min?: number; max?: number };
 }): ChatMessage[] => {
   const hasPositiveSquat = typeof data.squatMax === 'number' && data.squatMax > 0;
   const hasPositiveBench = typeof data.benchMax === 'number' && data.benchMax > 0;
@@ -157,6 +159,8 @@ Limitations / injuries / avoid patterns: ${data.limitations?.length ? data.limit
 ${maxesBlock}
 ${skipBigThree ? `${skipBigThreeLine}\n` : ''}${data.currentBodyweight ? `Bodyweight: ${data.currentBodyweight}kg` : ''}
 ${data.avoidExercises?.length ? `Avoid: ${data.avoidExercises.map((e) => escapePromptData(e, 120)).join(', ')}` : ''}
+${data.blacklistExercises?.length ? `Blacklisted exercises (FORBIDDEN — never prescribe): ${data.blacklistExercises.map((e) => escapePromptData(e, 120)).join(', ')}` : ''}
+${data.weeklyVolumeBounds && (data.weeklyVolumeBounds.min != null || data.weeklyVolumeBounds.max != null) ? `Weekly working-set bounds: ${data.weeklyVolumeBounds.min ?? 1}–${data.weeklyVolumeBounds.max ?? 'unlimited'} working sets per week` : ''}
 ${data.includeExercises?.length ? `Include: ${data.includeExercises.map((e) => escapePromptData(e, 120)).join(', ')}` : ''}`,
     },
   ];

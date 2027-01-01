@@ -196,11 +196,17 @@ const enrichWithAthleteContext = (endpoint: string, body: unknown): unknown => {
     const existingAvoid = Array.isArray(record.avoidExercises)
       ? record.avoidExercises.filter((item): item is string => typeof item === 'string')
       : [];
-    const mergedAvoid = Array.from(
-      new Set([...existingAvoid, ...parseBlacklistArray(profile.blacklistExercises)]),
-    );
+    const existingBlacklist = Array.isArray(record.blacklistExercises)
+      ? record.blacklistExercises.filter((item): item is string => typeof item === 'string')
+      : [];
+    const profileBlacklist = parseBlacklistArray(profile.blacklistExercises);
+    const mergedAvoid = Array.from(new Set([...existingAvoid, ...profileBlacklist]));
     if (mergedAvoid.length > 0) {
       enriched.avoidExercises = mergedAvoid;
+    }
+    const mergedBlacklist = Array.from(new Set([...existingBlacklist, ...profileBlacklist]));
+    if (mergedBlacklist.length > 0) {
+      enriched.blacklistExercises = mergedBlacklist.slice(0, 30);
     }
   }
 

@@ -7,6 +7,11 @@ import {
 } from '@/src/repositories';
 import { findMatchingExercise } from './exerciseMatcher';
 import {
+  validatePlanAgainstAthletePolicy,
+  type PolicyPreflightOptions,
+  type PolicyPreflightReport,
+} from './athletePolicyPreflight';
+import {
   decodeImportedExerciseNotes,
   decodeImportedSetNotes,
   encodeImportedExerciseNotes,
@@ -42,8 +47,52 @@ export const assertCompleteImportedPlan = (data: ImportedPlanData): void => {
   }
 };
 
-export const saveImportedPlan = async (db: PowerLogDatabase, data: ImportedPlanData, options: { source?: ProgramSource; goal?: string; includesDeload?: boolean; descriptionSuffix?: string } = {}): Promise<Program> => {
+export interface SaveImportedPlanOptions {
+  source?: ProgramSource;
+  goal?: string;
+  includesDeload?: boolean;
+  descriptionSuffix?: string;
+  strictAthletePolicy?: boolean;
+  policyOptions?: PolicyPreflightOptions;
+  onPolicyReport?: (report: PolicyPreflightReport) => void;
+}
+
+export const evaluateImportedPlanPolicy = async (
+  db: PowerLogDatabase,
+  data: ImportedPlanData,
+  options: PolicyPreflightOptions = {},
+): Promise<PolicyPreflightReport> => {
   assertCompleteImportedPlan(data);
+  const exerciseCatalog =
+    options.exerciseCatalog ?? (await getAllExercises(db).catch(() => []));
+  return validatePlanAgainstAthletePolicy(data, {
+    ...options,
+    exerciseCatalog,
+  });
+};
+
+export const saveImportedPlanWithPreflight = async (
+  db: PowerLogDatabase,
+  data: ImportedPlanData,
+  options: SaveImportedPlanOptions = {},
+): Promise<{ program: Program; policyReport: PolicyPreflightReport }> => {
+  assertCompleteImportedPlan(data);
+  const exerciseCatalog =
+    options.policyOptions?.exerciseCatalog ?? (await getAllExercises(db).catch(() => []));
+  const policyReport = validatePlanAgainstAthletePolicy(data, {
+    ...options.policyOptions,
+    exerciseCatalog,
+  });
+  options.onPolicyReport?.(policyReport);
+
+  if (options.strictAthletePolicy && !policyReport.passed) {
+    throw new Error(
+      policyReport.warningsZh[0] ||
+        policyReport.warningsEn[0] ||
+        '该计划未通过运动员安全策略校验，未写入 IronBase。',
+    );
+  }
+
   let saved!: Program;
   const write = async () => {
     const program = await createProgram(db, {
@@ -53,7 +102,7 @@ export const saveImportedPlan = async (db: PowerLogDatabase, data: ImportedPlanD
       description: [data.description, options.descriptionSuffix].filter(Boolean).join('\n\n') || undefined,
       createdAt: new Date().toISOString(),
     });
-    const exercises = await getAllExercises(db);
+    const exercises = exerciseCatalog.length > 0 ? [...exerciseCatalog] : await getAllExercises(db);
     for (const week of data.weeks) {
       const savedWeek = await createProgramWeek(db, { programId: program.id, weekNumber: week.weekNumber, phase: week.phase, focus: week.focus, notes: week.notes });
       for (const day of week.days) {
@@ -88,7 +137,16 @@ export const saveImportedPlan = async (db: PowerLogDatabase, data: ImportedPlanD
     saved = program;
   };
   if (db.withBatchAsync) await db.withBatchAsync(write); else await write();
-  return saved;
+  return { program: saved, policyReport };
+};
+
+export const saveImportedPlan = async (
+  db: PowerLogDatabase,
+  data: ImportedPlanData,
+  options: SaveImportedPlanOptions = {},
+): Promise<Program> => {
+  const { program } = await saveImportedPlanWithPreflight(db, data, options);
+  return program;
 };
 
 const sameOptional = <T,>(a: T | null | undefined, b: T | null | undefined): boolean =>

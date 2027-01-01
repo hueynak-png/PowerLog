@@ -38,6 +38,7 @@ interface WorkoutSetRow {
   planned_rep_range: string | null;
   planned_rpe: number | null;
   actual_rpe: number | null;
+  vbt_suggested_rpe?: number | null;
   planned_percent: number | null;
   completed: number;
   is_warmup: number;
@@ -136,6 +137,7 @@ const toWorkoutSet = (row: WorkoutSetRow): WorkoutSet => ({
   plannedRepRange: toOptional(row.planned_rep_range),
   plannedRpe: toOptional(row.planned_rpe),
   actualRpe: toOptional(row.actual_rpe),
+  vbtSuggestedRpe: toOptional(row.vbt_suggested_rpe),
   plannedPercent: toOptional(row.planned_percent),
   completed: row.completed === 1,
   isWarmup: row.is_warmup === 1,
@@ -367,6 +369,19 @@ export const updateWorkoutSession = async (
   );
 };
 
+export const clearSessionAiSummary = async (
+  db: SQLiteDatabase,
+  sessionId: string,
+): Promise<void> => {
+  await db.runAsync(
+    `UPDATE workout_sessions
+     SET ai_summary_json = NULL,
+         ai_summary_status = 'not_requested'
+     WHERE id = ?`,
+    [sessionId],
+  );
+};
+
 export const completeWorkoutSession = async (
   db: SQLiteDatabase,
   id: string,
@@ -506,11 +521,12 @@ export const addWorkoutSet = async (db: SQLiteDatabase, set: Omit<WorkoutSet, 'i
       planned_rep_range,
       planned_rpe,
       actual_rpe,
+      vbt_suggested_rpe,
       planned_percent,
       completed,
       is_warmup,
       notes
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       savedSet.id,
       savedSet.workoutExerciseId,
@@ -523,6 +539,7 @@ export const addWorkoutSet = async (db: SQLiteDatabase, set: Omit<WorkoutSet, 'i
       savedSet.plannedRepRange ?? null,
       savedSet.plannedRpe ?? null,
       savedSet.actualRpe ?? null,
+      savedSet.vbtSuggestedRpe ?? null,
       savedSet.plannedPercent ?? null,
       savedSet.completed ? 1 : 0,
       savedSet.isWarmup ? 1 : 0,
@@ -567,6 +584,7 @@ export const updateWorkoutSet = async (
       planned_rep_range = ?,
       planned_rpe = ?,
       actual_rpe = ?,
+      vbt_suggested_rpe = ?,
       planned_percent = ?,
       completed = ?,
       is_warmup = ?,
@@ -583,6 +601,7 @@ export const updateWorkoutSet = async (
       next.plannedRepRange ?? null,
       next.plannedRpe ?? null,
       next.actualRpe ?? null,
+      next.vbtSuggestedRpe ?? null,
       next.plannedPercent ?? null,
       next.completed ? 1 : 0,
       next.isWarmup ? 1 : 0,

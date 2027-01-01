@@ -138,6 +138,186 @@ const createEmptyLiftSignal = (liftFamily: AdjustmentLiftFamily): LiftFamilySign
   e1rmTrendPct: null,
 });
 
+interface SignalAccumulator {
+  completedSetCount: number;
+  rpeSum: number;
+  rpeCount: number;
+  rpeDevSum: number;
+  rpeDevCount: number;
+  missedRepSetCount: number;
+  painNotes: Set<string>;
+  sessionIds: Set<string>;
+  sessionTopE1rm: Map<string, { date: string; startedAt: string; topE1rm: number }>;
+}
+
+const createSignalAccumulator = (): SignalAccumulator => ({
+  completedSetCount: 0,
+  rpeSum: 0,
+  rpeCount: 0,
+  rpeDevSum: 0,
+  rpeDevCount: 0,
+  missedRepSetCount: 0,
+  painNotes: new Set<string>(),
+  sessionIds: new Set<string>(),
+  sessionTopE1rm: new Map(),
+});
+
+const accumulateSetIntoSignal = (
+  acc: SignalAccumulator,
+  s: CompletedSessionSetInput,
+  sessionHasSpecificPain: Set<string>,
+): void => {
+  acc.completedSetCount += 1;
+  acc.sessionIds.add(s.sessionId);
+
+  if (typeof s.actualRpe === 'number' && Number.isFinite(s.actualRpe)) {
+    acc.rpeSum += s.actualRpe;
+    acc.rpeCount += 1;
+    if (typeof s.plannedRpe === 'number' && Number.isFinite(s.plannedRpe)) {
+      acc.rpeDevSum += s.actualRpe - s.plannedRpe;
+      acc.rpeDevCount += 1;
+    }
+  }
+
+  if (
+    typeof s.actualReps === 'number' &&
+    Number.isFinite(s.actualReps) &&
+    typeof s.plannedReps === 'number' &&
+    Number.isFinite(s.plannedReps) &&
+    s.actualReps < s.plannedReps
+  ) {
+    acc.missedRepSetCount += 1;
+  }
+
+  if (hasPainMarker(s.setNotes)) {
+    acc.painNotes.add(s.setNotes!.trim());
+    sessionHasSpecificPain.add(s.sessionId);
+  }
+  if (hasPainMarker(s.exerciseNotes)) {
+    acc.painNotes.add(s.exerciseNotes!.trim());
+    sessionHasSpecificPain.add(s.sessionId);
+  }
+
+  const e1rm = computeSetE1rm(s.actualWeight, s.actualReps, s.actualRpe);
+  if (e1rm !== null) {
+    const existing = acc.sessionTopE1rm.get(s.sessionId);
+    if (!existing || e1rm > existing.topE1rm) {
+      acc.sessionTopE1rm.set(s.sessionId, {
+        date: s.date,
+        startedAt: s.startedAt,
+        topE1rm: e1rm,
+      });
+    }
+  }
+};
+
+const finalizeSignalAccumulator = (
+  liftFamily: AdjustmentLiftFamily,
+  acc: SignalAccumulator,
+): LiftFamilySignal => {
+  const orderedSessions = Array.from(acc.sessionTopE1rm.values()).sort((a, b) => {
+    const dateCmp = a.date.localeCompare(b.date);
+    if (dateCmp !== 0) return dateCmp;
+    return a.startedAt.localeCompare(b.startedAt);
+  });
+
+  const latestTopE1rm =
+    orderedSessions.length > 0 ? orderedSessions[orderedSessions.length - 1].topE1rm : null;
+
+  let baselineE1rm: number | null = null;
+  let e1rmTrendPct: number | null = null;
+  if (orderedSessions.length >= 2 && latestTopE1rm !== null) {
+    const splitIdx = Math.max(1, Math.floor(orderedSessions.length / 2));
+    const baselineSlice = orderedSessions.slice(0, splitIdx);
+    const avgBaseline =
+      baselineSlice.reduce((sum, entry) => sum + entry.topE1rm, 0) / baselineSlice.length;
+    if (avgBaseline > 0) {
+      baselineE1rm = round1(avgBaseline);
+      e1rmTrendPct = round1(((latestTopE1rm - avgBaseline) / avgBaseline) * 100);
+    }
+  }
+
+  return {
+    liftFamily,
+    completedSetCount: acc.completedSetCount,
+    avgRpe: acc.rpeCount > 0 ? round2(acc.rpeSum / acc.rpeCount) : null,
+    avgRpeDeviation: acc.rpeDevCount > 0 ? round2(acc.rpeDevSum / acc.rpeDevCount) : null,
+    missedRepSetCount: acc.missedRepSetCount,
+    hasPain: acc.painNotes.size > 0,
+    painNotes: Array.from(acc.painNotes),
+    sessionCount: acc.sessionIds.size,
+    latestTopE1rm,
+    baselineE1rm,
+    e1rmTrendPct,
+  };
+};
+
+const buildAccessoryExerciseSignals = (
+  sets: CompletedSessionSetInput[],
+  sessions: CompletedSessionMetaInput[] = [],
+): Record<string, LiftFamilySignal> | undefined => {
+  const hasExerciseIds = sets.some(
+    (s) => typeof s.exerciseId === 'string' && s.exerciseId.length > 0,
+  );
+  if (!hasExerciseIds) {
+    return undefined;
+  }
+
+  const accByExerciseId = new Map<string, SignalAccumulator>();
+  const sessionAccessoryIds = new Map<string, Set<string>>();
+  const sessionHasSpecificPain = new Set<string>();
+
+  for (const s of sets) {
+    if (normalizeAdjustmentLiftFamily(s.liftFamily) !== 'accessory') continue;
+    const exerciseId = s.exerciseId?.trim();
+    if (!exerciseId) continue;
+
+    let acc = accByExerciseId.get(exerciseId);
+    if (!acc) {
+      acc = createSignalAccumulator();
+      accByExerciseId.set(exerciseId, acc);
+    }
+    accumulateSetIntoSignal(acc, s, sessionHasSpecificPain);
+
+    let exSet = sessionAccessoryIds.get(s.sessionId);
+    if (!exSet) {
+      exSet = new Set();
+      sessionAccessoryIds.set(s.sessionId, exSet);
+    }
+    exSet.add(exerciseId);
+  }
+
+  // Only propagate unattributed session-level [PAIN] to accessories trained in that exact session
+  const seenSessionNotes = new Set<string>();
+  const allSessionsMeta: Array<{ sessionId: string; notes?: string | null }> = [
+    ...sessions.map((item) => ({ sessionId: item.sessionId, notes: item.notes })),
+    ...sets.map((item) => ({ sessionId: item.sessionId, notes: item.sessionNotes })),
+  ];
+  for (const item of allSessionsMeta) {
+    if (!hasPainMarker(item.notes)) continue;
+    const trimmed = item.notes!.trim();
+    const dedupKey = `${item.sessionId}::${trimmed}`;
+    if (seenSessionNotes.has(dedupKey)) continue;
+    seenSessionNotes.add(dedupKey);
+
+    const inferred = inferLiftFamiliesFromNote(trimmed);
+    if (inferred.length === 0 && !sessionHasSpecificPain.has(item.sessionId)) {
+      const exIds = sessionAccessoryIds.get(item.sessionId);
+      if (exIds) {
+        for (const exId of exIds) {
+          accByExerciseId.get(exId)?.painNotes.add(trimmed);
+        }
+      }
+    }
+  }
+
+  const byExercise: Record<string, LiftFamilySignal> = {};
+  for (const [exerciseId, acc] of accByExerciseId.entries()) {
+    byExercise[exerciseId] = finalizeSignalAccumulator('accessory', acc);
+  }
+  return byExercise;
+};
+
 const buildLiftFamilySignals = (
   sets: CompletedSessionSetInput[],
   sessions: CompletedSessionMetaInput[] = [],
@@ -149,31 +329,9 @@ const buildLiftFamilySignals = (
     accessory: createEmptyLiftSignal('accessory'),
   };
 
-  interface FamilyAccumulator {
-    completedSetCount: number;
-    rpeSum: number;
-    rpeCount: number;
-    rpeDevSum: number;
-    rpeDevCount: number;
-    missedRepSetCount: number;
-    painNotes: Set<string>;
-    sessionIds: Set<string>;
-    sessionTopE1rm: Map<string, { date: string; startedAt: string; topE1rm: number }>;
-  }
-
-  const accByFamily = new Map<AdjustmentLiftFamily, FamilyAccumulator>();
+  const accByFamily = new Map<AdjustmentLiftFamily, SignalAccumulator>();
   for (const family of LIFT_FAMILIES) {
-    accByFamily.set(family, {
-      completedSetCount: 0,
-      rpeSum: 0,
-      rpeCount: 0,
-      rpeDevSum: 0,
-      rpeDevCount: 0,
-      missedRepSetCount: 0,
-      painNotes: new Set<string>(),
-      sessionIds: new Set<string>(),
-      sessionTopE1rm: new Map(),
-    });
+    accByFamily.set(family, createSignalAccumulator());
   }
 
   const sessionFamilies = new Map<string, Set<AdjustmentLiftFamily>>();
@@ -183,8 +341,7 @@ const buildLiftFamilySignals = (
     const family = normalizeAdjustmentLiftFamily(s.liftFamily);
     const acc = accByFamily.get(family)!;
 
-    acc.completedSetCount += 1;
-    acc.sessionIds.add(s.sessionId);
+    accumulateSetIntoSignal(acc, s, sessionHasSpecificPain);
 
     let famSet = sessionFamilies.get(s.sessionId);
     if (!famSet) {
@@ -192,46 +349,6 @@ const buildLiftFamilySignals = (
       sessionFamilies.set(s.sessionId, famSet);
     }
     famSet.add(family);
-
-    if (typeof s.actualRpe === 'number' && Number.isFinite(s.actualRpe)) {
-      acc.rpeSum += s.actualRpe;
-      acc.rpeCount += 1;
-      if (typeof s.plannedRpe === 'number' && Number.isFinite(s.plannedRpe)) {
-        acc.rpeDevSum += s.actualRpe - s.plannedRpe;
-        acc.rpeDevCount += 1;
-      }
-    }
-
-    if (
-      typeof s.actualReps === 'number' &&
-      Number.isFinite(s.actualReps) &&
-      typeof s.plannedReps === 'number' &&
-      Number.isFinite(s.plannedReps) &&
-      s.actualReps < s.plannedReps
-    ) {
-      acc.missedRepSetCount += 1;
-    }
-
-    if (hasPainMarker(s.setNotes)) {
-      acc.painNotes.add(s.setNotes!.trim());
-      sessionHasSpecificPain.add(s.sessionId);
-    }
-    if (hasPainMarker(s.exerciseNotes)) {
-      acc.painNotes.add(s.exerciseNotes!.trim());
-      sessionHasSpecificPain.add(s.sessionId);
-    }
-
-    const e1rm = computeSetE1rm(s.actualWeight, s.actualReps, s.actualRpe);
-    if (e1rm !== null) {
-      const existing = acc.sessionTopE1rm.get(s.sessionId);
-      if (!existing || e1rm > existing.topE1rm) {
-        acc.sessionTopE1rm.set(s.sessionId, {
-          date: s.date,
-          startedAt: s.startedAt,
-          topE1rm: e1rm,
-        });
-      }
-    }
   }
 
   // Propagate session-level [PAIN] notes if present
@@ -264,42 +381,7 @@ const buildLiftFamilySignals = (
   }
 
   for (const family of LIFT_FAMILIES) {
-    const acc = accByFamily.get(family)!;
-    const orderedSessions = Array.from(acc.sessionTopE1rm.values()).sort((a, b) => {
-      const dateCmp = a.date.localeCompare(b.date);
-      if (dateCmp !== 0) return dateCmp;
-      return a.startedAt.localeCompare(b.startedAt);
-    });
-
-    const latestTopE1rm =
-      orderedSessions.length > 0 ? orderedSessions[orderedSessions.length - 1].topE1rm : null;
-
-    let baselineE1rm: number | null = null;
-    let e1rmTrendPct: number | null = null;
-    if (orderedSessions.length >= 2 && latestTopE1rm !== null) {
-      const splitIdx = Math.max(1, Math.floor(orderedSessions.length / 2));
-      const baselineSlice = orderedSessions.slice(0, splitIdx);
-      const avgBaseline =
-        baselineSlice.reduce((sum, entry) => sum + entry.topE1rm, 0) / baselineSlice.length;
-      if (avgBaseline > 0) {
-        baselineE1rm = round1(avgBaseline);
-        e1rmTrendPct = round1(((latestTopE1rm - avgBaseline) / avgBaseline) * 100);
-      }
-    }
-
-    result[family] = {
-      liftFamily: family,
-      completedSetCount: acc.completedSetCount,
-      avgRpe: acc.rpeCount > 0 ? round2(acc.rpeSum / acc.rpeCount) : null,
-      avgRpeDeviation: acc.rpeDevCount > 0 ? round2(acc.rpeDevSum / acc.rpeDevCount) : null,
-      missedRepSetCount: acc.missedRepSetCount,
-      hasPain: acc.painNotes.size > 0,
-      painNotes: Array.from(acc.painNotes),
-      sessionCount: acc.sessionIds.size,
-      latestTopE1rm,
-      baselineE1rm,
-      e1rmTrendPct,
-    };
+    result[family] = finalizeSignalAccumulator(family, accByFamily.get(family)!);
   }
 
   return result;
@@ -524,6 +606,10 @@ export const analyzeFatigueSignals = (
   input: AnalyzeFatigueSignalsInput,
 ): PlanAdjustmentSignals => {
   const byLiftFamily = buildLiftFamilySignals(input.recentSets, input.recentSessions);
+  const byAccessoryExerciseId = buildAccessoryExerciseSignals(
+    input.recentSets,
+    input.recentSessions,
+  );
   const macroAllFamilies = buildLiftFamilySignals(input.macroSets);
   const macroByLift: Record<BigThreeLift, LiftFamilySignal> = {
     squat: macroAllFamilies.squat,
@@ -671,6 +757,7 @@ export const analyzeFatigueSignals = (
     ...input.recentSets.map((s) => s.sessionId),
   ]);
   const analyzedSessionCount = analyzedSessionIds.size;
+  const hasSufficientData = analyzedSessionCount > 0 || input.recentSets.length > 0;
 
   // Readiness classification
   let readinessLevel: ReadinessLevel = 'green';
@@ -703,6 +790,8 @@ export const analyzeFatigueSignals = (
     readinessLevel = 'red';
   } else if (isYellow) {
     readinessLevel = 'yellow';
+  } else if (!hasSufficientData) {
+    readinessLevel = 'unknown';
   } else if (isFresh) {
     readinessLevel = 'fresh';
   } else {
@@ -779,9 +868,15 @@ export const analyzeFatigueSignals = (
     reasonsEn.push('Actual RPE is well below target with strong recovery; small upward load bump eligible');
   }
   if (reasonCodes.length === 0) {
-    reasonCodes.push('on_track');
-    reasonsZh.push('近期 RPE 与完成度符合计划预期，状态良好，按原计划推进即可');
-    reasonsEn.push('Recent RPE and completion are on target; stay on the current plan');
+    if (readinessLevel === 'unknown') {
+      reasonCodes.push('insufficient_data');
+      reasonsZh.push('近期尚无足够已完成训练数据，先记录 1–2 次训练后再进行动态校准');
+      reasonsEn.push('No recent completed sessions logged yet; record 1–2 workouts before calibrating');
+    } else {
+      reasonCodes.push('on_track');
+      reasonsZh.push('近期 RPE 与完成度符合计划预期，状态良好，按原计划推进即可');
+      reasonsEn.push('Recent RPE and completion are on target; stay on the current plan');
+    }
   }
 
   let headlineZh: string;
@@ -799,6 +894,10 @@ export const analyzeFatigueSignals = (
       headlineZh = '状态充沛：可适度小幅上调后续训练重量';
       headlineEn = 'Fresh Readiness: Small Load Progression Available';
       break;
+    case 'unknown':
+      headlineZh = '训练数据不足：暂按原计划执行并积累基线';
+      headlineEn = 'Insufficient Data: Follow Baseline Plan Until Logged';
+      break;
     case 'green':
     default:
       headlineZh = '状态稳定：训练按计划正常推进';
@@ -814,6 +913,7 @@ export const analyzeFatigueSignals = (
     currentPhase: input.currentPhase,
     referenceDate: input.referenceDate,
     analyzedSessionCount,
+    hasSufficientData,
     recentCompletionRate,
     overallAvgRpe,
     overallAvgRpeDeviation,
@@ -823,6 +923,7 @@ export const analyzeFatigueSignals = (
     hasAnyPain,
     painNotes,
     byLiftFamily,
+    byAccessoryExerciseId,
     macroByLift,
     muscleRecoveryByDate,
     macroRecommendations,
@@ -849,6 +950,7 @@ interface SessionMetaRow {
 
 interface SessionSetRow {
   session_id: string;
+  exercise_id: string | null;
   date: string;
   started_at: string;
   week_number: number | null;
@@ -889,6 +991,7 @@ const parseMuscleGroups = (raw: string | null): string[] => {
 
 const mapSetRow = (row: SessionSetRow): CompletedSessionSetInput => ({
   sessionId: row.session_id,
+  exerciseId: row.exercise_id,
   date: row.date,
   startedAt: row.started_at,
   weekNumber: row.week_number,
@@ -959,7 +1062,7 @@ export const collectPlanAdjustmentSignals = async (
 
   // 2. Recent completed non-warmup sets (microcycle window)
   const recentSetRows = await db.getAllAsync<SessionSetRow>(
-    `SELECT ws.id AS session_id, ws.date, ws.started_at, pw.week_number,
+    `SELECT ws.id AS session_id, e.id AS exercise_id, ws.date, ws.started_at, pw.week_number,
             e.lift_family, e.role,
             wset.planned_reps, wset.actual_reps,
             wset.planned_rpe, wset.actual_rpe, wset.actual_weight,
@@ -985,7 +1088,7 @@ export const collectPlanAdjustmentSignals = async (
 
   // 3. Macro 28-day completed non-warmup sets
   const macroSetRows = await db.getAllAsync<SessionSetRow>(
-    `SELECT ws.id AS session_id, ws.date, ws.started_at, pw.week_number,
+    `SELECT ws.id AS session_id, e.id AS exercise_id, ws.date, ws.started_at, pw.week_number,
             e.lift_family, e.role,
             wset.planned_reps, wset.actual_reps,
             wset.planned_rpe, wset.actual_rpe, wset.actual_weight,

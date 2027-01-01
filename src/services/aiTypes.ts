@@ -269,6 +269,9 @@ export interface DailyStrengthAnalysisRequest {
     depthPassRate?: number | null;
     avgTorsoLeanDeg?: number | null;
     flagSummary?: Record<string, number>;
+    trackingMode?: string | null;
+    avgConfidence?: number | null;
+    warnings?: string[];
   }>;
   recentNutrition?: RecentNutrition;
   athleteContext?: string;
@@ -330,6 +333,26 @@ export interface NutritionCoachRequest {
   athleteContext?: string;
 }
 
+export interface WeeklyReviewUnifiedDecision {
+  primaryCause:
+    | 'fatigue'
+    | 'fueling_deficit'
+    | 'recovery_mismatch'
+    | 'ready_to_progress'
+    | 'insufficient_data';
+  headline: string;
+  rationale: string;
+  nutritionAdherencePct?: number | null;
+  avgMuscleReadinessPct?: number | null;
+}
+
+export interface WeeklyReviewInterventionOutcome {
+  appliedAt: string;
+  triggerType: string;
+  summary: string;
+  verdict?: 'improved' | 'unchanged' | 'worsened' | 'pending';
+}
+
 export interface WeeklyReviewRequest {
   sessions: Array<{
     date: string;
@@ -355,6 +378,8 @@ export interface WeeklyReviewRequest {
   muscleGroupSets?: Array<{ muscle: string; sets: number }>;
   formAnalysisSummary?: PeriodicFormLiftTrend[];
   adaptiveTdeeSummary?: AdaptiveTdeeSummary;
+  unifiedWeeklyDecision?: WeeklyReviewUnifiedDecision;
+  interventionOutcomes?: WeeklyReviewInterventionOutcome[];
 }
 
 export interface PlanGenerationRequest {
@@ -378,6 +403,8 @@ export interface PlanGenerationRequest {
   currentBodyweight?: number;
   avoidExercises?: string[];
   includeExercises?: string[];
+  blacklistExercises?: string[];
+  weeklyVolumeBounds?: { min?: number; max?: number };
   locale?: 'zh-CN' | 'en';
 }
 
@@ -387,6 +414,7 @@ export interface PlanGenerationResponse {
     name: string;
     type: string;
     description: string;
+    policyWarnings?: string[];
     weeks: Array<{
       weekNumber: number;
       phase: string;
@@ -430,6 +458,28 @@ export interface PlanGenerationResponse {
   };
 }
 
+export interface FatigueAdjustmentLiftTrend {
+  liftFamily: string;
+  currentE1rm?: number;
+  deltaPct?: number;
+  trend: 'up' | 'flat' | 'down' | 'unknown';
+}
+
+export interface FatigueAdjustmentMuscleRecovery {
+  muscleGroup: string;
+  readinessPct: number;
+  status: string;
+}
+
+export interface FatigueAdjustmentInterventionOutcome {
+  appliedAt: string;
+  triggerType: string;
+  summary: string;
+  rpeDeviationBefore?: number | null;
+  rpeDeviationAfter?: number | null;
+  verdict?: 'improved' | 'unchanged' | 'worsened' | 'pending';
+}
+
 export interface FatigueAdjustmentRequest {
   programId: string;
   templateKey?: string;
@@ -443,6 +493,11 @@ export interface FatigueAdjustmentRequest {
     avgRpe?: number;
     painNotes?: string;
   };
+  liftTrends?: FatigueAdjustmentLiftTrend[];
+  muscleRecoverySummary?: FatigueAdjustmentMuscleRecovery[];
+  consecutiveFatigueWeeks?: number;
+  deterministicOpsSummary?: string[];
+  recentInterventionOutcomes?: FatigueAdjustmentInterventionOutcome[];
   plannedSetsPreview: Array<{
     plannedSetId: string;
     weekNumber: number;
